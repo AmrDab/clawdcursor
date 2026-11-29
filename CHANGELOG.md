@@ -2,6 +2,12 @@
 
 All notable changes to Clawd Cursor will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **The agent's browser (its own profile, never yours) now closes when the session that opened it ends.** A later start
+  closes one whose session ended without a clean shutdown. It used to stay open until closed by hand.
+
 ## [2.3.0] - 2026-11-20
 
 ### Security

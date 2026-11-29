@@ -23,6 +23,7 @@ import { logger } from '../core/observability/logger';
 import { controlBanner } from '../core/banner';
 import { stopControl, resumeControl, isStopped } from '../core/control';
 import { ensureHostAppRunning } from '../platform/native-helper';
+import { closeStaleAgentBrowser } from '../platform/agent-browser-life';
 import { TOKEN_PATH } from '../paths';
 
 export type Transport = 'stdio' | 'http';
@@ -85,6 +86,8 @@ function announceStart(transport: Transport, compact: boolean): void {
 }
 
 function initInBackground(ctx: ToolContext): void {
+  // An agent browser whose session ended without a clean shutdown: closed here, off the start-up path.
+  setTimeout(() => { void closeStaleAgentBrowser(); }, 0).unref();
   ctx.ensureInitialized().catch((err: unknown) => {
     console.error('Subsystem init failed:', (err as Error)?.message);
   });
@@ -95,15 +98,17 @@ function initInBackground(ctx: ToolContext): void {
  * for the next start (telemetry.ts), exit. Runs once however many signals arrive. process.exit is deferred so libuv
  * finishes its stream-close bookkeeping first — exiting synchronously inside a stdin 'end' handler segfaults on Linux.
  */
-function exitRoutine(endSessions: (reason: string) => void, release?: () => void): (reason: string) => void {
+function exitRoutine(endSessions: (reason: string) => void, release?: () => void | Promise<void>): (reason: string) => void {
   let exiting = false;
   return (reason: string) => {
     if (exiting) return;
     exiting = true;
     endSessions(reason);  // synchronous: in the log before the exit
-    release?.();
-    spoolBeforeExit();
-    setImmediate(() => process.exit(0));
+    // The release may wait (closing the agent's browser, bounded to about 2 s); it never blocks the exit.
+    void Promise.resolve().then(release).catch(() => undefined).then(() => {
+      spoolBeforeExit();
+      setImmediate(() => process.exit(0));
+    });
   };
 }
 
@@ -160,7 +165,7 @@ async function serveStdio(opts: ServeOptions): Promise<void> {
   announceStart('stdio', opts.compact);
   initInBackground(ctx);
 
-  const exit = exitRoutine(reason => sessionLog.end(reason));
+  const exit = exitRoutine(reason => sessionLog.end(reason), () => ctx.cdp?.closeAgentBrowser());
   process.on('SIGINT', () => exit('SIGINT (Ctrl+C or the host stopping the server)'));
   process.on('SIGTERM', () => exit('SIGTERM (the host or a kill stopped the server)'));
 
@@ -256,7 +261,7 @@ async function serveHttp(opts: ServeOptions): Promise<void> {
     console.warn('MCP HTTP transport not loaded:', (err as Error).message);
   }
   let liveLog: LiveLog | null = null;
-  const exit = exitRoutine(endAllSessions, () => { releasePidFile(DAEMON_LOCK); liveLog?.stop(); });
+  const exit = exitRoutine(endAllSessions, async () => { releasePidFile(DAEMON_LOCK); liveLog?.stop(); await ctx.cdp?.closeAgentBrowser(); });
   const app = createUtilityServer({
     host: BIND_HOST,
     // POST /stop (and the dashboard Stop) exits like Ctrl+C: the lock is released, so `stop` never meets a stale one.
