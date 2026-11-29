@@ -407,7 +407,14 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     var chime: NSSound?   // held so the sound isn't released mid-play
 
     @objc func answer(_ sender: FirstClickButton) {
-        emit(sender.line)
+        // Text in the card's box goes with Resume or a choice, not into the bin: Resume -> the text, a choice -> "<choice>: <text>".
+        let typed = (replyField?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !typed.isEmpty && (sender.line == "BANNER_RESUME" || sender.line.hasPrefix("BANNER_CHOICE ")) {
+            let text = sender.line == "BANNER_RESUME" ? typed : sender.title + ": " + typed
+            emit("BANNER_REPLY " + Data(text.utf8).base64EncodedString())
+        } else {
+            emit(sender.line)
+        }
         NSApp.terminate(nil)
     }
 

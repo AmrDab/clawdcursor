@@ -471,7 +471,7 @@ if ($env:CLAWD_BANNER_MODE -eq 'paused') {
             $fg = [NoActivateBannerForm]::GetForegroundWindow()
             if ($fg -ne $form.Handle) { $script:userWindow = $fg }
         })
-        if ($line) { $b.Add_Click({ param($sender, $e) Send-Line ([string]$sender.Tag) }) }
+        if ($line) { $b.Add_Click({ param($sender, $e) Send-Click ([string]$sender.Tag) }) }
         return $b
     }
     $gray = [System.Drawing.Color]::FromArgb(44, 48, 57)
@@ -571,6 +571,18 @@ if ($env:CLAWD_BANNER_MODE -eq 'paused') {
         $t = $reply.Text.Trim()
         if ($t.Length -eq 0) { return }
         Send-Line ('BANNER_REPLY ' + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($t)))
+    }
+    # Resume or a choice with text in the box sends the text too, never drops it: Resume -> the text, a choice -> "<choice>: <text>"
+    # (BANNER_REPLY, as Send does). End task stays End task.
+    function Send-Click([string]$line) {
+        $t = $reply.Text.Trim()
+        if ($t.Length -gt 0 -and $line -eq 'BANNER_RESUME') { Send-Line ('BANNER_REPLY ' + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($t))); return }
+        if ($t.Length -gt 0 -and $line -match '^BANNER_CHOICE (\d+)$') {
+            $t = [string]$choices[[int]$Matches[1]] + ': ' + $t
+            Send-Line ('BANNER_REPLY ' + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($t)))
+            return
+        }
+        Send-Line $line
     }
     function Show-ReplyBox([bool]$on) {
         foreach ($b in @($yes, $other, $no)) { if ($b) { $b.Visible = -not $on } }

@@ -19,7 +19,7 @@ import { controlBanner } from '../core/banner';
 import { osKeysGuide } from '../platform/keys';
 import { enableHostAncestry } from '../core/ai-hosts';
 import { actedIn, actRecord, withTurnBudget } from '../core/control';
-import { asPauseOwner, pauseGate } from '../core/pause-gate';
+import { asPauseOwner, pauseGate, describeSettled } from '../core/pause-gate';
 import { logger } from '../core/observability/logger';
 import { COMPOUND_ROUTE_INDEX, compactCall } from '../tools/compact-routes';
 import { resultCallsAsProse } from '../tools/call-prose';
@@ -310,7 +310,7 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
       description,
       hasParams ? zodParams : {},
       toolAnnotations(tool),
-      async (params: Record<string, unknown>): Promise<McpToolResult> => {
+      async (params: Record<string, unknown>, extra?: { signal?: AbortSignal }): Promise<McpToolResult> => {
         // One line saying what the result means — confirmed / unverified / refused / failed, and for a failure a code, a
         // hint and a safe next call (result-codes.ts). Not on JSON results (they carry their own status) or a batch
         // (its report has a status per step).
@@ -349,12 +349,18 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
           if (more) params = { ...more, ...params };
         }
         const action = callAction;
+        // What the user answered on a card this session asked while no call of its was waiting (pause-gate.ts): once, ahead
+        // of whatever this call returns, whichever tool it is.
+        const withAnswers = (content: McpContentBlock[]): McpContentBlock[] => {
+          const got = pauseGate.takeSettled(sessionId);
+          return got.length ? [...got.map(g => ({ type: 'text' as const, text: describeSettled(g) })), ...content] : content;
+        };
         // A guard that refuses logs its own verdict.
         const refuse = (guard: string, why: string): McpToolResult => {
           const label = action ? `${tool.name} {action:"${action}"}` : tool.name;
           logger.warn('safety.refused', { tool: tool.name, action, guard, reason: why });
           sessionLog.record(tool.name, action, false, 0, why, clientInfo(), { outcome: 'refused' });
-          return { content: [{ type: 'text', text: withOutcome(`${label}: ${why}`, true) }], isError: true };
+          return { content: withAnswers([{ type: 'text', text: withOutcome(`${label}: ${why}`, true) }]), isError: true };
         };
         const call = guardedCall(tool.name, action, params ?? {});
         // Once the call is known not to be stopped, a consequential one (tier 1+) pokes the pill: it shows on the first
@@ -373,7 +379,7 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
         const releasePill = controlBanner.hold();  // the call has control until it returns, waits included
         sessionLog.running(tool.name, action, clientInfo());
         // withTurnBudget: the call's waits for the user (control.ts) end before a host's 60 s call limit.
-        const run = await withSteps(tool.name, action, () => inMcpSession(sessionStartedAt ?? started, () => withTurnBudget(() => asPauseOwner(sessionId, () => tool.handler(params, ctx)))));  // where the call's time went
+        const run = await withSteps(tool.name, action, () => inMcpSession(sessionStartedAt ?? started, () => withTurnBudget(() => asPauseOwner(sessionId, () => tool.handler(params, ctx), extra?.signal))));  // where the call's time went
         releasePill();
         if (!run.ok) {
           // A handler throw (e.g. projected tools' toolContextToAgent when the
@@ -384,7 +390,7 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
           const err = run.error;
           const msg = err instanceof Error ? err.message : String(err);
           sessionLog.record(tool.name, action, false, Date.now() - started, msg, clientInfo(), { outcome: outcomeOf(true, msg), ...acted(), timing: run.steps });
-          return { content: [{ type: 'text', text: withOutcome(`${tool.name}: ${msg}`, true) }], isError: true };
+          return { content: withAnswers([{ type: 'text', text: withOutcome(`${tool.name}: ${msg}`, true) }]), isError: true };
         }
         let result = run.result;
         const after = await afterCall(call, result, ctx);
@@ -442,7 +448,7 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
         // block of its own: a JSON or value result stays exactly as it was.
         const saved: string[] = (ctx.cdp as { takeSavedDownloads?: () => string[] } | undefined)?.takeSavedDownloads?.() ?? [];
         if (saved.length) content.push({ type: 'text', text: `Downloaded to: ${saved.map(quoteScreenText).join(', ')}` });
-        return { content, isError: result.isError };
+        return { content: withAnswers(content), isError: result.isError };
       },
     );
   }

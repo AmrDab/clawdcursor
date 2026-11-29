@@ -236,17 +236,22 @@ describe('choice mapping', () => {
     expect((await b).outcome).toBe('ended');
   });
 
-  it('a different card is a different question: it does not re-attach to the one on screen', async () => {
+  it('a re-call with other options still re-attaches by message: the card on screen keeps its own', async () => {
     const first = pauseForUser.handler({ message: 'Proceed?', choices: ['Yes', 'No'], timeout: 1 }, noCtx);
     await flush();
-    const other = JSON.parse((await pauseForUser.handler({ message: 'Proceed?', choices: ['Go', 'Stop'], timeout: 1 }, noCtx)).text);
-    expect(other.status).toBe('busy');
-    expect(pauseGate.current()?.choices).toEqual(['Yes', 'No']);
-    // …while the same card re-attaches and gets the answer
-    const again = pauseForUser.handler({ message: 'Proceed?', choices: ['Yes', 'No'], timeout: 5 }, noCtx);
+    const again = pauseForUser.handler({ message: 'Proceed?', choices: ['Go', 'Stop'], timeout: 5 }, noCtx);
     await flush();
+    expect(pauseGate.current()?.choices).toEqual(['Yes', 'No']);
     say('BANNER_CHOICE 0');
     expect(JSON.parse((await again).text)).toMatchObject({ status: 'replied', choice: 'Yes' });
+    await first;
+  });
+
+  it('a different message is busy, and echoes the options of the card on screen', async () => {
+    const first = pauseForUser.handler({ message: 'Proceed?', choices: ['Yes', 'No'], input: { placeholder: 'why' }, timeout: 1 }, noCtx);
+    await flush();
+    const other = JSON.parse((await pauseForUser.handler({ message: 'Something else entirely', timeout: 1 }, noCtx)).text);
+    expect(other).toMatchObject({ status: 'busy', waitingFor: 'Proceed?', choices: ['Yes', 'No'], input: { placeholder: 'why' } });
     await first;
   });
 

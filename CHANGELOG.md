@@ -2,6 +2,11 @@
 
 All notable changes to Clawd Cursor will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- A reply typed on the pause card always reaches the agent: on its next tool call if it was not waiting, and typed text is no longer lost when Resume or a choice is clicked.
+
 ## [2.3.0] - 2026-11-20
 
 ### Security

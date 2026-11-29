@@ -6,7 +6,7 @@
 import { fenceImage } from '../core/fence';
 import type { ToolDefinition } from './types';
 import { setLastFrame, pixelsPerPoint } from '../platform/coord-scale';
-import { pauseGate, parsePauseCard } from '../core/pause-gate';
+import { pauseGate, parsePauseCard, pauseCallSignal } from '../core/pause-gate';
 import { timeWait } from '../core/observability/steps';
 import { promptSatisfies } from '../core/pause-text';
 import { parseAssertions, checkAssertions, renderReport } from '../core/verify/assertions';
@@ -76,8 +76,9 @@ export function getAgentTools(): ToolDefinition[] {
             isError: true,
           };
         }
-        // A different card (other options) is a different question: it must not re-attach to the one on screen.
-        const key = `mcp:${normMessage(text)}${asking ? `|${JSON.stringify([card.choices ?? null, card.input ?? null])}` : ''}`;
+        // The message alone is the key: a re-call that words its options differently (or drops them) is still the same
+        // question and re-attaches to the card on screen, whose own options stay.
+        const key = `mcp:${normMessage(text)}`;
         // Another pause is on screen: do not queue this one behind it. Queued prompts surfaced one after another later,
         // long after anyone needed them (macOS run: ~90 stale prompts). Same message = re-attach (below).
         // Another clawdcursor process's pause counts too: a second prompt on top of the user's is never shown.
@@ -88,6 +89,8 @@ export function getAgentTools(): ToolDefinition[] {
             text: JSON.stringify({
               status: 'busy',
               waitingFor: onScreen.message,
+              ...(pauseGate.current()?.choices ? { choices: pauseGate.current()!.choices } : {}),
+              ...(pauseGate.current()?.input ? { input: pauseGate.current()!.input } : {}),
               next: !pauseGate.current()
                 ? 'Another clawdcursor process has a pause on screen for the user. Wait until it has been answered, then ask again if you still need to.'
                 : 'Another pause is already on screen. Wait for it (re-call pause_for_user with ITS message), or have it answered first; then ask again if you still need to.',
@@ -127,11 +130,20 @@ export function getAgentTools(): ToolDefinition[] {
         // A request still QUEUED (behind another pause, ours or another process's) when this call returns has no one
         // waiting for it: cancel it, or it would surface later as a stale prompt. One already on screen is never cancelled.
         const queued = new AbortController();
+        // This call stops waiting when its bound runs out or the host cancels it; the card stays, and what the user
+        // answers after that reaches the session on its next call (pause-gate.ts takeSettled).
+        const detach = new AbortController();
+        const hostCancel = pauseCallSignal();
         const result = await timeWait(() => Promise.race([
-          pauseGate.requestWithReply({ message: text, key, doneWhen, donePollMs, ...card }, { signal: queued.signal }),
-          new Promise<null>(r => { timer = setTimeout(() => r(null), boundMs); }),
+          pauseGate.requestWithReply({ message: text, key, doneWhen, donePollMs, ...card }, { signal: queued.signal, detach: detach.signal }),
+          new Promise<null>(r => {
+            const stop = () => { detach.abort(); r(null); };
+            timer = setTimeout(stop, boundMs);
+            if (hostCancel?.aborted) stop(); else hostCancel?.addEventListener('abort', stop, { once: true });
+          }),
         ]));
         clearTimeout(timer);
+        detach.abort();
         if (result === null && !pauseGate.continues(key)) {
           queued.abort();
           return {

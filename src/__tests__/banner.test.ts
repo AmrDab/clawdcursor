@@ -18,6 +18,8 @@ import { guardInputMethods, setOwnUiPids, agentWaiting } from '../platform/point
 import { withForegroundBurst } from '../platform/foreground-burst';
 import type { ChildProcess } from 'child_process';
 import { readFileSync } from 'fs';
+import { execFileSync } from 'child_process';
+import { powershellExe, psOpts } from '../platform/ps-spawn';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -427,6 +429,34 @@ describe('the indicator has two modes', () => {
     expect(ps).toContain('$x += $track.Width + 6');                 // never the text's width
     expect(ps).toContain('if ($x -le -$script:loop) { $x += $script:loop }');
     expect(ps).toContain('$form.add_ActivityChanged([Action[string]]{ param($t) Set-Activity $t; Update-Layout })');
+  });
+
+  it('the card: Resume or a choice with text in the box sends the text too (Windows: Send-Click run for real; macOS: source)', () => {
+    const dir = join(__dirname, '..', '..', 'scripts');
+    const swift = readFileSync(join(dir, 'mac', 'overlay.swift'), 'utf8');
+    expect(swift).toContain('sender.line == "BANNER_RESUME" || sender.line.hasPrefix("BANNER_CHOICE ")');
+    expect(swift).toContain('sender.title + ": " + typed');
+    expect(swift).toContain('emit("BANNER_REPLY " + Data(text.utf8).base64EncodedString())');
+    if (process.platform !== 'win32') return;
+    const ps = readFileSync(join(dir, 'banner.ps1'), 'utf8');
+    const fn = /function Send-Click[\s\S]*?\n {4}}\n/.exec(ps)?.[0];
+    expect(fn).toBeTruthy();
+    // Send-Line and the card's controls stubbed; one line out per click.
+    const script = `
+      $choices = @('Work', 'Home')
+      $script:out = @()
+      function Send-Line([string]$l) { $script:out += $l }
+      ${fn}
+      $reply = New-Object psobject -Property @{ Text = '  café ✓  ' }
+      Send-Click 'BANNER_RESUME'; Send-Click 'BANNER_CHOICE 1'; Send-Click 'BANNER_END'
+      $reply.Text = '   '
+      Send-Click 'BANNER_RESUME'; Send-Click 'BANNER_CHOICE 0'
+      $script:out | ConvertTo-Json -Compress`;
+    const out = execFileSync(powershellExe(), ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+      psOpts({ encoding: 'utf8' as const, timeout: 60_000, windowsHide: true }));
+    const lines: string[] = JSON.parse(out);
+    const b64 = (t: string) => 'BANNER_REPLY ' + Buffer.from(t, 'utf8').toString('base64');
+    expect(lines).toEqual([b64('café ✓'), b64('Home: café ✓'), 'BANNER_END', 'BANNER_RESUME', 'BANNER_CHOICE 0']);
   });
 
   it('no pill appears with an amber ring (it read as the agent outlining its own pill)', () => {
