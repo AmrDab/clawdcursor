@@ -229,7 +229,7 @@ claude plugin marketplace add AmrDab/clawdcursor
 claude plugin install clawdcursor@clawdcursor
 ```
 
-The plugin registers the MCP server (through `npx`, so no separate install; Node.js 20+ required) and bundles the usage skill. The first tool call asks "Allow clawdcursor to control this computer" in the app.
+The plugin registers the MCP server (it uses the installed clawdcursor of its pinned version, otherwise `npx` fetches it, so no separate install; Node.js 20+ required) and bundles the usage skill. The first tool call asks "Allow clawdcursor to control this computer" in the app.
 
 ### Claude Desktop: the .mcpb extension
 

@@ -2,6 +2,12 @@
 
 All notable changes to Clawd Cursor will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+- The Claude Code plugin starts the installed clawdcursor of its pinned version directly when one is present (global install
+  or npx cache), instead of through npx, which kept 2–3 wrapper processes alive per session.
+
 ## [2.3.0] - 2026-11-20
 
 ### Security
