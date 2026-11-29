@@ -346,7 +346,7 @@ describe('the macOS pause card takes the keyboard for an answer', () => {
 // Two modes (owner, 2026-11-17): background acts get the window frame alone; the full-screen glow is up only while the
 // agent's input goes to the foreground (a guarded SendInput method, or an R2 burst), plus a short tail.
 describe('the indicator has two modes', () => {
-  const TAIL = 1_500;
+  const TAIL = 5_000;
   const states = (g: FakeChild) => g.written.filter(l => l === 'ON' || l === 'OFF');
 
   it('a background act (by name, a window message, a page act) keeps the window frame and never raises the full-screen glow', async () => {
@@ -365,7 +365,7 @@ describe('the indicator has two modes', () => {
     expect(glows[0].written).toEqual([]);   // spawned hidden, never told to show
   });
 
-  it('a foreground input raises the glow, and it goes down ~1.5 s after the last one', async () => {
+  it('a foreground input raises the glow, and it goes down 5 s after the last one', async () => {
     controlBanner.pin();
     const d = guardInputMethods({ async typeText(_t: string) {}, async mouseClick(_x: number, _y: number) {} });
     await d.typeText('a');
@@ -377,6 +377,41 @@ describe('the indicator has two modes', () => {
     vi.advanceTimersByTime(101);
     expect(states(glows[0])).toEqual(['ON', 'ON', 'OFF']);
     expect(outlines[0].killed).toBe(false);   // the window frame is untouched throughout
+  });
+
+  it('two foreground inputs 3 s apart keep the glow up, with no OFF between them', async () => {
+    controlBanner.pin();
+    const d = guardInputMethods({ async typeText(_t: string) {}, async mouseClick(_x: number, _y: number) {} });
+    await d.typeText('a');
+    vi.advanceTimersByTime(3_000);
+    await d.mouseClick(1, 1);
+    vi.advanceTimersByTime(3_000);
+    expect(states(glows[0])).toEqual(['ON', 'ON']);   // the old 1.5 s tail sent OFF between them
+  });
+
+  it('the tail counts from when an input finishes, so a long input does not lose the glow', async () => {
+    controlBanner.pin();
+    let finish!: () => void;
+    const d = guardInputMethods({ typeText(_t: string) { return new Promise<void>(r => { finish = r; }); } });
+    const typing = d.typeText('a long text');
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(TAIL - 1_000);   // typing for almost the whole tail
+    finish();
+    await typing;
+    await vi.advanceTimersByTimeAsync(TAIL - 100);     // announced > TAIL ago, finished < TAIL ago: still up
+    expect(states(glows[0])).toEqual(['ON']);
+    await vi.advanceTimersByTimeAsync(101);
+    expect(states(glows[0])).toEqual(['ON', 'OFF']);
+  });
+
+  it('OFF comes 5 s after the last input ends, and not before', async () => {
+    controlBanner.pin();
+    const d = guardInputMethods({ async keyPress(_k: string) {} });
+    await d.keyPress('a');
+    vi.advanceTimersByTime(4_999);
+    expect(states(glows[0])).toEqual(['ON']);
+    vi.advanceTimersByTime(1);
+    expect(states(glows[0])).toEqual(['ON', 'OFF']);
   });
 
   it('the pill says the mode first: background by default, foreground with the glow, background again after the tail', async () => {
@@ -635,6 +670,16 @@ describe('the full-screen glow is the foreground-mode drawer only', () => {
     for (const style of ['0x00080000', '0x00000020', '0x08000000', '0x00000080']) expect(glow).toContain(style);
     expect(glow).toContain('bool shown = false;');
     expect(glow).toContain('bool want = on && ');
+    // It fades: in over 250 ms, out over 600 ms, hidden only at level 0, and the pulse starts dim each time it comes up.
+    expect(glow).toContain('level + dt / 250.0');
+    expect(glow).toContain('level - dt / 600.0');
+    expect(glow).toContain('if (level <= 0 && shown)');
+    expect(glow).toContain('pulseStart = now;');
+    expect(glow).toContain('* level);');
+    const mac = read('scripts', 'mac', 'overlay.swift');
+    expect(mac).toContain('ctx.duration = 0.25');
+    expect(mac).toContain('ctx.duration = 0.6');
+    expect(mac).toMatch(/if self\?\.glowShown == false \{ win\.orderOut\(nil\) \}/);
     expect(read('scripts', 'window-outline.ps1')).not.toMatch(/AllScreens|PrimaryScreen|\.Bounds\b/);
     const swift = read('scripts', 'mac', 'overlay.swift');
     expect(swift.slice(swift.indexOf('func windowOutline()'), swift.indexOf('// The ghost cursor'))).not.toMatch(/screen\.frame|NSScreen\.screens/);

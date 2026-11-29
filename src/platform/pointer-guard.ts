@@ -65,6 +65,10 @@ export function setInputGuard(g: InputGuard | null): void {
   inputGuard = g;
 }
 
+let onAgentInputDone: ((method: string) => void) | null = null;
+export function setOnAgentInputDone(f: ((method: string) => void) | null): void {
+  onAgentInputDone = f;
+}
 /** Told which guarded method the agent is about to run (once it passed the guard): the pill says what is happening. */
 let onAgentInput: ((method: string) => void) | null = null;
 export function setOnAgentInput(f: ((method: string) => void) | null): void {
@@ -96,6 +100,10 @@ const actListeners: Array<() => void> = [];
 export function onAgentAct(f: () => void): void {
   actListeners.push(f);
 }
+/** Told when a guarded input has finished: the banner counts the glow's tail from here (banner.ts). */
+const finished = (m: string) => {
+  try { onAgentInputDone?.(m); } catch { /* cosmetic */ }
+};
 const announce = (m: string) => {
   for (const f of actListeners) f();
   try { onAgentInput?.(m); } catch { /* cosmetic */ }
@@ -118,6 +126,7 @@ export async function guardedInput<R>(method: string, args: unknown[], send: () 
   announce(method);
   const r = await send();
   g.done(movesFocus(method, args));
+  finished(method);
   return r;
 }
 
@@ -251,6 +260,7 @@ export function guardInputMethods<T extends object>(target: T, actedPid?: () => 
           announce(m);
           last = await f(piece, ...args.slice(1));
           g.done(movesFocus(m, [piece]));
+          finished(m);
         }
         return last;
       }
@@ -262,6 +272,7 @@ export function guardInputMethods<T extends object>(target: T, actedPid?: () => 
       // says the same thing twice. The ghost is the background mode's pointer alone (invokeElement below).
       const r = await f(...args);
       g.done(movesFocus(m, args));
+      finished(m);
       return r;
     });
   }

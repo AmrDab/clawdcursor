@@ -2,6 +2,11 @@
 
 All notable changes to Clawd Cursor will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+- The full-screen foreground glow stays up for 5 seconds after the last real input, instead of 1.5 seconds, and fades in and out (Windows and macOS), so a run that mixes background and foreground steps no longer flashes it on and off.
+
 ## [2.3.0] - 2026-11-20
 
 ### Security
