@@ -7,6 +7,9 @@ All notable changes to Clawd Cursor will be documented in this file.
 ### Fixed
 - A reply typed on the pause card always reaches the agent: on its next tool call if it was not waiting, and typed text is no longer lost when Resume or a choice is clicked.
 
+### Changed
+- When a step needs the user (macOS secure input, a dialog holding the keyboard, a locked screen), clawdcursor opens the pause card itself and returns the answer in the same result.
+
 ## [2.3.0] - 2026-11-20
 
 ### Security

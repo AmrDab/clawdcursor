@@ -20,6 +20,7 @@ import { osKeysGuide } from '../platform/keys';
 import { enableHostAncestry } from '../core/ai-hosts';
 import { actedIn, actRecord, withTurnBudget } from '../core/control';
 import { asPauseOwner, pauseGate, describeSettled } from '../core/pause-gate';
+import { askForRefusal } from '../core/refusal-card';
 import { logger } from '../core/observability/logger';
 import { COMPOUND_ROUTE_INDEX, compactCall } from '../tools/compact-routes';
 import { resultCallsAsProse } from '../tools/call-prose';
@@ -355,6 +356,10 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
           const got = pauseGate.takeSettled(sessionId);
           return got.length ? [...got.map(g => ({ type: 'text' as const, text: describeSettled(g) })), ...content] : content;
         };
+        // A refusal only the user can clear (secure input, a locked screen...): the server asks on the card itself and says what
+        // they answered in this same result (refusal-card.ts). Not for a batch: its steps report their own.
+        const askedOnCard = (text: string): Promise<string | null> =>
+          tool.name === 'batch' ? Promise.resolve(null) : asPauseOwner(sessionId, () => askForRefusal(text, true), extra?.signal);
         // A guard that refuses logs its own verdict.
         const refuse = (guard: string, why: string): McpToolResult => {
           const label = action ? `${tool.name} {action:"${action}"}` : tool.name;
@@ -390,7 +395,8 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
           const err = run.error;
           const msg = err instanceof Error ? err.message : String(err);
           sessionLog.record(tool.name, action, false, Date.now() - started, msg, clientInfo(), { outcome: outcomeOf(true, msg), ...acted(), timing: run.steps });
-          return { content: withAnswers([{ type: 'text', text: withOutcome(`${tool.name}: ${msg}`, true) }]), isError: true };
+          const asked = await askedOnCard(`${tool.name}: ${msg}`);
+          return { content: withAnswers([{ type: 'text', text: withOutcome(`${tool.name}: ${msg}`, true) }, ...(asked ? [{ type: 'text' as const, text: asked }] : [])]), isError: true };
         }
         let result = run.result;
         const after = await afterCall(call, result, ctx);
@@ -444,6 +450,8 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
           content.push({ type: 'image', data: result.image.data, mimeType: result.image.mimeType });
         }
         content.push({ type: 'text', text: withOutcome(result.text, !!result.isError) });
+        const asked = result.isError ? await askedOnCard(result.text) : null;
+        if (asked) content.push({ type: 'text', text: asked });
         // What the agent's browser downloaded since the last call, now in the user's Downloads folder (cdp-driver.ts). A
         // block of its own: a JSON or value result stays exactly as it was.
         const saved: string[] = (ctx.cdp as { takeSavedDownloads?: () => string[] } | undefined)?.takeSavedDownloads?.() ?? [];
