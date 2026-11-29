@@ -41,9 +41,10 @@ const q = (t: string) => JSON.stringify(t);
 /**
  * If this error result is a refusal only the user can clear, open the card and return what to add to the result (what
  * the user answered, or how to keep waiting); null when nothing was asked. Never opens a second card, and none under the
- * test fence or without an overlay.
+ * test fence or without an overlay. `waitMs`: what is left of the call's time, so call plus card stay under a host's
+ * 60 s call limit.
  */
-export async function askForRefusal(text: string, isError: boolean): Promise<string | null> {
+export async function askForRefusal(text: string, isError: boolean, waitMs = REFUSAL_WAIT_MS): Promise<string | null> {
   if (!isError || isJsonText(text)) return null;
   const message = refusalCardMessage(classifyResult(text, true, false, 'mcp')?.code, text);
   if (!message || fenceActive() || !(await pauseGate.whenAvailable())) return null;
@@ -59,7 +60,7 @@ export async function askForRefusal(text: string, isError: boolean): Promise<str
     pauseGate.requestWithReply({ message, key }, { signal: queued.signal, detach: detach.signal }),
     new Promise<null>(res => {
       const stop = () => { detach.abort(); res(null); };
-      timer = setTimeout(stop, REFUSAL_WAIT_MS);
+      timer = setTimeout(stop, Math.max(1_000, Math.min(waitMs, REFUSAL_WAIT_MS)));
       if (hostCancel?.aborted) stop(); else hostCancel?.addEventListener('abort', stop, { once: true });
     }),
   ]));

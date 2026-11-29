@@ -148,6 +148,22 @@ describe('the server asks on the card for a step only the user can do', () => {
     expect(again).toMatchObject({ status: 'resumed', confirmedByUser: true });
   });
 
+  it('waits only for what is left of the call\'s time (a host limits a call to ~60 s), and at least 1 s', async () => {
+    vi.useFakeTimers();
+    const short = askForRefusal(REFUSALS.KEYBOARD_OWNED.says, true, 5_000);   // the call already used ~40 s
+    let done = false;
+    void short.then(() => { done = true; });
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await short).toContain('still on screen');
+    pauseGate.__resetForTests();
+    const spent = askForRefusal(REFUSALS.SCREEN_LOCKED.says, true, -20_000);   // nothing left: the card still shows, briefly
+    await vi.advanceTimersByTimeAsync(1_010);
+    expect(await spent).toContain('still on screen');
+    vi.useRealTimers();
+  });
+
   it('never opens a second card while one is pending', async () => {
     const first = system({ action: 'pause_for_user', message: 'Sign in to X', timeout: 1 });
     await flush();
