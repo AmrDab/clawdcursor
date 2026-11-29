@@ -92,6 +92,68 @@ describe('controlBanner', () => {
     expect(spawned[0].killed).toBe(true);
   });
 
+  describe('when the agent goes quiet, the pill says it stopped before it hides', () => {
+    const STOPPED = 'ACTIVITY agent stopped · its message is in your chat';
+    const lines = () => spawned[0].written.filter(l => l.startsWith('ACTIVITY '));
+
+    it('after a tier-1+ act: the note for ~10 s (no glow, no outline), then the hide', () => {
+      controlBanner.touch(undefined, true);
+      vi.advanceTimersByTime(29_000);
+      expect(lines()).not.toContain(STOPPED);
+      vi.advanceTimersByTime(1_001);                              // the idle window is over
+      expect(controlBanner.isVisible()).toBe(true);
+      expect(lines().at(-1)).toBe(STOPPED);
+      expect(outlines[0].killed).toBe(true);
+      expect(glows.every(g => g.killed)).toBe(true);
+      vi.advanceTimersByTime(9_000);
+      expect(controlBanner.isVisible()).toBe(true);
+      vi.advanceTimersByTime(1_001);
+      expect(controlBanner.isVisible()).toBe(false);
+      expect(spawned[0].killed).toBe(true);
+    });
+
+    it('without an act since the last hide: hides as before, no note', () => {
+      controlBanner.touch(undefined, true);
+      vi.advanceTimersByTime(41_000);                             // note, then hidden
+      expect(controlBanner.isVisible()).toBe(false);
+      controlBanner.touch();                                      // shown again by something that is not an act
+      vi.advanceTimersByTime(30_001);
+      expect(controlBanner.isVisible()).toBe(false);
+      expect(spawned[1].written.filter(l => l.startsWith('ACTIVITY '))).not.toContain(STOPPED);
+    });
+
+    it('a call that comes during the note ends it, and the idle window starts again', () => {
+      controlBanner.touch(undefined, true);
+      vi.advanceTimersByTime(35_000);
+      expect(lines().at(-1)).toBe(STOPPED);
+      controlBanner.touch(undefined, true);
+      expect(lines().at(-1)).toBe('ACTIVITY running in background');
+      vi.advanceTimersByTime(20_000);                             // past the old note's end: still up
+      expect(controlBanner.isVisible()).toBe(true);
+      expect(lines().at(-1)).toBe('ACTIVITY running in background');
+      vi.advanceTimersByTime(10_001);
+      expect(lines().at(-1)).toBe(STOPPED);
+    });
+
+    it('never while a pause is pending', () => {
+      controlBanner.touch(undefined, true);
+      controlBanner.showPaused({ id: 1, message: 'Sign in', since: 0 }, () => {});
+      vi.advanceTimersByTime(60_000);
+      expect(controlBanner.isVisible()).toBe(true);               // the card stays up
+      for (const c of spawned) expect(c.written).not.toContain(STOPPED);
+    });
+
+    it('a call in flight at the end of the note keeps the pill; its end ends the note', () => {
+      controlBanner.touch(undefined, true);
+      vi.advanceTimersByTime(30_001);
+      const release = controlBanner.hold();
+      vi.advanceTimersByTime(60_000);
+      expect(controlBanner.isVisible()).toBe(true);
+      release();
+      expect(lines().at(-1)).toBe('ACTIVITY running in background');
+    });
+  });
+
   it('repeated touches keep resetting the idle window', () => {
     controlBanner.touch(30_000);
     vi.advanceTimersByTime(25_000);

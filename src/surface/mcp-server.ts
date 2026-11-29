@@ -373,8 +373,8 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
         // at any step shows it from its start: its first step may be a 30 s wait, and a pill that is not there cannot be
         // double-clicked (#294).
         const refused = await refusalBefore(call, ctx, () => {
-          if ((tool.safetyTier ?? 0) >= 1 && !COMPOUND_TOOLS.has(tool.name)) controlBanner.touch();
-          if (tool.name === 'batch' && batchActs(params?.steps)) controlBanner.touch();
+          if ((tool.safetyTier ?? 0) >= 1 && !COMPOUND_TOOLS.has(tool.name)) controlBanner.touch(undefined, true);
+          if (tool.name === 'batch' && batchActs(params?.steps)) controlBanner.touch(undefined, true);
         });
         if (refused) return refuse(refused.guard, refused.why);
         const started = Date.now();

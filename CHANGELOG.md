@@ -9,6 +9,7 @@ All notable changes to Clawd Cursor will be documented in this file.
 
 ### Changed
 - When a step needs the user (macOS secure input, a dialog holding the keyboard, a locked screen), clawdcursor opens the pause card itself and returns the answer in the same result.
+- When the agent goes quiet, the pill says it stopped and that its message is in the chat before it hides.
 
 ## [2.3.0] - 2026-11-20
 

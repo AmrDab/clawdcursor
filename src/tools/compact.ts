@@ -375,7 +375,7 @@ async function dispatchCompound(
     if (refusal) return { text: refusal, isError: true };
   }
 
-  if ((granular.safetyTier ?? 0) >= 1) controlBanner.touch();
+  if ((granular.safetyTier ?? 0) >= 1) controlBanner.touch(undefined, true);
   let result = await granular.handler(forwarded, ctx);
 
   // Granular hints ("Call cdp_connect first") name tools that do not exist
