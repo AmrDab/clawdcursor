@@ -513,7 +513,7 @@ export class CDPDriver {
     try {
       const child = spawn(exe, agentBrowserArgs(profileDir), { stdio: 'ignore', detached: true });
       child.unref();
-      recordAgentBrowserOwner(AGENT_CDP_PORT);   // this server launched it: it closes it when the session ends
+      recordAgentBrowserOwner(AGENT_CDP_PORT, child.pid);   // this server launched it: it closes it when the session ends
     } catch (err) {
       console.log(`   ❌ CDPDriver: failed to spawn browser with CDP: ${err}`);
       this.connectError = `could not start ${exe}: ${err}`;

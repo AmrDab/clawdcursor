@@ -18,7 +18,6 @@ const h = vi.hoisted(() => {
     home,
     livePorts: new Set<number>(),
     sent: [] as string[],            // CDP methods sent, in order
-    cmdLine: [] as string[],         // what Browser.getBrowserCommandLine answers
     spawned: 0,
     alive: new Set<number>(),
     startOf: new Map<number, number>(),
@@ -28,7 +27,7 @@ const h = vi.hoisted(() => {
 
 vi.mock('child_process', async (orig) => ({
   ...(await orig<typeof import('child_process')>()),
-  spawn: vi.fn(() => { h.spawned++; h.livePorts.add(9333); return { unref() {} }; }),
+  spawn: vi.fn(() => { h.spawned++; h.livePorts.add(9333); return { pid: 5150, unref() {} }; }),
 }));
 vi.mock('../surface/pidfile', () => ({
   isProcessAlive: (pid: number) => h.alive.has(pid),
@@ -51,7 +50,6 @@ vi.mock('playwright', () => ({
         newBrowserCDPSession: async () => ({
           send: async (m: string) => {
             h.sent.push(m);
-            if (m === 'Browser.getBrowserCommandLine') return { arguments: h.cmdLine };
             if (m === 'Browser.close') { h.gen.set(port, born + 1); h.livePorts.delete(port); }
             return {};
           },
@@ -71,11 +69,10 @@ import { DATA_DIR } from '../paths';
 
 const record = path.join(DATA_DIR, 'agent-browser.json');
 const readRec = () => JSON.parse(fs.readFileSync(record, 'utf8'));
-const profileArg = `--user-data-dir=${path.join(h.home, '.clawdcursor', 'cdp-profile')}`;
 const launchOpts = { launch: true, exePaths: [process.execPath] };
 
 beforeEach(() => {
-  h.livePorts.clear(); h.sent.length = 0; h.cmdLine = [profileArg]; h.spawned = 0; h.alive.clear(); h.startOf.clear(); h.gen.clear();
+  h.livePorts.clear(); h.sent.length = 0; h.spawned = 0; h.alive.clear(); h.startOf.clear(); h.gen.clear();
   fs.rmSync(record, { force: true });
   vi.stubGlobal('fetch', async (url: string) => {
     if (h.livePorts.has(Number(new URL(url).port))) return { ok: true, json: async () => ({}) };
@@ -130,11 +127,12 @@ describe('agent browser lifetime', () => {
     const seed = (ownerPid: number, ownerStarted: number) => {
       h.livePorts.add(AGENT_CDP_PORT);
       fs.mkdirSync(DATA_DIR, { recursive: true });
-      fs.writeFileSync(record, JSON.stringify({ ownerPid, ownerStarted, port: AGENT_CDP_PORT }));
+      fs.writeFileSync(record, JSON.stringify({ ownerPid, ownerStarted, port: AGENT_CDP_PORT, browserPid: 7007, browserStarted: 5000 }));
     };
+    const browserAlive = (started: number) => { h.alive.add(7007); h.startOf.set(7007, started); };
 
-    it('a dead owner: the browser is closed and the record deleted', async () => {
-      seed(424242, 1000);
+    it('a dead owner and the browser pid alive with its recorded start time: the browser is closed, the record deleted', async () => {
+      seed(424242, 1000); browserAlive(6000);
       await closeStaleAgentBrowser();
       expect(h.sent).toContain('Browser.close');
       expect(fs.existsSync(record)).toBe(false);
@@ -148,17 +146,23 @@ describe('agent browser lifetime', () => {
       expect(fs.existsSync(record)).toBe(true);
     });
 
-    it('a pid reused with a different start time counts as dead', async () => {
-      seed(424242, 1000);
+    it('an owner pid reused with a different start time counts as dead', async () => {
+      seed(424242, 1000); browserAlive(5000);
       h.alive.add(424242); h.startOf.set(424242, 1000 + 60_000);
       await closeStaleAgentBrowser();
       expect(h.sent).toContain('Browser.close');
       expect(fs.existsSync(record)).toBe(false);
     });
 
-    it('a browser that is not on the agent profile is never closed', async () => {
+    it('a browser pid that is dead is not closed; the record is deleted', async () => {
       seed(424242, 1000);
-      h.cmdLine = ['--user-data-dir=C:\\Users\\someone\\AppData\\Local\\Chrome\\User Data'];
+      await closeStaleAgentBrowser();
+      expect(h.sent).not.toContain('Browser.close');
+      expect(fs.existsSync(record)).toBe(false);
+    });
+
+    it('a browser pid reused with a different start time is not closed; the record is deleted', async () => {
+      seed(424242, 1000); browserAlive(5000 + 60_000);
       await closeStaleAgentBrowser();
       expect(h.sent).not.toContain('Browser.close');
       expect(fs.existsSync(record)).toBe(false);
@@ -184,5 +188,11 @@ describe('agent browser lifetime', () => {
     expect(await other.ensureConnected(launchOpts)).toBe(true);
     expect(h.spawned).toBe(2);                          // relaunched
     expect(readRec().ownerPid).toBe(process.pid);
+  });
+
+  it('the launch record names the browser process we spawned', async () => {
+    await new CDPDriver().ensureConnected(launchOpts);
+    expect(readRec()).toMatchObject({ browserPid: 5150 });
+    expect(typeof readRec().browserStarted).toBe('number');
   });
 });

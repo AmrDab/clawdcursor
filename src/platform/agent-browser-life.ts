@@ -19,7 +19,8 @@ import { AGENT_CDP_PORT } from './browser-config';
 const START_TOLERANCE_MS = 5000;
 const CLOSE_MS = 2000;
 
-interface OwnerRecord { ownerPid: number; ownerStarted: number; port: number }
+/** browserPid / browserStarted: the browser process we spawned (start = spawn time, inside the tolerance of its real one). */
+interface OwnerRecord { ownerPid: number; ownerStarted: number; port: number; browserPid?: number; browserStarted?: number }
 
 const recordFile = () => path.join(DATA_DIR, 'agent-browser.json');
 const ownStart = () => Date.now() - Math.floor(process.uptime() * 1000);
@@ -32,12 +33,12 @@ function readRecord(): OwnerRecord | null {
 }
 
 /** Written to a temp file and renamed over, so another process never reads half a file. Best-effort. */
-export function recordAgentBrowserOwner(port: number): void {
+export function recordAgentBrowserOwner(port: number, browserPid?: number): void {
   const file = recordFile();
   const tmp = `${file}.${process.pid}.tmp`;
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    const rec: OwnerRecord = { ownerPid: process.pid, ownerStarted: ownStart(), port };
+    const rec: OwnerRecord = { ownerPid: process.pid, ownerStarted: ownStart(), port, browserPid, browserStarted: Date.now() };
     fs.writeFileSync(tmp, JSON.stringify(rec));
     fs.renameSync(tmp, file);
   } catch { fs.rmSync(tmp, { force: true }); }
@@ -61,40 +62,49 @@ async function sendClose(session: { send(m: string): Promise<unknown> }): Promis
  */
 export async function closeOwnedAgentBrowser(browser: { newBrowserCDPSession(): Promise<any> } | null): Promise<void> {
   if (fenceCdpOnly(AGENT_CDP_PORT) !== undefined || readRecord()?.ownerPid !== process.pid) return;
-  try {
-    const session = browser ? await withinMs(browser.newBrowserCDPSession(), CLOSE_MS) : undefined;
-    if (session) await sendClose(session);
-  } catch { /* already gone */ }
+  // One bound for the whole close (opening the session and sending), not one per step.
+  await withinMs((async () => {
+    try {
+      const session = browser ? await browser.newBrowserCDPSession() : undefined;
+      if (session) await sendClose(session);
+    } catch { /* already gone */ }
+  })(), CLOSE_MS);
   forgetRecord();
 }
 
-/** Alive = the pid exists and, when its start time can be read, it matches. An unreadable start time counts as alive. */
+/** True when `pid` exists and its start time matches `expected` within the tolerance. */
+function sameProcess(pid: number, expected: number): boolean {
+  if (!isProcessAlive(pid)) return false;
+  const started = getProcessStartTime(pid);
+  return started !== null && Math.abs(started - expected) <= START_TOLERANCE_MS;
+}
+
 function ownerAlive(r: OwnerRecord): boolean {
   if (r.ownerPid === process.pid) return true;
   if (!isProcessAlive(r.ownerPid)) return false;
+  // An alive pid whose start time cannot be read counts as alive: leaking one browser is better than closing a live session's.
   const started = getProcessStartTime(r.ownerPid);
   return started === null || Math.abs(started - r.ownerStarted) <= START_TOLERANCE_MS;
 }
 
 /**
- * Start-up sweep: a record whose owner is gone means the browser outlived its session. Close the browser on the
- * record's port only when it answers as a browser AND its command line shows the agent's own profile; then drop the
- * record. A live owner is left alone. Never throws.
+ * Start-up sweep: a record whose owner is gone means the browser outlived its session. Close it only when the browser
+ * process we recorded (pid and start time) is still that very process, which holds the agent port: then Browser.close
+ * on the record's port. A gone or reused browser pid is not ours to close. The record is dropped either way. A live
+ * owner is left alone. Never throws.
  */
 export async function closeStaleAgentBrowser(): Promise<void> {
   try {
     if (fenceCdpOnly(AGENT_CDP_PORT) !== undefined) return;
     const r = readRecord();
     if (!r || ownerAlive(r)) return;
-    try {
-      const browser = await chromium.connectOverCDP(`http://127.0.0.1:${r.port}`, { timeout: CLOSE_MS });
+    if (r.browserPid !== undefined && r.browserStarted !== undefined && sameProcess(r.browserPid, r.browserStarted)) {
       try {
-        const session = await browser.newBrowserCDPSession();
-        const cmd = await withinMs(session.send('Browser.getBrowserCommandLine' as any) as Promise<{ arguments?: string[] }>, CLOSE_MS);
-        const ours = (cmd?.arguments ?? []).some(a => a.startsWith('--user-data-dir=') && /[\\/]\.clawdcursor[\\/]cdp-profile$/.test(a));
-        if (ours) await sendClose(session);
-      } finally { await browser.close().catch(() => undefined); }
-    } catch { /* nothing answers there: nothing to close */ }
+        const browser = await chromium.connectOverCDP(`http://127.0.0.1:${r.port}`, { timeout: CLOSE_MS });
+        try { await sendClose(await browser.newBrowserCDPSession()); }
+        finally { await browser.close().catch(() => undefined); }
+      } catch { /* nothing answers there: nothing to close */ }
+    }
     forgetRecord();
   } catch { /* best-effort */ }
 }
