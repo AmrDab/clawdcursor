@@ -2,6 +2,12 @@
 
 All notable changes to Clawd Cursor will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+- On Windows, an idle clawdcursor server stops its PowerShell helper after 10 minutes and starts it again on the next call
+  (about a second), so open but unused sessions no longer hold 35–140 MB each.
+
 ## [2.3.0] - 2026-11-20
 
 ### Security

@@ -23,6 +23,7 @@ const BRIDGE_SCRIPT = path.join(getPackageRoot(), 'scripts', 'ps-bridge.ps1');
 const READY_TIMEOUT = 12000; // initial PS startup + assembly load
 const CALL_TIMEOUT  = 20000; // per command
 const MAX_QUEUE_SIZE = 100;  // backpressure — reject if queue exceeds this
+const IDLE_STOP_MS = 10 * 60_000; // no command for this long: stop the bridge (the next run() starts it again)
 
 interface PendingCall {
   command: Record<string, unknown>;
@@ -40,6 +41,9 @@ export class PSRunner {
   private queue: PendingCall[] = [];
   private current: PendingCall | null = null;
   private startPromise: Promise<void> | null = null;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(private readonly idleMs = IDLE_STOP_MS) {}
 
   async start(): Promise<void> {
     if (this.startPromise) return this.startPromise;
@@ -93,6 +97,7 @@ export class PSRunner {
             this.ready = true;
             clearTimeout(readyTimer);
             console.log('[PSBridge] Ready — UIA assemblies loaded');
+            this._armIdle();
             resolve();
           } else if (data.error) {
             clearTimeout(readyTimer);
@@ -112,6 +117,7 @@ export class PSRunner {
           else call.resolve(data);
         }
         this._drain();
+        this._armIdle();
       });
 
       proc.stderr!.on('data', (chunk: Buffer) => {
@@ -159,6 +165,7 @@ export class PSRunner {
         return;
       }
       const call: PendingCall = { command, resolve, reject };
+      this._clearIdle();
       this.queue.push(call);
       this._drain();
     });
@@ -186,6 +193,7 @@ export class PSRunner {
   private _drain(): void {
     if (this.current || this.queue.length === 0 || !this.proc || this.dead) return;
     const call = this.current = this.queue.shift()!;
+    this._clearIdle();
     call.timer = setTimeout(() => {
       console.error(`[PSBridge] Command timeout after ${CALL_TIMEOUT}ms: ${String(call.command.cmd)}`);
       call.reject(new Error(`PSRunner timeout: ${String(call.command.cmd)}`));
@@ -208,7 +216,35 @@ export class PSRunner {
     }
   }
 
+  private _clearIdle(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+  }
+
+  /** Arm the idle stop when the bridge is ready and has nothing current or queued. */
+  private _armIdle(): void {
+    this._clearIdle();
+    if (!this.ready || this.current || this.queue.length > 0) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (!this.ready || this.current || this.queue.length > 0) return;
+      const proc = this.proc;
+      console.log('[PSBridge] Stopped after 10 min idle; it starts again on the next call');
+      try { proc?.stdin.write('EXIT\n'); } catch {}
+      setTimeout(() => { try { proc?.kill(); } catch {} }, 500);
+      // Detach first: the old process's exit is ignored (proc guard), and the next run() starts a fresh one quietly.
+      this.proc  = null;
+      this.rl?.close();
+      this.rl    = null;
+      this.ready = false;
+      this.dead  = false;
+      this.startPromise = null;
+    }, this.idleMs);
+    this.idleTimer.unref?.();
+  }
+
   stop(): void {
+    this._clearIdle();
     if (this.proc) {
       try { this.proc.stdin!.write('EXIT\n'); } catch {}
       setTimeout(() => { try { this.proc?.kill(); } catch {} }, 500);
