@@ -65,7 +65,7 @@ daemon's descendants: count, image names and working-set memory in MB (shared pa
   `atspi-bridge.py` run once per call), so the field is absent there.
 - **Stop.** The daemon is stopped like a host stops it: `POST /stop` with its token on Windows, SIGTERM on macOS and Linux,
   then the runner waits up to 10 s for it to exit.
-- **Survivors.** After the stop, a process is a survivor if it was in the daemon's tree (same pid AND creation time, so a
+- **Survivors.** After the stop (and up to 3 s for the helpers that end on their stdin's EOF), a process is a survivor if it was in the daemon's tree (same pid AND creation time, so a
   reused pid never counts) or its command line holds the run's temp home (the agent browser's profile is under it). Never
   by image name. Survivors fail the row ("left N process(es) running after the server stopped: ...").
 - **Cleanup.** The runner then kills exactly those pids and falls back to a tree kill of the daemon, so nothing is left.

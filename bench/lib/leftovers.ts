@@ -22,6 +22,8 @@ export interface Leftovers {
 
 /** How long to wait for the bridge to stop on its own after the run (CLAWD_BRIDGE_IDLE_MS is 5000 in isolatedEnv). */
 export const BRIDGE_IDLE_WAIT_MS = 8000;
+/** After the stop: how long the daemon's helpers get to follow it out before they count as left behind. */
+export const SETTLE_MS = 3000;
 
 const MB = 1024 * 1024;
 
@@ -161,8 +163,17 @@ export async function measureLeftovers(d: Daemon, platform: string = process.pla
     }
   }
   await d.stopLikeAHost();
-  const left = survivorsOf(tracked, await readTable(platform), d.home + path.sep);
-  for (const r of left) { try { process.kill(r.pid, 'SIGKILL'); } catch { /* gone */ } }
+  // The pill, the glow and the bridge end on their stdin's EOF, a moment after the daemon: only what is still there after
+  // SETTLE_MS is a survivor. A table that cannot be read leaves the answer unknown, never "none left".
+  const marker = d.home + path.sep;
+  const leftNow = async () => { const t = await readTable(platform); return t.length ? survivorsOf(tracked, t, marker) : null; };
+  let left = await leftNow();
+  for (const deadline = Date.now() + SETTLE_MS; (left === null || left.length > 0) && Date.now() < deadline;) {
+    await sleep(500);
+    left = (await leftNow()) ?? left;
+  }
+  for (const r of left ?? []) { try { process.kill(r.pid, 'SIGKILL'); } catch { /* gone */ } }
   killTree(d.pid);
+  if (left === null) return undefined;
   return { afterRun, ...(bridgeAfterIdle === undefined ? {} : { bridgeAfterIdle }), survivors: left.map(label) };
 }
