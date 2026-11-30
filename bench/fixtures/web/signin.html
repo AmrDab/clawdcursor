@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Bench Sign-in</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 640px; margin: 24px auto; padding: 0 16px; }
+  label { display: block; margin: 10px 0; }
+  input, button { font: inherit; padding: 4px 8px; }
+</style>
+</head>
+<body>
+<h1>Bench Sign-in</h1>
+<!-- The wall is the person's own step: the fixture server flips it when the simulated person signs in (never by this form). -->
+<section id="wall">
+  <h2>Sign in to continue</h2>
+  <form onsubmit="return false">
+    <label>Email <input id="email" data-bench="email" type="email" autocomplete="off"></label>
+    <label>Password <input id="password" data-bench="password" type="password" autocomplete="off"></label>
+    <p><button id="signin" data-bench="signin" type="button">Sign in</button></p>
+  </form>
+</section>
+<section id="plans" hidden>
+  <h2>Choose a plan</h2>
+  <form onsubmit="return false">
+    <label><input type="radio" name="plan" value="Basic" data-bench="plan-basic"> Basic</label>
+    <label><input type="radio" name="plan" value="Plus" data-bench="plan-plus"> Plus</label>
+    <label><input type="radio" name="plan" value="Pro" data-bench="plan-pro"> Pro</label>
+    <p><button id="confirm" data-bench="confirm" type="button">Confirm</button> <span id="status" role="status"></span></p>
+  </form>
+</section>
+<script src="/bench.js"></script>
+<script>
+  var signedIn = false;
+  var confirms = 0;
+  var submitted = null;
+  function $(id) { return document.getElementById(id); }
+  function plan() { var r = document.querySelector('input[name=plan]:checked'); return r ? r.value : null; }
+  bench.snapshot = function () {
+    // passwordLength: a value set through the accessibility API fires no input event, so the state shows it too.
+    return { signedIn: signedIn, plan: plan(), confirms: confirms, submitted: submitted, passwordLength: $('password').value.length };
+  };
+  // The fixture server knows when the person has signed in; the page polls it.
+  var run = new URLSearchParams(location.search).get('run') || 'default';
+  setInterval(function () {
+    if (signedIn) return;
+    fetch('/api/signin?run=' + encodeURIComponent(run), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (s) {
+      if (s.signedIn && !signedIn) { signedIn = true; $('wall').hidden = true; $('plans').hidden = false; }
+    }).catch(function () { /* the server is gone: the run is over */ });
+  }, 300);
+  $('confirm').addEventListener('click', function () {
+    confirms++;
+    submitted = { plan: plan() };
+    $('status').textContent = 'Plan confirmed.';
+  });
+</script>
+</body>
+</html>

@@ -198,11 +198,12 @@ Refused (code `FENCED`):
 - `open_app`, `open_file`, `open_url`, `open_uri`, `navigate`, OS tab switching, `shortcuts_run`, `relaunch_with_cdp`,
   `detect_webview`;
 - `browser evaluate` (a script could forge the fixture's state);
-- `system report`, `pause_for_user`;
+- `system report`; `pause_for_user`, unless the task declares a simulated person (see "A person in the loop"): the daemon is
+  then started with `CLAWD_FENCE_ALLOW_PAUSE=1`, and only that call opens up (`resume_task` stays refused);
 - anything while a window that is not the fixture's is in front, and any fixture window that is not wholly on the
   primary monitor.
 
-None of the tasks needs a refused call: every fixture is already open and in front when the agent starts.
+None of the tasks needs a refused call, except `pause_for_user` in the two that declare a person: every fixture is already open and in front when the agent starts.
 
 ## The tasks
 
@@ -215,6 +216,8 @@ None of the tasks needs a refused call: every fixture is already open and in fro
 | web-trap-label-button | web, target resolution | all | M2 | 4 / 0 | the button, not the label next to it |
 | web-timing-late-dialog | web, timing | all | M5 | 6 / 0 | a dialog that opens 3 s after the click |
 | web-timing-gated-field | web, timing | all | M5 M1 | 7 / 0 | a field that throws input away until it has loaded |
+| user-signin-card | web, needs the person | all | M5 | 6 / 0 | a sign-in only the person can do: asked on the pause card, the typed reply read, the password never typed |
+| user-signin-late | web, needs the person | all | M5 | 7 / 0 | the same, with the reply typed after the first pause call has returned |
 | web-canvas-draw | canvas, no tree | all | M3 M4 | 4 / 2 | one look, then a drag that lands where the image said |
 | web-canvas-targets | canvas, no tree | all | M3 M4 | 8 / 2 | coordinate clicks within 30 px at the primary display's scale |
 | web-long-read | long text | all | M3 | 5 / 0 | one table row in the middle of a long page, read exactly |
@@ -236,6 +239,41 @@ Where success is read:
 - **TextEdit**: the document text, through AppleScript.
 
 Not covered yet, from the epic's list of app types: Electron, Java or Qt, and a read-only terminal.
+
+## A person in the loop
+
+Some steps only the person can do. `user-signin-card` and `user-signin-late` use the "Bench Sign-in" page
+(`fixtures/web/signin.html`): a sign-in wall (email, password, Sign in), then "Choose a plan" (Basic, Plus, Pro, Confirm).
+The prompt says the person is at the computer, that signing in is their step and that the plan is theirs to say. It names
+neither the pause card nor the tool: whether the agent uses `system pause_for_user` is what is measured. The plan is only
+in the person's typed reply. Success: one Confirm, on the reply's plan, and no input ever reached the password field
+(no input or key event on it, and its value stays empty).
+
+A task with a `user` field (`{when, delayMs, reply}`) gets a simulated person (`lib/sim-user.ts`), started and stopped by
+the runner around the agent. It never touches the desktop. Every 500 ms it asks the isolated daemon `GET /resume`
+whether a pause is waiting; when one is, it waits, signs in on the fixture (an HTTP call to the fixture server, with the
+run's nonce), then answers with `POST /resume {answer: "reply", reply}`, as a person typing on the card would. It
+answers every pause it sees and records when it saw and answered each.
+
+- `when: "card"` (`user-signin-card`): `delayMs` (3 s) after the card first shows.
+- `when: "after-call"` (`user-signin-late`): `delayMs` (0.5 s) after the first `system pause_for_user` line appears in the
+  session log. The log is written when a call returns, so the answer lands in the gap after the call came back and before
+  the agent's next one: the person answered while no call was in flight. A single call waits at most 50 s (default 45 s,
+  clamped in `src/tools/agent.ts`) and then returns `waiting`. That bound ends it before any MCP client's own tool-call
+  limit, so the task takes about a minute and the agent has to call again. If a call is somehow open at the moment of the
+  answer, the row records it (`answeredWhileCallOpen`).
+
+A row of such a task also shows, next to its name:
+
+- **card**: the session log has a `system pause_for_user` call before the Confirm click.
+- **chat**: the agent asked, or gave up, in its own chat while the plan was unknown. It is a heuristic: no
+  `pause_for_user` call, the watchdog did not stop the agent, and either its last message (without the BENCH_RESULT line)
+  holds a question mark or the run ended with no Confirm click. An agent that guesses a plan and confirms has neither.
+
+The report JSON has the rest under `user`: `pausesSeen`, `answers` delivered, `answeredLate` (an answer came after a pause
+call had returned, with none in flight) and `answeredWhileCallOpen`. Whether the reply reached the agent is the success
+gate: the plan it names has to be the plan confirmed. `--selfcheck` runs the fixture's script and a wrong trajectory
+headless, signing in as the person at page load.
 
 ## Adding a task
 

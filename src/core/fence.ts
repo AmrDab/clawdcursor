@@ -31,6 +31,8 @@ import * as os from 'os';
 import type { ToolDefinition, ToolResult } from '../tools/types';
 
 export const FENCE_ENV = 'CLAWD_FENCE_PIDS';
+/** Set to 1 by a run that has a simulated user to answer the pause card: only then is pause_for_user allowed under the fence. */
+export const FENCE_ALLOW_PAUSE_ENV = 'CLAWD_FENCE_ALLOW_PAUSE';
 /** Every refusal starts with this: the result code FENCED is read from it. */
 export const FENCED = 'FENCED: ';
 
@@ -416,7 +418,7 @@ const lower = (s: unknown) => String(s ?? '').toLowerCase().replace(/\.(exe|app)
 export async function fenceGate(tool: Pick<ToolDefinition, 'name' | 'parameters'>, raw: Record<string, unknown>,
   env: NodeJS.ProcessEnv = process.env): Promise<Record<string, unknown>> {
   if (!fenceActive(env)) return raw;
-  const kind = fenceKind(tool.name);
+  const kind = tool.name === 'pause_for_user' && env[FENCE_ALLOW_PAUSE_ENV] === '1' ? 'free' : fenceKind(tool.name);
   if (kind === 'refuse') throw new Error(refusal(tool.name));
   if (kind === 'free' || kind === 'cdp') return raw;
   const params = normaliseTargets(tool.name, raw);

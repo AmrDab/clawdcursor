@@ -57,14 +57,16 @@ export function serverCommand(cli: string, port: number): { cmd: string; args: s
  * (CLAWD_AGENT_CDP_PORT) is the fixture browser's: the `browser` tool attaches there first, so it never reaches for a
  * browser the owner put on the default debug port.
  */
-export function isolatedEnv(base: NodeJS.ProcessEnv, o: { home: string; sessionDir: string; cdpPort: number; fencePids?: number[] }): NodeJS.ProcessEnv {
+export function isolatedEnv(base: NodeJS.ProcessEnv, o: { home: string; sessionDir: string; cdpPort: number; fencePids?: number[]; allowPause?: boolean }): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   // Nothing of the owner's clawdcursor setup leaks in.
   for (const [k, v] of Object.entries(base)) if (!/^(CLAWD|CLAWDCURSOR|OPENCLAW)_/i.test(k)) env[k] = v;
   return { ...env, HOME: o.home, USERPROFILE: o.home, CLAWDCURSOR_SESSION_DIR: o.sessionDir, CLAWD_AGENT_CDP_PORT: String(o.cdpPort),
     // The fence (src/core/fence.ts): the daemon refuses, before acting or reading, anything outside these processes and
     // their children. An empty list still sets it: then everything is outside.
-    ...(o.fencePids ? fenceEnv(o.fencePids) : {}) };
+    ...(o.fencePids ? fenceEnv(o.fencePids) : {}),
+    // Only a task with a simulated user lets pause_for_user through the fence: nobody else would answer the card.
+    ...(o.allowPause ? { CLAWD_FENCE_ALLOW_PAUSE: '1' } : {}) };
 }
 
 /** The daemon listens on the loopback interface only, and nothing here talks to any other host. */
@@ -95,7 +97,7 @@ export interface IsolatedServer {
   kill(): void;
 }
 
-export async function startIsolated(o: { cli: string; home: string; sessionDir: string; cdpPort: number; logFile: string; fencePids?: number[] }): Promise<IsolatedServer> {
+export async function startIsolated(o: { cli: string; home: string; sessionDir: string; cdpPort: number; logFile: string; fencePids?: number[]; allowPause?: boolean }): Promise<IsolatedServer> {
   fs.mkdirSync(o.home, { recursive: true, mode: 0o700 });
   fs.mkdirSync(o.sessionDir, { recursive: true, mode: 0o700 });
   const port = await freePort();
