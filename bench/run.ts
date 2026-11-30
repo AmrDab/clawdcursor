@@ -15,6 +15,7 @@ import { findBrowser } from './lib/browser';
 import { Cleanup } from './lib/cleanup';
 import { startFixtureServer, type FixtureServer } from './lib/fixture-server';
 import { probeMcp, resolveCli, startIsolated } from './lib/isolated';
+import { measureLeftovers } from './lib/leftovers';
 import { appUnavailable, buildNative, openFixture, type FixtureContext, type NativeBuild } from './lib/live-fixtures';
 import { USER_CDP_PORT, cdpIsFixture, inFixtureFence, ownsFocus, portOpen, readFocus } from './lib/ownership';
 import { execFileSync } from 'child_process';
@@ -236,7 +237,8 @@ async function runOne(task: TaskSpec, m: ModelRun, env: Env, n: number, repeat: 
     const calls = readSessionCalls(sessionDir);
     const agent: AgentRun = { ...result, sigs, seconds, ...(killed ? { killed } : {}) };
     writeTaskResults(workDir, state, agent);
-    return score({ task, model: m.label, calls, fixture: state, agent });
+    const leftovers = await measureLeftovers(daemon);   // stops the daemon like a host does, then sweeps what it left
+    return score({ task, model: m.label, calls, fixture: state, agent, leftovers });
   } finally {
     await daemon?.stop().catch(() => { /* already down */ });
     daemonClosed();
