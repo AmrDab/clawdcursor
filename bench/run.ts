@@ -4,6 +4,7 @@
  *   npm run bench                    the plan: what would run here. Starts nothing.
  *   npm run bench -- --selfcheck     proves fixtures, predicates, isolation and the fence. No agent, no window.
  *   npm run bench -- --selfcheck-fixtures   the real fixture windows behind the real fence. Opens windows briefly; no agent.
+ *   npm run bench -- --launch-check [--plugin-root <dir>]   the plugin manifest's server: its process chain and exit. No agent.
  *   npm run bench -- --live [...]    runs the tasks. TAKES OVER THE MOUSE AND KEYBOARD until it ends.
  */
 import * as fs from 'fs';
@@ -27,6 +28,7 @@ import type { AgentRun, CallSig, TaskSpec } from './lib/types';
 
 export interface Options {
   live: boolean; selfcheck: boolean; selfcheckFixtures: boolean; writeOracles: boolean; includeManual: boolean; updateBaseline: boolean; repeats: number;
+  launchCheck?: boolean; pluginRoot?: string;
   build?: string; models?: string; tasks?: string[]; out?: string; baseline?: string; claudeBin?: string; codexBin?: string;
 }
 
@@ -38,6 +40,8 @@ export function parseArgs(argv: string[]): Options {
     if (a === '--live') o.live = true;
     else if (a === '--selfcheck') o.selfcheck = true;
     else if (a === '--selfcheck-fixtures') o.selfcheckFixtures = true;
+    else if (a === '--launch-check') o.launchCheck = true;
+    else if (a === '--plugin-root') o.pluginRoot = value();
     else if (a === '--write-oracles') o.writeOracles = true;
     else if (a === '--include-manual') o.includeManual = true;
     else if (a === '--update-baseline') o.updateBaseline = true;
@@ -370,6 +374,11 @@ async function main(): Promise<void> {
   const o = parseArgs(process.argv.slice(2));
   if (o.claudeBin) setAgentBin('claude', o.claudeBin);
   if (o.codexBin) setAgentBin('codex', o.codexBin);
+  if (o.launchCheck) {
+    const { launchCheck } = await import('./lib/launch-check');
+    process.exitCode = await launchCheck({ pluginRoot: path.resolve(o.pluginRoot ?? path.join(__dirname, '..')) }) ? 0 : 1;
+    return;
+  }
   if (o.selfcheckFixtures) {
     const { selfcheckFixtures } = await import('./lib/selfcheck');
     process.exitCode = await selfcheckFixtures(o.build) ? 0 : 1;

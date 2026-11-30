@@ -125,6 +125,37 @@ Every agent runs in a new empty directory outside the owner's home (the Public f
 `AGENTS.md`, hook or project setting of the owner's loads. The directory holds the MCP config with the daemon's token:
 it is readable by the current user alone (an ACL on Windows, mode 0700 elsewhere) and removed after the run.
 
+### The launch check
+
+```
+npm run bench -- --launch-check [--plugin-root <dir>]
+```
+
+A live run starts `dist/surface/cli.js` as an HTTP daemon. A plugin user's server is started another way: the command
+in `.claude-plugin/plugin.json` over stdio. The launch check runs that command and reports what stands in front of the
+server. No agent, no model, no window, no tool call.
+
+1. Reads `mcpServers.clawdcursor` from `<plugin-root>/.claude-plugin/plugin.json` (default: this checkout), expands
+   `${CLAUDE_PLUGIN_ROOT}` to the plugin root and prints the command.
+2. Starts it the way Claude Code does: the MCP SDK's stdio transport, which uses cross-spawn with no shell, so a bare
+   `npx` runs as `cmd.exe /d /s /c "npx ..."` on Windows. The environment is the owner's, with a temp `HOME` /
+   `USERPROFILE` (consent written there), a temp session directory and the fence set to an empty pid list: the server
+   refuses every tool.
+3. `initialize` and `tools/list` over stdio; the six tools must be listed.
+4. One process-table query (PowerShell `Get-CimInstance Win32_Process` on Windows, `ps` elsewhere) gives the chain from
+   the spawned process to the node process running the server, the number of wrapper processes in between, and the
+   tree's memory.
+5. Closes stdin as a host does when its session ends and waits up to 10 s. Every process of the tree must be gone
+   (matched by pid and creation time, so a reused pid never counts). Anything left is then killed, by pid and creation
+   time, nothing else.
+
+FAIL (exit code 1): `tools/list` misses a tool, anything survives the close, or more than one wrapper stands between the
+host and the server. A launcher with no matching installed copy falls back to npx, so run the check with and without
+the installed copy to see both chains.
+
+The check is isolated from the owner's host configuration by design. A duplicate setup there (a user-scope server entry
+plus the plugin, so two servers per session) cannot be seen from here.
+
 ### Isolation and privacy
 
 - **clawdcursor** runs as a separate daemon per task with a temp `HOME` / `USERPROFILE` (so its own `~/.clawdcursor`:
@@ -275,4 +306,4 @@ The rule: **a new bug becomes a new task for an existing mechanism.** It is not 
 
 `bench/__tests__` (vitest, no desktop, part of `npm run test:ci`): the scorer and the gate, the watchdog rules, task-spec
 validation, the fixture server, the adapters' command lines, and the Windows fixture's state recording (its self-test
-shows no window), and the cleanup on Ctrl+C. The fence has its own tests in `src/__tests__/fence.test.ts`. CI also compiles and self-tests the macOS fixture and syntax-checks the Linux one. Live runs are manual.
+shows no window), and the cleanup on Ctrl+C, and the launch check (its process-tree logic on a fake process table, and a fake stdio server behind a wrapper). The fence has its own tests in `src/__tests__/fence.test.ts`. CI also compiles and self-tests the macOS fixture and syntax-checks the Linux one. Live runs are manual.
