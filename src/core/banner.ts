@@ -121,6 +121,26 @@ function send(child: ChildProcess | null, line: string): boolean {
   try { stdin.write(`${line}\n`); return true; } catch { return false; }
 }
 
+/**
+ * CLAWD_INDICATOR_TRACE=<file>: one JSON line per glow event (spawn, each command sent, exit), appended with a millisecond
+ * time. The benchmark reads it to count how often the glow flashes (bench/lib/indicator.ts). Unset: nothing happens.
+ */
+function traceGlow(child: ChildProcess, paused: boolean): void {
+  const file = process.env.CLAWD_INDICATOR_TRACE;
+  if (!file) return;
+  const log = (e: Record<string, unknown>) => { try { fs.appendFileSync(file, `${JSON.stringify({ t: Date.now(), ...e })}\n`); } catch { /* a trace never breaks control */ } };
+  log({ ev: 'spawn', paused });
+  const stdin = child.stdin;
+  if (stdin) {
+    const write = stdin.write.bind(stdin) as (...a: unknown[]) => boolean;
+    (stdin as { write: unknown }).write = (chunk: unknown, ...rest: unknown[]) => {
+      for (const l of String(chunk).split('\n')) if (l) log({ ev: 'cmd', cmd: l });
+      return write(chunk, ...rest);
+    };
+  }
+  child.on('exit', () => log({ ev: 'exit' }));
+}
+
 const ANSWER_LINES: Record<string, PauseAnswer> = { BANNER_RESUME: 'resume', BANNER_END: 'end' };
 
 /**
@@ -767,6 +787,7 @@ class ControlBanner {
       return; // cosmetic — never let it break control
     }
     this.glowChild = child;
+    traceGlow(child, !!this.paused);
     this.publish();
     child.stdin?.on?.('error', () => { /* the glow is gone */ });
     child.stdout?.on?.('data', d => { if (String(d).includes('GLOW_CAPTURABLE')) this.capturable = true; });
