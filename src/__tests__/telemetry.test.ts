@@ -72,7 +72,8 @@ describe('what is sent', () => {
     logger.info('tool.done', { tool: 'computer', action: 'type', ms: 50, outcome: 'ok' });   // a call that worked: nothing
 
     await flush();
-    const body = bodies.join('\n');
+    // The random install id is blanked so a canary ('4242') can never match it by chance.
+    const body = bodies.join('\n').replace(/"id":"[0-9a-f-]{36}"/g, '"id":""');
     for (const canary of [title, url, 'alice', email, typed, 'hunter2', 'notepad', 'secret', '4242', 'bank.example']) {
       expect(body).not.toContain(canary);
     }
