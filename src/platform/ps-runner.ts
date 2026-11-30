@@ -23,7 +23,14 @@ const BRIDGE_SCRIPT = path.join(getPackageRoot(), 'scripts', 'ps-bridge.ps1');
 const READY_TIMEOUT = 12000; // initial PS startup + assembly load
 const CALL_TIMEOUT  = 20000; // per command
 const MAX_QUEUE_SIZE = 100;  // backpressure — reject if queue exceeds this
-const IDLE_STOP_MS = 10 * 60_000; // no command for this long: stop the bridge (the next run() starts it again)
+/**
+ * No command for this long: stop the bridge (the next run() starts it again). 10 minutes; CLAWD_BRIDGE_IDLE_MS shortens
+ * it for the benchmark, which checks the bridge is gone after an idle spell (bench leftovers check).
+ */
+export function idleStopMs(env: NodeJS.ProcessEnv = process.env): number {
+  const ms = Number(env.CLAWD_BRIDGE_IDLE_MS);
+  return Number.isFinite(ms) && ms > 0 ? ms : 10 * 60_000;
+}
 
 interface PendingCall {
   command: Record<string, unknown>;
@@ -43,7 +50,7 @@ export class PSRunner {
   private startPromise: Promise<void> | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(private readonly idleMs = IDLE_STOP_MS) {}
+  constructor(private readonly idleMs = idleStopMs()) {}
 
   async start(): Promise<void> {
     if (this.startPromise) return this.startPromise;

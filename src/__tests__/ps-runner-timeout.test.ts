@@ -27,7 +27,7 @@ vi.mock('child_process', () => ({
 
 // The real PSRunner class (its child process is mocked above), not the global test stub.
 vi.unmock('../platform/ps-runner');
-import { PSRunner } from '../platform/ps-runner';
+import { PSRunner, idleStopMs } from '../platform/ps-runner';
 
 const flush = () => new Promise<void>(r => setImmediate(r));
 
@@ -220,4 +220,10 @@ describe('PSRunner — an idle bridge stops after 10 minutes and restarts on the
     expect(procs[0].stdin.write.mock.calls.filter(c => c[0] === 'EXIT\n')).toHaveLength(1);
     expect(procs).toHaveLength(1);
   });
+});
+
+it('idleStopMs: 10 minutes, or CLAWD_BRIDGE_IDLE_MS when it is a positive number (the benchmark sets it short)', () => {
+  expect(idleStopMs({})).toBe(10 * 60_000);
+  expect(idleStopMs({ CLAWD_BRIDGE_IDLE_MS: '5000' })).toBe(5000);
+  for (const bad of ['0', '-1', 'soon', '']) expect(idleStopMs({ CLAWD_BRIDGE_IDLE_MS: bad })).toBe(10 * 60_000);
 });
