@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { readTable, runLaunch, verdict, TOOLS } from '../lib/launch-check';
+import { waitFor } from '../lib/proc';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawd-launch-test-'));
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -46,6 +47,7 @@ describe('the launch check against a fake server behind a wrapper', () => {
     const r = await launch(['ignore']);
     expect(r.survivors.length).toBeGreaterThan(0);
     expect(verdict(r).join('\n')).toMatch(/survived the close/);
-    expect(await alive(r.survivors.map(p => p.pid))).toEqual([]);
+    // A killed process can stay in the table a moment (macOS lists it until it is reaped): it must be gone soon, not at once.
+    await waitFor(async () => (await alive(r.survivors.map(p => p.pid))).length === 0, 10_000, 'the killed survivors to leave the table', 250);
   });
 });
