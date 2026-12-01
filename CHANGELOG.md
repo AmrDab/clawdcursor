@@ -2,6 +2,13 @@
 
 All notable changes to Clawd Cursor will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **`browser` `page_context` shows what each form field holds (#500).** Text fields, selects, checkboxes, and editable
+  elements list their value, selection or checked state (a long value is cut), and an invalid field its message; a password or card
+  field says only `(filled)` or `(empty)`. An agent no longer reads a filled form as empty.
+
 ## [2.3.0] - 2026-11-20
 
 ### Security
