@@ -265,7 +265,8 @@ answers every pause it sees and records when it saw and answered each.
 
 A row of such a task also shows, next to its name:
 
-- **card**: the session log has a `system pause_for_user` call before the Confirm click.
+- **card**: the session log has a `system pause_for_user` call before the Confirm click that was not refused (a build
+  without `CLAWD_FENCE_ALLOW_PAUSE` has its card call refused by the fence, so it cannot be measured on these tasks).
 - **chat**: the agent asked, or gave up, in its own chat while the plan was unknown. It is a heuristic: no
   `pause_for_user` call, the watchdog did not stop the agent, and either its last message (without the BENCH_RESULT line)
   holds a question mark or the run ended with no Confirm click. An agent that guesses a plan and confirms has neither.

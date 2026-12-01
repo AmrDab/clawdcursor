@@ -165,6 +165,8 @@ describe('the user fields of a row', () => {
   it('asked on the card: a pause_for_user call before the Confirm', () => {
     expect(userScore({ ...base, calls: [pauseLine(T0 + 45_000)], answers: [] }).askedOnCard).toBe(true);
     expect(userScore({ ...base, calls: [pauseLine(T0 + 90_000)], answers: [] }).askedOnCard).toBe(false);   // after the Confirm
+    // Refused by the fence (a build without CLAWD_FENCE_ALLOW_PAUSE): no card was shown, so it did not ask on one.
+    expect(userScore({ ...base, calls: [{ ...pauseLine(T0 + 45_000), ok: false, outcome: 'refused', code: 'FENCED' }], answers: [] }).askedOnCard).toBe(false);
     expect(userScore({ ...base, calls: [], answers: [] })).toMatchObject({ askedOnCard: false, askedInChat: false });   // confirmed without asking: a guess, not a chat question
   });
 

@@ -20,8 +20,11 @@ export interface UserScore {
   answeredWhileCallOpen: number;
 }
 
-/** [start, end] epoch ms of each pause_for_user call: a log line is written when the call returns. */
-const spans = (calls: LogCall[]) => calls.filter(isPauseCall).map(c => { const end = Date.parse(c.t); return { start: end - c.ms, end }; });
+/**
+ * [start, end] epoch ms of each pause_for_user call that showed the card: a log line is written when the call returns. A
+ * refused call (the fence of a build without CLAWD_FENCE_ALLOW_PAUSE) showed nothing, so it is not asking on the card.
+ */
+const spans = (calls: LogCall[]) => calls.filter(c => isPauseCall(c) && c.outcome !== 'refused').map(c => { const end = Date.parse(c.t); return { start: end - c.ms, end }; });
 
 export function userScore(r: { calls: LogCall[]; fixture: FixtureState | null; finalText: string; killed: boolean; answers: SimAnswer[] }): UserScore {
   const pauses = spans(r.calls);
