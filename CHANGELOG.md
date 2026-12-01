@@ -2,6 +2,12 @@
 
 All notable changes to Clawd Cursor will be documented in this file.
 
+## [Unreleased]
+
+### Security
+- `cross-spawn` (a dependency of clipboardy and the MCP SDK) is updated to 6.0.10 / 7.1.2 for GHSA-ghv9-86vm-4v8m
+  (command injection on Windows when spawning batch files).
+
 ## [2.3.0] - 2026-11-20
 
 ### Security
