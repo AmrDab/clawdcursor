@@ -482,6 +482,8 @@ export function describeSettled(s: Settled): string {
   if (r.outcome === 'replied' && r.choice !== undefined) return `The user chose ${q(r.choice)} on the clawdcursor card (${q(s.message)})`;
   if (r.outcome === 'replied') return `The user answered your question on the clawdcursor card (${q(s.message)}): ${q(r.reply ?? '')}`;
   if (r.outcome === 'ended') return 'The user clicked End task on the clawdcursor card: stop the task';
+  // done_when came true: screen state a page can write, never the user's confirmation (as in the direct path, tools/agent.ts).
+  if (r.detected) return `done_when came true on the clawdcursor card (${q(s.message)}), so the user's step looks done (observed on screen; not a confirmation by the user): read the screen and check the step really took`;
   return `The user clicked Resume on the clawdcursor card (${q(s.message)}): that step is done`;
 }
 

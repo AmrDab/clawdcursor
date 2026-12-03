@@ -162,4 +162,11 @@ describe('describeSettled', () => {
     const t = describeSettled({ message: 'Say "hi"', result: { outcome: 'replied', reply: 'a "b"\nc' }, at: 0, deliver: true });
     expect(t).toBe('The user answered your question on the clawdcursor card ("Say \\"hi\\""): "a \\"b\\"\\nc"');
   });
+  it('a done_when detection is reported as observed on screen, not as the user clicking Resume', () => {
+    const t = describeSettled({ message: 'Sign in', result: { outcome: 'resumed', detected: true }, at: 0, deliver: true });
+    expect(t).toContain('observed on screen');
+    expect(t).toContain('not a confirmation by the user');
+    expect(t).not.toContain('clicked Resume');
+    expect(describeSettled({ message: 'Sign in', result: { outcome: 'resumed' }, at: 0, deliver: true })).toContain('clicked Resume');
+  });
 });
