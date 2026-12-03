@@ -4,7 +4,7 @@
  * A password or card value is decided filled/empty inside the page and never leaves it.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { chromium, type Browser } from 'playwright';
+import { chromium, type Browser } from 'playwright-core';
 import { CDPDriver } from '../platform/cdp-driver';
 
 const FORM = `
