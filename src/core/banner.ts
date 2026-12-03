@@ -66,7 +66,7 @@ import { psOpts, powershellExe } from '../platform/ps-spawn';
 import * as readline from 'readline';
 import { getPackageRoot } from '../paths';
 import { macOverlayBinary } from '../platform/mac-swift-binary';
-import { setBeforePointerPress, setBeforeCapture, setOwnUiPids, isOwnUiPid, setOnAgentInput, setOnAgentPoint, setOnAgentWait, GUARDED_METHODS, isForegroundInput } from '../platform/pointer-guard';
+import { setBeforePointerPress, setBeforeCapture, setOwnUiPids, isOwnUiPid, setOnAgentInput, setOnAgentInputDone, setOnAgentPoint, setOnAgentWait, GUARDED_METHODS, isForegroundInput } from '../platform/pointer-guard';
 import type { PauseAnswer, PauseInfo } from './pause-gate';
 import { publishOverlayState, foreignOverlayState } from './overlay-state';
 import { holdControl, isStopped, releaseHold, setOnHold, workingIn, workingWindow, type HoldEvent } from './control';
@@ -89,7 +89,7 @@ const MODE_TEXT = { background: 'running in background', foreground: 'requires f
 type IndicatorMode = keyof typeof MODE_TEXT;
 
 /** How long the full-screen glow stays up after the last foreground input, or after a foreground burst ends. */
-const FOREGROUND_TAIL_MS = 1_500;
+const FOREGROUND_TAIL_MS = 5_000;
 /** A host's pill that is gone this soon without a line on stdout never started: the built-in pill takes over. */
 const HOST_PILL_START_MS = 2_000;
 
@@ -398,8 +398,18 @@ class ControlBanner {
     send(this.glowChild, 'ON');
     this.setMode('foreground');
     if (this.bursts > 0) return;
+    this.armTail();
+  }
+
+  private armTail(): void {
+    if (this.glowTail) clearTimeout(this.glowTail);
     this.glowTail = setTimeout(() => { this.glowTail = null; send(this.glowChild, 'OFF'); this.setMode('background'); }, FOREGROUND_TAIL_MS);
     this.glowTail.unref?.();
+  }
+
+  /** A foreground input finished: the tail counts from here, so a long input keeps the glow. No-op unless a tail is running. */
+  foregroundDone(): void {
+    if (this.glowTail) this.armTail();
   }
 
   private burstPaused = false;
@@ -876,6 +886,8 @@ setBeforePointerPress(() => controlBanner.dodge());
 setOwnUiPids(() => [...controlBanner.overlayPids(), ...foreignOverlayState().pids]);
 // Every guarded input says what it does: the running pill reads "Typing in Edge", not just "in progress".
 setOnAgentPoint((x, y) => controlBanner.ghost(x, y));
+// A foreground input that has finished counts the tail from its end: a long typeText keeps the glow while it types.
+setOnAgentInputDone(method => { if (isForegroundInput(method)) controlBanner.foregroundDone(); });
 setOnAgentInput(method => {
   const label = activityLabel(method, workingIn()?.processName, workingIn()?.appName);
   // The foreground-mode signal: only synthetic keyboard and mouse input lands in the foreground window. First, so the

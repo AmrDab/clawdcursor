@@ -205,15 +205,28 @@ public class GlowEdge : Form {
 
         int start = Environment.TickCount;
         bool shown = false;
+        // Fade: `level` eases 0 -> 1 over 250 ms on ON and 1 -> 0 over 600 ms on OFF, and scales the pulse. The window is
+        // hidden only once level reaches 0; an ON during a fade-out turns it around with no hide/show. The pulse restarts at its
+        // dim end each time the glow comes up from nothing, so it never appears at full brightness.
+        double level = 0;
+        int lastTick = start, pulseStart = start;
         Action update = () => {
             int elapsed = Environment.TickCount - start;
             if (durationSec > 0 && elapsed >= durationSec * 1000) { Application.Exit(); return; }
+            int now = Environment.TickCount;
+            int dt = now - lastTick;
+            lastTick = now;
             bool want = on && DateTime.UtcNow.Ticks >= Interlocked.Read(ref hideUntil);
-            if (want != shown) { foreach (GlowEdge f in forms) ShowWindow(f.Handle, want ? 4 : 0); shown = want; } // SW_SHOWNOACTIVATE / SW_HIDE
+            bool held = DateTime.UtcNow.Ticks < Interlocked.Read(ref hideUntil); // HIDE: gone at once, for a capture
+            if (held) level = 0;
+            else if (want) level = Math.Min(1.0, level + dt / 250.0);
+            else level = Math.Max(0.0, level - dt / 600.0);
+            if (level > 0 && !shown) { pulseStart = now; foreach (GlowEdge f in forms) ShowWindow(f.Handle, 4); shown = true; } // SW_SHOWNOACTIVATE
+            if (level <= 0 && shown) { foreach (GlowEdge f in forms) ShowWindow(f.Handle, 0); shown = false; } // SW_HIDE
             if (!shown) return;
-            // Cosine ease between minAlpha and 255 (smooth dim <-> bright).
-            double wave = (1 - Math.Cos((elapsed % periodMs) / (double)periodMs * 2 * Math.PI)) / 2;
-            int a = (int)(minAlpha + wave * (255 - minAlpha));
+            // Cosine ease between minAlpha and 255 (smooth dim <-> bright), from the dim end, times the fade level.
+            double wave = (1 - Math.Cos(((now - pulseStart) % periodMs) / (double)periodMs * 2 * Math.PI)) / 2;
+            int a = (int)((minAlpha + wave * (255 - minAlpha)) * level);
             byte alpha = (byte)Math.Max(0, Math.Min(255, a));
             foreach (GlowEdge f in forms) f.Push(alpha);
         };
