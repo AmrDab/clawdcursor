@@ -16,7 +16,7 @@ vi.mock('@nut-tree-fork/nut-js', () => ({
 }));
 
 import {
-  FENCE_ENV, FENCE_POLICY, FENCED, fenceActive, fenceCapturing, fenceCdpOnly, fenceCheck, fenceGate, fenceImage, fenceInput, fenceKind, fenceMask,
+  FENCE_ALLOW_PAUSE_ENV, FENCE_ENV, FENCE_POLICY, FENCED, fenceActive, fenceCapturing, fenceCdpOnly, fenceCheck, fenceGate, fenceImage, fenceInput, fenceKind, fenceMask,
   fenceOcrCapture, fenceOcrText, fencePlatform, fencePointer, fenceRoots, fenceTools, fenceWindowList, inFence, isFenceRefusal, normaliseTargets, pointerPoints,
   primaryRect, wholly, __setFenceDesktopForTests, __setFencePlatformForTests, __setFenceProcessTableForTests, type FenceWindow, type Rect,
 } from '../core/fence';
@@ -181,6 +181,20 @@ describe('an allow list: every tool is classified, and what is not is refused', 
     const t = tool('a_tool_added_next_year');
     expect(await refused(t)).toBe(true);
     expect(t.calls).toEqual([]);
+  });
+
+  // A bench run with a simulated user opts in: it answers the pause card, so the call cannot hang. Nothing else changes.
+  it('pause_for_user runs with CLAWD_FENCE_ALLOW_PAUSE=1, and resume_task is still refused', async () => {
+    const allow = { ...fenced, [FENCE_ALLOW_PAUSE_ENV]: '1' } as NodeJS.ProcessEnv;
+    const pause = tool('pause_for_user');
+    expect((await fenceTools([pause], allow)[0].handler({}, ctx)).text).toBe('pause_for_user ran');
+    const resume = tool('resume_task');
+    const r = await fenceTools([resume], allow)[0].handler({}, ctx);
+    expect(r.isError && r.text.startsWith(FENCED)).toBe(true);
+    expect(resume.calls).toEqual([]);
+    const other = tool('open_app');
+    expect((await fenceTools([other], allow)[0].handler({}, ctx)).text.startsWith(FENCED)).toBe(true);
+    expect(await refused(tool('pause_for_user'))).toBe(true);   // without the variable: refused as before
   });
 
   it.each(['get_windows', 'read_clipboard', 'write_clipboard',

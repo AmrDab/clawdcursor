@@ -128,3 +128,22 @@ describe('currentOs', () => {
     expect(currentOs('linux')).toBe('linux');
   });
 });
+
+describe('the user field (a simulated person)', () => {
+  const user = { when: 'card', delayMs: 3000, reply: 'I want Plus.' };
+
+  it('accepts a valid one, and none', () => {
+    expect(validateTask({ ...valid, user })).toEqual([]);
+    expect(validateTask({ ...valid, user: { ...user, when: 'after-call', delayMs: 0 } })).toEqual([]);
+  });
+
+  it.each([
+    ['an unknown when', { ...user, when: 'never' }],
+    ['a negative delay', { ...user, delayMs: -1 }],
+    ['a fractional delay', { ...user, delayMs: 1.5 }],
+    ['an empty reply', { ...user, reply: ' ' }],
+    ['not an object', 'yes'],
+  ])('rejects %s', (_name, bad) => {
+    expect(validateTask({ ...valid, user: bad }).some(e => e.startsWith('user'))).toBe(true);
+  });
+});

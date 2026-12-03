@@ -49,6 +49,12 @@ export function validateTask(t: unknown): string[] {
     if (s.success) errs.push('success: a manual-verify task has no predicate');
   } else if (!s.success) errs.push('success: a predicate on fixture state (or manualVerify: true)');
   else errs.push(...predicateErrors(s.success, 'success'));
+  if (s.user !== undefined) {
+    const u = s.user as Partial<NonNullable<TaskSpec['user']>>;
+    if (!u || (u.when !== 'card' && u.when !== 'after-call') || !Number.isInteger(u.delayMs) || u.delayMs! < 0 || typeof u.reply !== 'string' || !u.reply.trim()) {
+      errs.push('user: {when: "card" | "after-call", delayMs >= 0, reply: the text the person types}');
+    }
+  }
   const int = (v: unknown, min: number) => Number.isInteger(v) && (v as number) >= min;
   if (!s.oracle || !int(s.oracle.screenshots, 0) || !int(s.oracle.calls, 1)) errs.push('oracle: {screenshots >= 0, calls >= 1}');
   if (!s.caps || !int(s.caps.calls, 1) || !int(s.caps.seconds, 1)) errs.push('caps: {calls >= 1, seconds >= 1}');

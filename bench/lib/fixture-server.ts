@@ -12,7 +12,7 @@ import type { AddressInfo } from 'net';
 import type { FixtureEvent, FixtureState } from './types';
 
 export const WEB_DIR = path.join(__dirname, '..', 'fixtures', 'web');
-export const WEB_PAGES = ['form', 'trap', 'timing', 'canvas', 'longread'] as const;
+export const WEB_PAGES = ['form', 'trap', 'timing', 'canvas', 'longread', 'signin'] as const;
 
 const STATIONS = 40;
 /** The reference code of station Delta-<n> on the reading page: fixed, and close to its neighbours' codes. */
@@ -67,6 +67,8 @@ document.getElementById('submit').addEventListener('click', function () {
 interface Run { seq: number; state: Record<string, unknown>; events: Array<FixtureEvent & { seq: number; order: number }>;
   /** Every load of the page is a new page instance with its own id: a reload cannot wash a wrong click away. */
   pages: string[]; order: number;
+  /** The simulated person has signed in (POST /api/signin, with the nonce): the sign-in page polls this and opens its next step. */
+  signedIn: boolean;
   /**
    * Given to the page's recorder inside its script, and required on every post. It is not in the page's text or its
    * accessibility tree, so nothing that only reads or drives the page can forge the state the scorer reads.
@@ -85,11 +87,19 @@ export interface FixtureServer {
 
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
 
+/** The simulated person signs in on a sign-in fixture: an HTTP call to the fixture server, never desktop input. */
+export async function signInFixture(server: Pick<FixtureServer, 'port' | 'nonce'>, run: string): Promise<void> {
+  const res = await fetch(`http://127.0.0.1:${server.port}/api/signin?run=${encodeURIComponent(run)}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ nonce: server.nonce(run) }),
+  });
+  if (!res.ok) throw new Error(`sign-in on the fixture failed: HTTP ${res.status}`);
+}
+
 export async function startFixtureServer(port = 0): Promise<FixtureServer> {
   const runs = new Map<string, Run>();
   const runOf = (id: string) => {
     let r = runs.get(id);
-    if (!r) { r = { seq: -1, state: {}, events: [], pages: [], order: 0, nonce: randomBytes(16).toString('hex') }; runs.set(id, r); }
+    if (!r) { r = { seq: -1, state: {}, events: [], pages: [], order: 0, signedIn: false, nonce: randomBytes(16).toString('hex') }; runs.set(id, r); }
     return r;
   };
   const server = http.createServer((req, res) => {
@@ -118,6 +128,23 @@ export async function startFixtureServer(port = 0): Promise<FixtureServer> {
           for (const e of msg.events ?? []) r.events.push({ ...e, t: now, seq, order: r.pages.indexOf(page) * 1e6 + seq });
           // Posts can arrive out of order: the newest snapshot wins.
           if (current && seq > r.seq && msg.state && typeof msg.state === 'object') { r.seq = seq; r.state = msg.state; }
+          send(204, '');
+        } catch { send(400, 'bad json'); }
+      });
+      return;
+    }
+    if (url.pathname === '/api/signin') {
+      const run = url.searchParams.get('run') ?? '';
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(run)) return send(400, 'bad run id');
+      if (req.method === 'GET') return send(200, JSON.stringify({ signedIn: runs.get(run)?.signedIn === true }), 'application/json');
+      if (req.method !== 'POST') return send(405, 'method not allowed');
+      let body = '';
+      req.on('data', c => { body += c; if (body.length > 10_000) req.destroy(); });
+      req.on('end', () => {
+        try {
+          const r = runOf(run);
+          if ((JSON.parse(body) as { nonce?: string }).nonce !== r.nonce) return send(403, 'not from this run');
+          r.signedIn = true;
           send(204, '');
         } catch { send(400, 'bad json'); }
       });

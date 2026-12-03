@@ -6,6 +6,8 @@ import { evaluate } from './tasks';
 import { costOf } from './prices';
 import { leftoverFailure, leftoverLine, leftoversTotal, worstLeftovers, type Leftovers } from './leftovers';
 import { countLoops, loopKeys } from './rules';
+import type { SimAnswer } from './sim-user';
+import { aggregateUser, userCell, userScore, type UserScore } from './user-score';
 import type { AgentRun, BenchOs, FixtureState, LogCall, TaskSpec } from './types';
 
 export const GATE = {
@@ -32,6 +34,8 @@ export interface RunRecord {
   agent: AgentRun;
   /** What the daemon's tree held and left behind (leftovers.ts); absent when it was not measured. */
   leftovers?: Leftovers;
+  /** What the simulated person saw and answered (a task with a `user` field). */
+  simAnswers?: SimAnswer[];
 }
 
 export interface Score {
@@ -66,6 +70,8 @@ export interface Score {
   tokens: { in: number; out: number; cacheRead: number } | null;
   /** The run's cost: the host's own figure when it gives one, else tokens x the table in prices.ts; null when neither. */
   usd: number | null;
+  /** A task with a simulated person: where the agent asked, and when the answer arrived. */
+  user?: UserScore;
   /** the watchdog rule that stopped the agent */
   killed?: string;
   /**
@@ -174,6 +180,7 @@ export function score(r: RunRecord): Score {
     usd: r.agent.usage ? costOf(r.model, r.agent.usage) : null,
     ...(r.agent.killed ? { killed: r.agent.killed.rule } : {}),
     ...(r.leftovers ? { leftovers: r.leftovers } : {}),
+    ...(task.user ? { user: userScore({ calls: r.calls, fixture: r.fixture, finalText: r.agent.finalText, killed: !!r.agent.killed, answers: r.simAnswers ?? [] }) } : {}),
     gate: { pass: true, failures: [] },
   };
   const unreachable = serverUnreachableOf(r);
@@ -245,6 +252,7 @@ export function aggregate(runs: Score[]): Score {
   if (killed) s.killed = killed; else delete s.killed;
   const leftovers = worstLeftovers(runs.map(r => r.leftovers));
   if (leftovers) s.leftovers = leftovers; else delete s.leftovers;
+  if (runs.every(r => r.user)) s.user = aggregateUser(runs.map(r => r.user!));
   // One run in which the agent never started leaves the row unmeasured: it is not averaged away.
   const unreachable = runs.find(r => r.serverError)?.serverError;
   if (unreachable) s.serverError = unreachable; else delete s.serverError;
@@ -337,7 +345,7 @@ export function renderMarkdown(r: Report, deltas?: Delta[]): string {
     for (const s of rows) {
       const done = s.agentError ? 'agent error' : s.manual ? 'manual' : s.runs > 1 ? `${s.successes}/${s.runs}` : s.success ? 'yes' : 'NO';
       const gate = s.agentError ? `- (agent error: ${s.agentError.replace(/\|/g, '/')})` : s.manual ? '-' : s.gate.pass ? 'pass' : `FAIL: ${s.gate.failures.join('; ')}`;
-      out.push(`| ${s.task} | ${s.archetype} | ${s.mechanisms.join(' ')} | ${done} | ${s.calls} (${s.oracleCalls}) | ${s.roundTrips} | ${s.screenshots} (${s.oracleScreenshots}) | `
+      out.push(`| ${s.task}${userCell(s.user)} | ${s.archetype} | ${s.mechanisms.join(' ')} | ${done} | ${s.calls} (${s.oracleCalls}) | ${s.roundTrips} | ${s.screenshots} (${s.oracleScreenshots}) | `
         + `${s.screenshotRatio ?? '-'} | ${pct(s.byName)} | ${pct(s.byCoords)} | ${s.falseSuccesses} | ${s.loops} | ${s.seconds}s | `
         + `${tokensCell(s)} | ${usdCell(s.usd)} | ${gate}${s.killed ? ` (stopped: ${s.killed})` : ''} |`);
     }
