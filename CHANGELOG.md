@@ -35,6 +35,9 @@ All notable changes to Clawd Cursor will be documented in this file.
 - **`browser` `page_context` shows what each form field holds (#500).** Text fields, selects, checkboxes, and editable
   elements list their value, selection or checked state (a long value is cut), and an invalid field its message; a password or card
   field says only `(filled)` or `(empty)`. An agent no longer reads a filled form as empty.
+### Security
+- `cross-spawn` (a dependency of clipboardy and the MCP SDK) is updated to 6.0.10 / 7.1.2 for GHSA-ghv9-86vm-4v8m
+  (command injection on Windows when spawning batch files).
 
 ## [2.3.0] - 2026-11-20
 
