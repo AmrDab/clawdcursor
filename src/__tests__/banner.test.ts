@@ -136,6 +136,30 @@ describe('controlBanner', () => {
       expect(lines().at(-1)).toBe(STOPPED);
     });
 
+    it('a read-only call (hold only, no touch) during the note ends it and the idle window starts again', () => {
+      controlBanner.touch(undefined, true);
+      vi.advanceTimersByTime(35_000);
+      expect(lines().at(-1)).toBe(STOPPED);
+      const release = controlBanner.hold();
+      release();
+      expect(lines().at(-1)).toBe('ACTIVITY running in background');
+      vi.advanceTimersByTime(25_000);                             // past the old note's end: still up
+      expect(controlBanner.isVisible()).toBe(true);
+      expect(lines().at(-1)).toBe('ACTIVITY running in background');
+      vi.advanceTimersByTime(5_001);
+      expect(lines().at(-1)).toBe(STOPPED);                       // quiet again: the note comes back
+    });
+
+    it('a read-only call does not show a hidden pill, and does not stretch the idle window of a running one', () => {
+      controlBanner.hold()();
+      expect(controlBanner.isVisible()).toBe(false);
+      controlBanner.touch(30_000);
+      vi.advanceTimersByTime(20_000);
+      controlBanner.hold()();
+      vi.advanceTimersByTime(10_001);
+      expect(controlBanner.isVisible()).toBe(false);
+    });
+
     it('never while a pause is pending', () => {
       controlBanner.touch(undefined, true);
       controlBanner.showPaused({ id: 1, message: 'Sign in', since: 0 }, () => {});

@@ -661,7 +661,7 @@ class ControlBanner {
 
   /**
    * The idle hide. After an act, the pill first says "agent stopped · its message is in your chat" for STOPPED_NOTE_MS:
-   * background style (no glow, no outline), on the pill's own activity line. A call that comes meanwhile ends it (touch).
+   * background style (no glow, no outline), on the pill's own activity line. A call that comes meanwhile ends it (touch, or hold for a read-only one).
    */
   private idleHide(): void {
     if (!this.acted || !this.child || this.paused) { this.forceHide(); return; }
@@ -691,6 +691,10 @@ class ControlBanner {
   /** For the length of a tool call: the pill, if it is up, stays up until the returned release runs. Shows nothing by itself. */
   hold(): () => void {
     this.holds++;
+    // Any call, a read-only one included, ends the "agent stopped" note: the agent is working. Only then does the idle
+    // countdown start again (the note's own timer is gone); a pill that is hidden or running is left as it is, so a read
+    // neither shows the pill nor stretches its idle window (the touch of an act does, mcp-server.ts).
+    if (this.waiting === STOPPED_TEXT) { this.touch(); this.acted = true; }
     let released = false;
     return () => {
       if (released) return;
