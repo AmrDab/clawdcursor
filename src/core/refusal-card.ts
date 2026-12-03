@@ -2,12 +2,13 @@
  * Steps only the user can do, asked on the pause card by the SERVER.
  *
  * A tool call can end in a refusal that nothing the agent does will clear: macOS secure input (the user is in a password
- * field), a system dialog holding the keyboard, a locked screen, a denied Screen Recording permission. The result codes
+ * field), a system dialog holding the keyboard, a locked screen. The result codes
  * already name each of them (result-codes.ts), and a model that has to follow a `next:` line to ask the user may instead
  * answer in its own chat, where the user (watching the screen) never sees it. So the server opens the card itself, waits a
  * bounded time, and returns the user's answer in the same result, next to the refusal it explains.
  *
- * Not for USER_ACTIVE or PAUSED (the user already has the desktop), STOPPED, CLIPBOARD_HELD (the agent can type another
+ * Not for CAPTURE_DENIED (a pending card refuses every call that is not pause-safe, reads included, so it would take the
+ * tree tools a Mac without Screen Recording still has; its `next:` hint stays), USER_ACTIVE or PAUSED (the user already has the desktop), STOPPED, CLIPBOARD_HELD (the agent can type another
  * way) or DANGEROUS_KEY (the card text is the agent's to write).
  */
 
@@ -31,7 +32,6 @@ export function refusalCardMessage(code: ResultCode | undefined, text: string): 
     }
     case 'KEYBOARD_OWNED': return 'Close the system dialog that has the keyboard, then click Resume';
     case 'SCREEN_LOCKED': return 'Unlock the screen, then click Resume';
-    case 'CAPTURE_DENIED': return 'Grant Screen Recording to the app running clawdcursor (System Settings → Privacy & Security), then click Resume';
     default: return null;
   }
 }

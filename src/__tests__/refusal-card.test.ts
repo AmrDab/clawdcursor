@@ -1,6 +1,6 @@
 /**
  * The server opens the pause card itself for a refusal only the user can clear (secure input, a system dialog holding the
- * keyboard, a locked screen, a denied Screen Recording permission), and returns the answer in the same result.
+ * keyboard, a locked screen), and returns the answer in the same result.
  * Driven through the real createMcpServer handlers, with a tool that refuses.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -59,7 +59,6 @@ const REFUSALS = {
   SECURE_INPUT: { says: 'secure input is on (held by Safari, pid 411): macOS sends keys and focus only to it. Close or leave the password field in Safari, then try again.', card: 'Leave the password field in Safari, then click Resume' },
   KEYBOARD_OWNED: { says: 'A system dialog owns the keyboard: "SecurityAgent" (pid 9) is frontmost. Answer it first.', card: 'Close the system dialog that has the keyboard, then click Resume' },
   SCREEN_LOCKED: { says: 'The screen is locked — the lock screen (loginwindow) owns the keyboard. Unlock the Mac, then retry.', card: 'Unlock the screen, then click Resume' },
-  CAPTURE_DENIED: { says: 'screen recording permission denied for this app', card: 'Grant Screen Recording to the app running clawdcursor (System Settings → Privacy & Security), then click Resume' },
 } as const;
 
 let refusal: string;
@@ -194,6 +193,7 @@ describe('the server asks on the card for a step only the user can do', () => {
       'paused by the user — they have the desktop. Call again.',
       'stopped by the user — they took control back',
       'element not found: Save',
+      'screen recording permission denied for this app',   // a card would refuse the reads that still work
     ]) {
       refusal = says;
       expect(text(await system({ action: 'refuse_me' }))).not.toMatch(/asked the user on the card/);
@@ -205,5 +205,6 @@ describe('the server asks on the card for a step only the user can do', () => {
     expect(refusalCardMessage('SECURE_INPUT', 'secure input is on (the app holding it could not be found)')).toBe('Leave the password field, then click Resume');
     expect(refusalCardMessage('PAUSED', 'x')).toBeNull();
     expect(refusalCardMessage('USER_ACTIVE', 'x')).toBeNull();
+    expect(refusalCardMessage('CAPTURE_DENIED', 'screen recording permission denied for this app')).toBeNull();
   });
 });
