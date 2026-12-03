@@ -37,6 +37,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
 import { AGENT_CDP_PORT } from './browser-config';
+import { recordAgentBrowserOwner, closeOwnedAgentBrowser } from './agent-browser-life';
 import { fenceCdpOnly } from '../core/fence';
 import { quoteScreenText } from '../core/untrusted-screen-content';
 import { guardInputMethods } from './pointer-guard';
@@ -512,6 +513,7 @@ export class CDPDriver {
     try {
       const child = spawn(exe, agentBrowserArgs(profileDir), { stdio: 'ignore', detached: true });
       child.unref();
+      recordAgentBrowserOwner(AGENT_CDP_PORT, child.pid);   // this server launched it: it closes it when the session ends
     } catch (err) {
       console.log(`   ❌ CDPDriver: failed to spawn browser with CDP: ${err}`);
       this.connectError = `could not start ${exe}: ${err}`;
@@ -1374,6 +1376,11 @@ export class CDPDriver {
   // ════════════════════════════════════════════════════════════════════
   // CLEANUP
   // ════════════════════════════════════════════════════════════════════
+
+  /** Session end: close the agent's browser if THIS server launched it (never one it only connected to). */
+  async closeAgentBrowser(): Promise<void> {
+    await closeOwnedAgentBrowser(this.browser);
+  }
 
   /**
    * Disconnect from the browser.
