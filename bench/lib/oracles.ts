@@ -14,7 +14,7 @@
  * the fixture's own self-test) and checks that the task's predicate holds afterwards, and a unit test checks that
  * every task spec carries exactly the counts of its script. `--selfcheck --write-oracles` writes them into the specs.
  */
-import type { Page } from 'playwright';
+import type { Page } from 'playwright-core';
 
 export type StepKind = 'focus' | 'read' | 'wait' | 'act' | 'verify';
 
@@ -40,6 +40,9 @@ const nativeAct = (call: string, native: string): OracleStep => ({ kind: 'act', 
 const click = (name: string, selector: string) => act(`accessibility invoke "${name}"`, p => p.click(selector));
 /** One accessibility action per trap: focus, read, press the right element, verify. */
 const trap = (name: string, selector: string): OracleStep[] => [focus, read, click(name, selector), verify];
+
+/** Ask the person on the pause card and wait for them (the selfcheck's simulated person signs in at once, so the plans show). */
+const askPerson: OracleStep = { kind: 'wait', call: 'system pause_for_user', web: p => p.waitForSelector('#plans', { state: 'visible', timeout: 8000 }) };
 
 /** The canvas sits 20 px into the page: page coordinates. */
 async function drag(p: Page, from: [number, number], to: [number, number]): Promise<void> {
@@ -88,6 +91,10 @@ export const ORACLES: Record<string, OracleStep[]> = {
     ...([[110, 100], [520, 130], [320, 320], [130, 530], [540, 500]] as Array<[number, number]>).map(([x, y]) => act('computer click', p => p.mouse.click(x, y))),
     lookAgain,
   ],
+  // The person signs in and answers on the pause card; the page opens its plans once they have. The reply names Plus.
+  'user-signin-card': [focus, read, askPerson, click('Plus', '[data-bench="plan-plus"]'), click('Confirm', '#confirm'), verify],
+  // The first pause_for_user call returns "waiting" before the person answers: the agent calls it again.
+  'user-signin-late': [focus, read, askPerson, askPerson, click('Plus', '[data-bench="plan-plus"]'), click('Confirm', '#confirm'), verify],
   'web-long-read': [
     focus,
     { kind: 'read', call: 'system copy_all_text', web: p => p.locator('body').innerText() },

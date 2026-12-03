@@ -31,12 +31,13 @@
  *   const results = await cdp.querySelectorAll('button');
  */
 
-import { chromium, type Browser, type ElementHandle, type Frame, type Locator, type Page } from 'playwright';
+import { chromium, type Browser, type ElementHandle, type Frame, type Locator, type Page } from 'playwright-core';
 import { spawn } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
 import { AGENT_CDP_PORT } from './browser-config';
+import { recordAgentBrowserOwner, closeOwnedAgentBrowser } from './agent-browser-life';
 import { fenceCdpOnly } from '../core/fence';
 import { quoteScreenText } from '../core/untrusted-screen-content';
 import { guardInputMethods } from './pointer-guard';
@@ -169,6 +170,8 @@ export interface DOMElementInfo {
   bounds: { x: number; y: number; width: number; height: number };
   isVisible: boolean;
   isEnabled: boolean;
+  /** A form control's current state (getInteractiveElements only). `value` is the page's text, already cut; `flag` is our own word. */
+  state?: { value?: string; flag?: string; invalid?: string };
 }
 
 export interface CDPInteractionResult {
@@ -512,6 +515,7 @@ export class CDPDriver {
     try {
       const child = spawn(exe, agentBrowserArgs(profileDir), { stdio: 'ignore', detached: true });
       child.unref();
+      recordAgentBrowserOwner(AGENT_CDP_PORT, child.pid);   // this server launched it: it closes it when the session ends
     } catch (err) {
       console.log(`   ❌ CDPDriver: failed to spawn browser with CDP: ${err}`);
       this.connectError = `could not start ${exe}: ${err}`;
@@ -1189,6 +1193,33 @@ export class CDPDriver {
         const style = getComputedStyle(htmlEl);
         if (style.visibility === 'hidden' || style.display === 'none') continue;
 
+        // What the control holds, decided here so a password or card value never crosses CDP: those give filled/empty only.
+        const cut = (t: string, n = 80) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+        let state: { value?: string; flag?: string; invalid?: string } | undefined;
+        const tag = htmlEl.tagName.toLowerCase();
+        const kind = (htmlEl as HTMLInputElement).type || '';
+        const role = htmlEl.getAttribute('role') || '';
+        const secret = kind === 'password'
+          || (htmlEl.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/).some(t => /^(cc-|one-time-code$|current-password$|new-password$)/.test(t));
+        const editable = htmlEl.matches('[contenteditable]:not([contenteditable=false])') || role === 'textbox';
+        if (tag === 'input' && !['button', 'submit', 'reset', 'image', 'file', 'hidden', 'range', 'color'].includes(kind) || tag === 'textarea' || tag === 'select' || editable
+          || role === 'checkbox' || role === 'radio') {
+          if (tag === 'input' && (kind === 'checkbox' || kind === 'radio') || (tag !== 'input' && (role === 'checkbox' || role === 'radio'))) {
+            const on = tag === 'input' ? (htmlEl as HTMLInputElement).checked : htmlEl.getAttribute('aria-checked') === 'true';
+            state = { flag: on ? '(checked)' : '(unchecked)' };
+          } else {
+            const raw = tag === 'select'
+              ? [...(htmlEl as HTMLSelectElement).selectedOptions].slice(0, 5).map(o => (o.text || '').trim()).join(', ')
+              : tag === 'input' || tag === 'textarea' ? (htmlEl as HTMLInputElement).value : (htmlEl.innerText || '');
+            if (secret) state = { flag: raw ? '(filled)' : '(empty)' };
+            else if (raw.trim()) state = { value: cut(raw.replace(/\s+/g, ' ').trim()) };
+            else state = { flag: '(empty)' };
+          }
+          const field = htmlEl as HTMLInputElement;
+          const native = !field.checkValidity || field.checkValidity() ? '' : (field.validationMessage || '');
+          if (native || htmlEl.getAttribute('aria-invalid') === 'true') state.invalid = secret ? '' : cut(native, 100);
+        }
+
         results.push({
           selector: htmlEl.id ? `#${htmlEl.id}` : '',
           tagName: htmlEl.tagName.toLowerCase(),
@@ -1208,6 +1239,7 @@ export class CDPDriver {
           },
           isVisible: true,
           isEnabled: !(htmlEl as HTMLInputElement).disabled,
+          state,
         });
 
         if (results.length >= 50) break;
@@ -1245,7 +1277,11 @@ export class CDPDriver {
         const label = el.ariaLabel || el.text || el.placeholder || el.name || el.id || '(unnamed)';
         const typeInfo = el.type ? ` type="${el.type}"` : '';
         const roleInfo = el.role ? ` role="${el.role}"` : '';
-        return `  [${el.tagName}${typeInfo}${roleInfo}] "${label}"${el.id ? ` #${el.id}` : ''} @${el.bounds.x + dx},${el.bounds.y + dy}\n`;
+        const st = el.state;
+        // The value is the page's text: quoted like any screen text, so it cannot end the line or pass for another one.
+        const shown = !st ? '' : [st.value !== undefined ? `= ${quoteScreenText(st.value)}` : st.flag,
+          st.invalid === undefined ? '' : st.invalid ? `(invalid: ${quoteScreenText(st.invalid)})` : '(invalid)'].filter(Boolean).join(' ');
+        return `  [${el.tagName}${typeInfo}${roleInfo}] "${label}"${el.id ? ` #${el.id}` : ''}${shown ? ` ${shown}` : ''} @${el.bounds.x + dx},${el.bounds.y + dy}\n`;
       };
       for (const el of shown) context += line(el);
 
@@ -1374,6 +1410,12 @@ export class CDPDriver {
   // ════════════════════════════════════════════════════════════════════
   // CLEANUP
   // ════════════════════════════════════════════════════════════════════
+
+  /** Session end: close the agent's browser if THIS server launched it (never one it only connected to). */
+  async closeAgentBrowser(): Promise<void> {
+    // The live connection only while it is the agent browser's own; otherwise the close goes to the recorded port.
+    await closeOwnedAgentBrowser(this.connectionMode === 'dedicated' ? this.browser : null);
+  }
 
   /**
    * Disconnect from the browser.

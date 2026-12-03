@@ -4,6 +4,7 @@
  *   npm run bench                    the plan: what would run here. Starts nothing.
  *   npm run bench -- --selfcheck     proves fixtures, predicates, isolation and the fence. No agent, no window.
  *   npm run bench -- --selfcheck-fixtures   the real fixture windows behind the real fence. Opens windows briefly; no agent.
+ *   npm run bench -- --launch-check [--plugin-root <dir>]   the plugin manifest's server: its process chain and exit. No agent.
  *   npm run bench -- --live [...]    runs the tasks. TAKES OVER THE MOUSE AND KEYBOARD until it ends.
  */
 import * as fs from 'fs';
@@ -13,12 +14,15 @@ import { ADAPTERS, detectModels, parseModels, preflightAll, type ModelRun } from
 import { setAgentBin } from './lib/adapters/common';
 import { findBrowser } from './lib/browser';
 import { Cleanup } from './lib/cleanup';
-import { startFixtureServer, type FixtureServer } from './lib/fixture-server';
+import { signInFixture, startFixtureServer, type FixtureServer } from './lib/fixture-server';
 import { probeMcp, resolveCli, startIsolated } from './lib/isolated';
+import { measureLeftovers } from './lib/leftovers';
 import { appUnavailable, buildNative, openFixture, type FixtureContext, type NativeBuild } from './lib/live-fixtures';
 import { USER_CDP_PORT, cdpIsFixture, inFixtureFence, ownsFocus, portOpen, readFocus } from './lib/ownership';
 import { execFileSync } from 'child_process';
 import { freePort, sleep, system32 } from './lib/proc';
+import { startSimUser, type SimUser } from './lib/sim-user';
+import { INDICATOR_TRACE_FILE, readIndicator } from './lib/indicator';
 import { buildPrompt } from './lib/prompt';
 import { aggregate, buildReport, compare, renderMarkdown, score, toBaseline, type Baseline, type Score } from './lib/scorer';
 import { currentOs, loadTasks } from './lib/tasks';
@@ -27,6 +31,7 @@ import type { AgentRun, CallSig, TaskSpec } from './lib/types';
 
 export interface Options {
   live: boolean; selfcheck: boolean; selfcheckFixtures: boolean; writeOracles: boolean; includeManual: boolean; updateBaseline: boolean; repeats: number;
+  launchCheck?: boolean; pluginRoot?: string;
   build?: string; models?: string; tasks?: string[]; out?: string; baseline?: string; claudeBin?: string; codexBin?: string;
 }
 
@@ -38,6 +43,8 @@ export function parseArgs(argv: string[]): Options {
     if (a === '--live') o.live = true;
     else if (a === '--selfcheck') o.selfcheck = true;
     else if (a === '--selfcheck-fixtures') o.selfcheckFixtures = true;
+    else if (a === '--launch-check') o.launchCheck = true;
+    else if (a === '--plugin-root') o.pluginRoot = value();
     else if (a === '--write-oracles') o.writeOracles = true;
     else if (a === '--include-manual') o.includeManual = true;
     else if (a === '--update-baseline') o.updateBaseline = true;
@@ -178,7 +185,7 @@ async function runOne(task: TaskSpec, m: ModelRun, env: Env, n: number, repeat: 
     const cdpPort = fixture.cdp?.cdpPort ?? await freePort();
     // The fence: the daemon itself refuses, before acting or reading, whatever is outside the fixture's processes.
     const fencePids = await fixture.roots();
-    daemon = await startIsolated({ cli: env.cli, home: path.join(env.tempRoot, `home-${n}`), sessionDir, cdpPort, fencePids, logFile: path.join(workDir, 'server.log') });
+    daemon = await startIsolated({ cli: env.cli, home: path.join(env.tempRoot, `home-${n}`), sessionDir, cdpPort, fencePids, logFile: path.join(workDir, 'server.log'), allowPause: !!task.user, indicatorTrace: path.join(workDir, INDICATOR_TRACE_FILE) });
     const started0 = daemon;
     daemonClosed = env.cleanup.add(() => started0.kill());
     // The second layer, after the fact: the watchdog's proofs (the focus is in a process this task started; CDP can only reach its browser).
@@ -203,11 +210,15 @@ async function runOne(task: TaskSpec, m: ModelRun, env: Env, n: number, repeat: 
     let killed: Verdict | undefined;
     const stop = (v: Verdict | null) => { if (v && !killed) { killed = v; abort.abort(); } };
     const sigs: CallSig[] = [];
+    // A task with a simulated person: it answers the pause card from here to the end of the agent's run.
+    const person: SimUser | undefined = task.user ? startSimUser({ user: task.user, base: `http://127.0.0.1:${daemon.port}`, token: daemon.token,
+      readCalls: () => readSessionCalls(sessionDir), signIn: () => signInFixture(env.server, ctx.runId) }) : undefined;
     const started = Date.now();
     // One line at a time, in order: the privacy proofs of a line finish before the next line is judged.
     let judging: Promise<void> = Promise.resolve();
     const stopTail = tailSessionDir(sessionDir, c => { judging = judging.then(async () => stop(await dog.judge(c))).catch(() => undefined); });
     const clock = setInterval(() => stop(dog.onTime((Date.now() - started) / 1000)), 500);
+    let simAnswers: Awaited<ReturnType<SimUser['stop']>> | undefined;
     let result: { finalText: string; exitCode: number | null; serverUnreachable?: string } = { finalText: '', exitCode: null };
     // Whatever the agent host is: can clawdcursor be reached at all? If not, the agent is not started, and the row is a
     // clawdcursor failure (never an "agent error").
@@ -222,6 +233,7 @@ async function runOne(task: TaskSpec, m: ModelRun, env: Env, n: number, repeat: 
       clearInterval(clock);
       clearInterval(cdpClock);
       stopTail();
+      simAnswers = await person?.stop();
       agentStopped();
     }
     await judging;   // the last calls are judged before the score is written
@@ -236,7 +248,8 @@ async function runOne(task: TaskSpec, m: ModelRun, env: Env, n: number, repeat: 
     const calls = readSessionCalls(sessionDir);
     const agent: AgentRun = { ...result, sigs, seconds, ...(killed ? { killed } : {}) };
     writeTaskResults(workDir, state, agent);
-    return score({ task, model: m.label, calls, fixture: state, agent });
+    const leftovers = await measureLeftovers(daemon);   // stops the daemon like a host does, then sweeps what it left
+    return score({ task, model: m.label, calls, fixture: state, agent, leftovers, simAnswers, indicator: readIndicator(path.join(workDir, INDICATOR_TRACE_FILE)) });
   } finally {
     await daemon?.stop().catch(() => { /* already down */ });
     daemonClosed();
@@ -370,6 +383,11 @@ async function main(): Promise<void> {
   const o = parseArgs(process.argv.slice(2));
   if (o.claudeBin) setAgentBin('claude', o.claudeBin);
   if (o.codexBin) setAgentBin('codex', o.codexBin);
+  if (o.launchCheck) {
+    const { launchCheck } = await import('./lib/launch-check');
+    process.exitCode = await launchCheck({ pluginRoot: path.resolve(o.pluginRoot ?? path.join(__dirname, '..')) }) ? 0 : 1;
+    return;
+  }
   if (o.selfcheckFixtures) {
     const { selfcheckFixtures } = await import('./lib/selfcheck');
     process.exitCode = await selfcheckFixtures(o.build) ? 0 : 1;

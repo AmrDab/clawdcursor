@@ -57,14 +57,20 @@ export function serverCommand(cli: string, port: number): { cmd: string; args: s
  * (CLAWD_AGENT_CDP_PORT) is the fixture browser's: the `browser` tool attaches there first, so it never reaches for a
  * browser the owner put on the default debug port.
  */
-export function isolatedEnv(base: NodeJS.ProcessEnv, o: { home: string; sessionDir: string; cdpPort: number; fencePids?: number[] }): NodeJS.ProcessEnv {
+export function isolatedEnv(base: NodeJS.ProcessEnv, o: { home: string; sessionDir: string; cdpPort: number; fencePids?: number[]; allowPause?: boolean; indicatorTrace?: string }): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   // Nothing of the owner's clawdcursor setup leaks in.
   for (const [k, v] of Object.entries(base)) if (!/^(CLAWD|CLAWDCURSOR|OPENCLAW)_/i.test(k)) env[k] = v;
   return { ...env, HOME: o.home, USERPROFILE: o.home, CLAWDCURSOR_SESSION_DIR: o.sessionDir, CLAWD_AGENT_CDP_PORT: String(o.cdpPort),
+    // The PowerShell bridge stops after this idle time (builds without the knob ignore it): leftovers.ts checks that it did.
+    CLAWD_BRIDGE_IDLE_MS: '5000',
+    // The glow's commands, one line each (src/core/banner.ts): read after the run for the indicator metric.
+    ...(o.indicatorTrace ? { CLAWD_INDICATOR_TRACE: o.indicatorTrace } : {}),
     // The fence (src/core/fence.ts): the daemon refuses, before acting or reading, anything outside these processes and
     // their children. An empty list still sets it: then everything is outside.
-    ...(o.fencePids ? fenceEnv(o.fencePids) : {}) };
+    ...(o.fencePids ? fenceEnv(o.fencePids) : {}),
+    // Only a task with a simulated user lets pause_for_user through the fence: nobody else would answer the card.
+    ...(o.allowPause ? { CLAWD_FENCE_ALLOW_PAUSE: '1' } : {}) };
 }
 
 /** The daemon listens on the loopback interface only, and nothing here talks to any other host. */
@@ -89,13 +95,15 @@ export async function probeMcp(mcpUrl: string, token: string, timeoutMs = 20_000
 }
 
 export interface IsolatedServer {
-  port: number; pid: number; token: string; mcpUrl: string; sessionDir: string;
+  port: number; pid: number; token: string; mcpUrl: string; sessionDir: string; home: string;
   stop(): Promise<void>;
+  /** Stops it the way a host does, with no tree kill: POST /stop on Windows, SIGTERM elsewhere. True when it exited by itself. */
+  stopLikeAHost(): Promise<boolean>;
   /** At once, with no request to the daemon: for Ctrl+C and crashes. */
   kill(): void;
 }
 
-export async function startIsolated(o: { cli: string; home: string; sessionDir: string; cdpPort: number; logFile: string; fencePids?: number[] }): Promise<IsolatedServer> {
+export async function startIsolated(o: { cli: string; home: string; sessionDir: string; cdpPort: number; logFile: string; fencePids?: number[]; allowPause?: boolean; indicatorTrace?: string }): Promise<IsolatedServer> {
   fs.mkdirSync(o.home, { recursive: true, mode: 0o700 });
   fs.mkdirSync(o.sessionDir, { recursive: true, mode: 0o700 });
   const port = await freePort();
@@ -118,7 +126,13 @@ export async function startIsolated(o: { cli: string; home: string; sessionDir: 
   }
   const token = (readIfThere(tokenFile) ?? '').trim();
   return {
-    port, pid: child.pid ?? 0, token, mcpUrl: `${base}/mcp`, sessionDir: o.sessionDir,
+    port, pid: child.pid ?? 0, token, mcpUrl: `${base}/mcp`, sessionDir: o.sessionDir, home: o.home,
+    stopLikeAHost: async () => {
+      if (process.platform === 'win32') {
+        await fetch(`${base}/stop`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) }).catch(() => { /* gone */ });
+      } else if (child.pid) { try { process.kill(child.pid, 'SIGTERM'); } catch { /* gone */ } }
+      try { await waitFor(() => exited !== undefined, 10_000, 'the daemon to exit'); return true; } catch { return false; }
+    },
     stop: async () => {
       // A signal, not a request: macOS and Linux let the daemon close its session logs on SIGTERM; Windows has no such
       // signal, and nothing is lost there (every call is in the session log the moment it returns).

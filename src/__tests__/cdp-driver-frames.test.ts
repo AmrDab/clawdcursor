@@ -30,11 +30,11 @@ function fakeFrame(url: string, has: Has = {}) {
       if (has.hung) return new Promise(() => {});
       if (has.detached) throw new Error('Frame was detached');
       const src = String(fn);
+      if (src.includes('interactiveSelectors')) return has.elements ?? [];   // page_context
       if (src.includes('innerText')) {                  // readText
         const { sel, max } = arg as { sel: string; max: number };
         return has.selectors?.[sel]?.substring(0, max) ?? null;
       }
-      if (src.includes('interactiveSelectors')) return has.elements ?? [];   // page_context
       if (src.includes('querySelector(sel)')) {         // click(selector)'s JS pass
         const hit = (arg as string) in (has.selectors ?? {});
         if (hit) f.clicked.push(arg as string);

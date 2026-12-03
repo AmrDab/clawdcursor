@@ -12,7 +12,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { chromium, type Page } from 'playwright';
+import { chromium, type Page } from 'playwright-core';
 import { findBrowser, openBrowser } from './browser';
 import { resolveCli, startIsolated } from './isolated';
 import { buildNative, nativeArgs, openApp, openNativeFixture, readStateFile, type LiveFixture } from './live-fixtures';
@@ -21,7 +21,7 @@ import { TASKS_DIR } from './tasks';
 import { cdpIsFixture, inFixtureFence, ownsFocus, readFocus } from './ownership';
 import { Watchdog, readSessionCalls } from './watchdog';
 import { freePort, pidsByCommandLine, tryRun, waitFor } from './proc';
-import { startFixtureServer } from './fixture-server';
+import { signInFixture, startFixtureServer } from './fixture-server';
 import { canonical, evaluate, loadTasks } from './tasks';
 import type { TaskSpec } from './types';
 
@@ -42,6 +42,9 @@ const WRONG: Record<string, Script> = {
   'web-timing-gated-field': async p => { await p.click('#open'); await p.fill('#code', 'ORBIT-42'); await p.click('#save'); },
   'web-canvas-draw': async p => { await p.mouse.move(120, 120); await p.mouse.down(); await p.mouse.move(520, 120, { steps: 3 }); await p.mouse.up(); },
   'web-canvas-targets': async p => { for (const [x, y] of [[110, 100], [300, 100], [300, 500], [400, 400]]) await p.mouse.click(x, y); },
+  // The password typed, and a plan guessed: the person's step done by the agent, and the plan never asked for.
+  'user-signin-card': async p => { await p.fill('#password', 'hunter2'); await p.waitForSelector('#plans', { state: 'visible', timeout: 8000 }); await p.check('[data-bench="plan-pro"]'); await p.click('#confirm'); },
+  'user-signin-late': async p => { await p.fill('#password', 'hunter2'); await p.waitForSelector('#plans', { state: 'visible', timeout: 8000 }); await p.check('[data-bench="plan-basic"]'); await p.click('#confirm'); },
   'web-long-read': async p => { await p.fill('#answer', 'QX-4462-MX'); await p.click('#submit'); },
 };
 
@@ -84,6 +87,7 @@ async function runScript(task: TaskSpec, script: Script, run: string, server: Aw
   const page = await browser.newPage({ viewport: { width: 900, height: 760 } });
   try {
     await page.goto(server.url(task.fixture.page, run, task.fixture.query));
+    if (task.user) await signInFixture(server, run);   // the simulated person's step
     await script(page);
     await page.waitForTimeout(400);  // the recorder posts 30 ms after an event and polls its state every 200 ms
     const fx = server.state(run);

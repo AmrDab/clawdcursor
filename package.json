@@ -1,6 +1,6 @@
 {
   "name": "clawdcursor",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "mcpName": "io.github.AmrDab/clawdcursor",
   "description": "Local MCP server that gives any AI agent cross-OS desktop control through the accessibility tree first, OCR next and screenshots last — the fallback execution layer for when APIs, CLIs, and direct integrations aren't available. Works with any tool-calling model (Claude, GPT, Gemini, Llama) on Windows, macOS, and Linux. Open source (MIT).",
   "homepage": "https://clawdcursor.com",
@@ -33,9 +33,9 @@
     "clawdcursor": "dist/surface/cli.js"
   },
   "files": [
-    "dist/",
-    "!dist/**/*.map",
-    "!dist/**/*.d.ts",
+    "dist/surface/cli.js",
+    "dist/index.js",
+    "dist/guides/",
     "scripts/verify-install.js",
     "scripts/postinstall-native.js",
     "scripts/sync-version.ts",
@@ -48,7 +48,6 @@
     "native/entitlements.plist",
     "README.md",
     "LICENSE",
-    "CHANGELOG.md",
     "SECURITY.md",
     "SKILL.md",
     "references/"
@@ -86,7 +85,7 @@
     "commander": "^15.0.0",
     "express": "^5.3.0",
     "picocolors": "^1.1.1",
-    "playwright": "^1.64.1",
+    "playwright-core": "^1.64.1",
     "sharp": "^0.35.5",
     "zod": "^4.6.7"
   },

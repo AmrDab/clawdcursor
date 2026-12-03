@@ -19,7 +19,8 @@ import { controlBanner } from '../core/banner';
 import { osKeysGuide } from '../platform/keys';
 import { enableHostAncestry } from '../core/ai-hosts';
 import { actedIn, actRecord, withTurnBudget } from '../core/control';
-import { asPauseOwner, pauseGate } from '../core/pause-gate';
+import { asPauseOwner, pauseGate, describeSettled } from '../core/pause-gate';
+import { askForRefusal, REFUSAL_WAIT_MS } from '../core/refusal-card';
 import { logger } from '../core/observability/logger';
 import { COMPOUND_ROUTE_INDEX, compactCall } from '../tools/compact-routes';
 import { resultCallsAsProse } from '../tools/call-prose';
@@ -159,6 +160,11 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
       'on a screen, you can. Use it on your own whenever a request needs an app, a window, a website or anything on the screen; ' +
       'the user does not have to name it. Do not tell the user you cannot reach their desktop or an app, and do not ask them to do ' +
       'a step you can do with these tools. You drive the tools yourself. ' +
+      // Owner 2026-11-23: agents still ended with "the remaining steps are for you"; the check sits at the final reply, where it happens.
+      'Before your final reply, read it again: a step it leaves for the user on this computer (open, click, go to, turn on, install, restart, ' +
+      'check that it works) is yours, so do it now with these tools and report it done. The user keeps only what only they can do (a password, ' +
+      `a 2FA code, a CAPTCHA, the system's admin prompt, a decision that is theirs): ask for it with ${pauseTool} when you reach it, ` +
+      'never as a list of steps at the end of your reply. ' +
       // Live runs (audit 2026-11-19, and the 2026-11-19 terminal runs): the first call often went to a bare `window`, which
       // the host does not have, because it lists the tools with its own prefix.
       'The tool names in this text are short: call each tool by the full name your host lists for it (hosts add a prefix). ' +
@@ -310,7 +316,7 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
       description,
       hasParams ? zodParams : {},
       toolAnnotations(tool),
-      async (params: Record<string, unknown>): Promise<McpToolResult> => {
+      async (params: Record<string, unknown>, extra?: { signal?: AbortSignal }): Promise<McpToolResult> => {
         // One line saying what the result means — confirmed / unverified / refused / failed, and for a failure a code, a
         // hint and a safe next call (result-codes.ts). Not on JSON results (they carry their own status) or a batch
         // (its report has a status per step).
@@ -349,12 +355,23 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
           if (more) params = { ...more, ...params };
         }
         const action = callAction;
+        // What the user answered on a card this session asked while no call of its was waiting (pause-gate.ts): once, ahead
+        // of whatever this call returns, whichever tool it is.
+        const withAnswers = (content: McpContentBlock[]): McpContentBlock[] => {
+          const got = pauseGate.takeSettled(sessionId);
+          return got.length ? [...got.map(g => ({ type: 'text' as const, text: describeSettled(g) })), ...content] : content;
+        };
+        // A refusal only the user can clear (secure input, a locked screen...): the server asks on the card itself and says what
+        // they answered in this same result (refusal-card.ts). Not for a batch: its steps report their own.
+        // Bounded by what is left of this call's time (from `since`), so call plus card stay under a host's 60 s limit.
+        const askedOnCard = (text: string, since: number): Promise<string | null> =>
+          tool.name === 'batch' ? Promise.resolve(null) : asPauseOwner(sessionId, () => askForRefusal(text, true, REFUSAL_WAIT_MS - (Date.now() - since)), extra?.signal);
         // A guard that refuses logs its own verdict.
         const refuse = (guard: string, why: string): McpToolResult => {
           const label = action ? `${tool.name} {action:"${action}"}` : tool.name;
           logger.warn('safety.refused', { tool: tool.name, action, guard, reason: why });
           sessionLog.record(tool.name, action, false, 0, why, clientInfo(), { outcome: 'refused' });
-          return { content: [{ type: 'text', text: withOutcome(`${label}: ${why}`, true) }], isError: true };
+          return { content: withAnswers([{ type: 'text', text: withOutcome(`${label}: ${why}`, true) }]), isError: true };
         };
         const call = guardedCall(tool.name, action, params ?? {});
         // Once the call is known not to be stopped, a consequential one (tier 1+) pokes the pill: it shows on the first
@@ -362,8 +379,8 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
         // at any step shows it from its start: its first step may be a 30 s wait, and a pill that is not there cannot be
         // double-clicked (#294).
         const refused = await refusalBefore(call, ctx, () => {
-          if ((tool.safetyTier ?? 0) >= 1 && !COMPOUND_TOOLS.has(tool.name)) controlBanner.touch();
-          if (tool.name === 'batch' && batchActs(params?.steps)) controlBanner.touch();
+          if ((tool.safetyTier ?? 0) >= 1 && !COMPOUND_TOOLS.has(tool.name)) controlBanner.touch(undefined, true);
+          if (tool.name === 'batch' && batchActs(params?.steps)) controlBanner.touch(undefined, true);
         });
         if (refused) return refuse(refused.guard, refused.why);
         const started = Date.now();
@@ -373,7 +390,7 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
         const releasePill = controlBanner.hold();  // the call has control until it returns, waits included
         sessionLog.running(tool.name, action, clientInfo());
         // withTurnBudget: the call's waits for the user (control.ts) end before a host's 60 s call limit.
-        const run = await withSteps(tool.name, action, () => inMcpSession(sessionStartedAt ?? started, () => withTurnBudget(() => asPauseOwner(sessionId, () => tool.handler(params, ctx)))));  // where the call's time went
+        const run = await withSteps(tool.name, action, () => inMcpSession(sessionStartedAt ?? started, () => withTurnBudget(() => asPauseOwner(sessionId, () => tool.handler(params, ctx), extra?.signal))));  // where the call's time went
         releasePill();
         if (!run.ok) {
           // A handler throw (e.g. projected tools' toolContextToAgent when the
@@ -384,7 +401,8 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
           const err = run.error;
           const msg = err instanceof Error ? err.message : String(err);
           sessionLog.record(tool.name, action, false, Date.now() - started, msg, clientInfo(), { outcome: outcomeOf(true, msg), ...acted(), timing: run.steps });
-          return { content: [{ type: 'text', text: withOutcome(`${tool.name}: ${msg}`, true) }], isError: true };
+          const asked = await askedOnCard(`${tool.name}: ${msg}`, started);
+          return { content: withAnswers([{ type: 'text', text: withOutcome(`${tool.name}: ${msg}`, true) }, ...(asked ? [{ type: 'text' as const, text: asked }] : [])]), isError: true };
         }
         let result = run.result;
         const after = await afterCall(call, result, ctx);
@@ -438,11 +456,13 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
           content.push({ type: 'image', data: result.image.data, mimeType: result.image.mimeType });
         }
         content.push({ type: 'text', text: withOutcome(result.text, !!result.isError) });
+        const asked = result.isError ? await askedOnCard(result.text, started) : null;
+        if (asked) content.push({ type: 'text', text: asked });
         // What the agent's browser downloaded since the last call, now in the user's Downloads folder (cdp-driver.ts). A
         // block of its own: a JSON or value result stays exactly as it was.
         const saved: string[] = (ctx.cdp as { takeSavedDownloads?: () => string[] } | undefined)?.takeSavedDownloads?.() ?? [];
         if (saved.length) content.push({ type: 'text', text: `Downloaded to: ${saved.map(quoteScreenText).join(', ')}` });
-        return { content, isError: result.isError };
+        return { content: withAnswers(content), isError: result.isError };
       },
     );
   }

@@ -66,7 +66,7 @@ import { psOpts, powershellExe } from '../platform/ps-spawn';
 import * as readline from 'readline';
 import { getPackageRoot } from '../paths';
 import { macOverlayBinary } from '../platform/mac-swift-binary';
-import { setBeforePointerPress, setBeforeCapture, setOwnUiPids, isOwnUiPid, setOnAgentInput, setOnAgentPoint, setOnAgentWait, GUARDED_METHODS, isForegroundInput } from '../platform/pointer-guard';
+import { setBeforePointerPress, setBeforeCapture, setOwnUiPids, isOwnUiPid, setOnAgentInput, setOnAgentInputDone, setOnAgentPoint, setOnAgentWait, GUARDED_METHODS, isForegroundInput } from '../platform/pointer-guard';
 import type { PauseAnswer, PauseInfo } from './pause-gate';
 import { publishOverlayState, foreignOverlayState } from './overlay-state';
 import { holdControl, isStopped, releaseHold, setOnHold, workingIn, workingWindow, type HoldEvent } from './control';
@@ -75,6 +75,12 @@ import { burstCount, resetBurstCount, setOnBurst, type BurstEvent } from '../pla
 import { logger } from './observability/logger';
 
 const IDLE_HIDE_MS = 30_000;
+/**
+ * When the agent goes quiet after acting, the pill says so for this long before it hides: its last message is in the
+ * chat, which the user, watching the screen, may not be looking at.
+ */
+const STOPPED_NOTE_MS = 10_000;
+const STOPPED_TEXT = 'agent stopped · its message is in your chat';
 /** How long the pill stays hidden around an agent's click, and how long to wait for it to be gone before clicking. */
 const DODGE_MS = 1_500;
 const DODGE_SETTLE_MS = 90;
@@ -89,7 +95,7 @@ const MODE_TEXT = { background: 'running in background', foreground: 'requires f
 type IndicatorMode = keyof typeof MODE_TEXT;
 
 /** How long the full-screen glow stays up after the last foreground input, or after a foreground burst ends. */
-const FOREGROUND_TAIL_MS = 1_500;
+const FOREGROUND_TAIL_MS = 5_000;
 /** A host's pill that is gone this soon without a line on stdout never started: the built-in pill takes over. */
 const HOST_PILL_START_MS = 2_000;
 
@@ -119,6 +125,26 @@ function send(child: ChildProcess | null, line: string): boolean {
   const stdin = child?.stdin;
   if (!stdin || stdin.destroyed || !stdin.writable) return false;
   try { stdin.write(`${line}\n`); return true; } catch { return false; }
+}
+
+/**
+ * CLAWD_INDICATOR_TRACE=<file>: one JSON line per glow event (spawn, each command sent, exit), appended with a millisecond
+ * time. The benchmark reads it to count how often the glow flashes (bench/lib/indicator.ts). Unset: nothing happens.
+ */
+function traceGlow(child: ChildProcess, paused: boolean): void {
+  const file = process.env.CLAWD_INDICATOR_TRACE;
+  if (!file) return;
+  const log = (e: Record<string, unknown>) => { try { fs.appendFileSync(file, `${JSON.stringify({ t: Date.now(), ...e })}\n`); } catch { /* a trace never breaks control */ } };
+  log({ ev: 'spawn', paused });
+  const stdin = child.stdin;
+  if (stdin) {
+    const write = stdin.write.bind(stdin) as (...a: unknown[]) => boolean;
+    (stdin as { write: unknown }).write = (chunk: unknown, ...rest: unknown[]) => {
+      for (const l of String(chunk).split('\n')) if (l) log({ ev: 'cmd', cmd: l });
+      return write(chunk, ...rest);
+    };
+  }
+  child.on('exit', () => log({ ev: 'exit' }));
 }
 
 const ANSWER_LINES: Record<string, PauseAnswer> = { BANNER_RESUME: 'resume', BANNER_END: 'end' };
@@ -280,6 +306,10 @@ class ControlBanner {
   private glowChild: ChildProcess | null = null;    // the full-screen edge glow: up only while the agent's input goes to the foreground
   private outlineChild: ChildProcess | null = null; // the border around the agent's window
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Counts the "agent stopped" note on the pill, which comes before the hide. */
+  private stoppedTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The agent did a tier-1+ act since the last idle hide: only then is "stopped" worth saying. */
+  private acted = false;
   private pinned = false;
   private enabled = OVERLAY_OS.has(process.platform) && process.env.CLAWD_NO_BANNER !== '1';
   private ready: () => boolean = overlayReady;
@@ -398,8 +428,18 @@ class ControlBanner {
     send(this.glowChild, 'ON');
     this.setMode('foreground');
     if (this.bursts > 0) return;
+    this.armTail();
+  }
+
+  private armTail(): void {
+    if (this.glowTail) clearTimeout(this.glowTail);
     this.glowTail = setTimeout(() => { this.glowTail = null; send(this.glowChild, 'OFF'); this.setMode('background'); }, FOREGROUND_TAIL_MS);
     this.glowTail.unref?.();
+  }
+
+  /** A foreground input finished: the tail counts from here, so a long input keeps the glow. No-op unless a tail is running. */
+  foregroundDone(): void {
+    if (this.glowTail) this.armTail();
   }
 
   private burstPaused = false;
@@ -602,8 +642,10 @@ class ControlBanner {
    * Activity poke from a consequential tool call: show now, auto-hide after
    * IDLE_HIDE_MS without further pokes. No-op on the timer while pinned.
    */
-  touch(idleMs: number = IDLE_HIDE_MS): void {
+  touch(idleMs: number = IDLE_HIDE_MS, act = false): void {
     if (!this.enabled || isStopped()) return; // after a stop, a refused call must not bring the pill back
+    if (act) this.acted = true;   // a tier-1+ act of the agent's (mcp-server.ts, compact.ts): it may say "stopped" when it goes quiet
+    this.endStoppedNote();
     this.show();
     if (this.pinned || this.paused || this.userHold === 'held') return; // a pin / pending pause / the user's hold owns visibility
     this.clearIdleTimer();
@@ -612,9 +654,35 @@ class ControlBanner {
       // A call still in flight (a batch inside a 30 s wait) has control: hiding now told the user it was done (#294).
       if (this.holds > 0) { this.idleWhileHeld = true; return; }
       // Held: the pill's Resume is the user's way back, so it stays.
-      if (!this.pinned && !this.paused && this.userHold !== 'held') this.forceHide();
+      if (!this.pinned && !this.paused && this.userHold !== 'held') this.idleHide();
     }, idleMs);
     this.idleTimer.unref?.();
+  }
+
+  /**
+   * The idle hide. After an act, the pill first says "agent stopped · its message is in your chat" for STOPPED_NOTE_MS:
+   * background style (no glow, no outline), on the pill's own activity line. A call that comes meanwhile ends it (touch, or hold for a read-only one).
+   */
+  private idleHide(): void {
+    if (!this.acted || !this.child || this.paused) { this.forceHide(); return; }
+    this.acted = false;
+    this.killOutline();
+    this.killGlow();
+    this.waiting = STOPPED_TEXT;
+    this.showActivity();
+    this.stoppedTimer = setTimeout(() => {
+      this.stoppedTimer = null;
+      if (this.pinned || this.paused || this.userHold === 'held') { this.endStoppedNote(); return; }
+      // A call still in flight has control: its end re-touches the pill (and ends the note).
+      if (this.holds > 0) { this.idleWhileHeld = true; return; }
+      this.forceHide();
+    }, STOPPED_NOTE_MS);
+    this.stoppedTimer.unref?.();
+  }
+
+  private endStoppedNote(): void {
+    if (this.stoppedTimer) { clearTimeout(this.stoppedTimer); this.stoppedTimer = null; }
+    if (this.waiting === STOPPED_TEXT) { this.waiting = null; this.showActivity(); }
   }
 
   private holds = 0;
@@ -623,6 +691,10 @@ class ControlBanner {
   /** For the length of a tool call: the pill, if it is up, stays up until the returned release runs. Shows nothing by itself. */
   hold(): () => void {
     this.holds++;
+    // Any call, a read-only one included, ends the "agent stopped" note: the agent is working. Only then does the idle
+    // countdown start again (the note's own timer is gone); a pill that is hidden or running is left as it is, so a read
+    // neither shows the pill nor stretches its idle window (the touch of an act does, mcp-server.ts).
+    if (this.waiting === STOPPED_TEXT) { this.touch(); this.acted = true; }
     let released = false;
     return () => {
       if (released) return;
@@ -767,6 +839,7 @@ class ControlBanner {
       return; // cosmetic — never let it break control
     }
     this.glowChild = child;
+    traceGlow(child, !!this.paused);
     this.publish();
     child.stdin?.on?.('error', () => { /* the glow is gone */ });
     child.stdout?.on?.('data', d => { if (String(d).includes('GLOW_CAPTURABLE')) this.capturable = true; });
@@ -829,6 +902,7 @@ class ControlBanner {
   private forceHide(): void {
     this.clearIdleTimer();
     this.activity = ''; // the next session's pill must not open with this one's last action
+    this.acted = false;
     this.base = '';
     this.mode = 'background';
     resetBurstCount(); // ...nor with this one's takeover count
@@ -842,6 +916,7 @@ class ControlBanner {
   }
 
   private clearIdleTimer(): void {
+    this.endStoppedNote();
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
@@ -876,6 +951,8 @@ setBeforePointerPress(() => controlBanner.dodge());
 setOwnUiPids(() => [...controlBanner.overlayPids(), ...foreignOverlayState().pids]);
 // Every guarded input says what it does: the running pill reads "Typing in Edge", not just "in progress".
 setOnAgentPoint((x, y) => controlBanner.ghost(x, y));
+// A foreground input that has finished counts the tail from its end: a long typeText keeps the glow while it types.
+setOnAgentInputDone(method => { if (isForegroundInput(method)) controlBanner.foregroundDone(); });
 setOnAgentInput(method => {
   const label = activityLabel(method, workingIn()?.processName, workingIn()?.appName);
   // The foreground-mode signal: only synthetic keyboard and mouse input lands in the foreground window. First, so the

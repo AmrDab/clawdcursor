@@ -1,8 +1,8 @@
 {
   "name": "clawdcursor",
   "displayName": "clawdcursor — desktop control",
-  "version": "2.3.0",
-  "description": "Cross-OS desktop & browser control for Claude Code, through the accessibility tree first and screenshots last — if a human can do it on a screen, your agent can too, without being told to use it. Registers the clawdcursor MCP server in compact mode and bundles its usage skill (the SKILL.md at the repo root). Requires Node.js 20+; the MCP server launches via npx, which fetches clawdcursor on demand (or uses your global install if present) — no separate install step.",
+  "version": "2.4.0",
+  "description": "Cross-OS desktop & browser control for Claude Code, through the accessibility tree first and screenshots last — if a human can do it on a screen, your agent can too, without being told to use it. Registers the clawdcursor MCP server in compact mode and bundles its usage skill (the SKILL.md at the repo root). Requires Node.js 20+; the MCP server uses the installed clawdcursor of this version when there is one, otherwise npx fetches it — no separate install step.",
   "author": {
     "name": "Amr Dabbas"
   },
@@ -18,8 +18,8 @@
   ],
   "mcpServers": {
     "clawdcursor": {
-      "command": "npx",
-      "args": ["-y", "clawdcursor@2.3.0", "mcp", "--compact"]
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/plugin-mcp.cjs", "clawdcursor@2.4.0", "mcp", "--compact"]
     }
   }
 }

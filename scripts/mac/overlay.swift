@@ -407,7 +407,14 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     var chime: NSSound?   // held so the sound isn't released mid-play
 
     @objc func answer(_ sender: FirstClickButton) {
-        emit(sender.line)
+        // Text in the card's box goes with Resume or a choice, not into the bin: Resume -> the text, a choice -> "<choice>: <text>".
+        let typed = (replyField?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !typed.isEmpty && (sender.line == "BANNER_RESUME" || sender.line.hasPrefix("BANNER_CHOICE ")) {
+            let text = sender.line == "BANNER_RESUME" ? typed : sender.title + ": " + typed
+            emit("BANNER_REPLY " + Data(text.utf8).base64EncodedString())
+        } else {
+            emit(sender.line)
+        }
         NSApp.terminate(nil)
     }
 
@@ -1033,10 +1040,35 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     var glowOn = false { didSet { updateGlow() } }
     var glowHideUntil = Date.distantPast { didSet { updateGlow() } }
 
+    var glowShown = false
+
+    // Fades: 0.25 s in, 0.6 s out. orderOut only once a fade-out has finished, and not if ON came back meanwhile. A HIDE
+    // (a capture is about to be taken) goes at once.
     func updateGlow() {
-        let want = glowOn && Date() >= glowHideUntil
+        let held = Date() < glowHideUntil
+        let want = glowOn && !held
+        if held {
+            glowShown = false
+            for win in glowWindows where win.isVisible { win.alphaValue = 0; win.orderOut(nil) }
+            return
+        }
+        if want == glowShown { return }
+        glowShown = want
         for win in glowWindows {
-            if want && !win.isVisible { win.orderFrontRegardless() } else if !want && win.isVisible { win.orderOut(nil) }
+            if want {
+                if !win.isVisible { win.alphaValue = 0; win.orderFrontRegardless() }
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.25
+                    win.animator().alphaValue = 1
+                })
+            } else if win.isVisible {
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.6
+                    win.animator().alphaValue = 0
+                }, completionHandler: { [weak self] in
+                    if self?.glowShown == false { win.orderOut(nil) }
+                })
+            }
         }
     }
 

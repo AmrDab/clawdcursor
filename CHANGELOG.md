@@ -2,6 +2,45 @@
 
 All notable changes to Clawd Cursor will be documented in this file.
 
+## [2.4.0] - 2026-12-03
+
+### Security
+- `cross-spawn` (a dependency of clipboardy and the MCP SDK) is updated to 6.0.10 / 7.1.2 for GHSA-ghv9-86vm-4v8m
+  (command injection on Windows when spawning batch files).
+
+### Changed
+- **Agents finish the steps they used to leave for the user.** A new card in the skill, the server instructions, the `pause_for_user`
+  description and llms.txt tell the agent to read its final reply before sending it: a step it leaves for the user on
+  this computer (open, click, go to, install, restart, check that it works) is done with clawdcursor instead. The user
+  keeps only what only they can do (a password, a 2FA code, a CAPTCHA, the system's admin prompt, a decision that is
+  theirs), asked for with `pause_for_user` when the agent reaches it.
+- When a step needs the user (macOS secure input, a dialog holding the keyboard, a locked screen), clawdcursor opens the pause card itself and returns the answer in the same result.
+- When the agent goes quiet, the pill says it stopped and that its message is in the chat before it hides.
+- The skill tells the calling agent to hand a multi-step screen task to a subagent with a precise goal and success
+  criteria, and to take back only the result.
+- The package depends on `playwright-core` instead of `playwright` (clawdcursor only attaches to a running browser; the
+  test runner was never used) and publishes only the bundled CLI and the app-guide pack: 1.26 MB instead of 1.94 MB,
+  41 files instead of 193.
+
+### Fixed
+- **Input works again after the app restarts.** When the app the agent worked in restarted (a reinstall or a crash) and
+  came back under a new process, every click and key was refused as "foreground changed" until the server restarted.
+  Input now goes to the same app under its new process once the old one has exited. Another app, or a second copy of the
+  app while the first still runs, is still refused.
+- **`window focus` by `processId` finds always-on-top and tool windows on Windows.** Such a window was missing from the
+  accessibility tree's window list, so focusing it by pid failed with "Window not found".
+- On Windows, an idle clawdcursor server stops its PowerShell helper after 10 minutes and starts it again on the next call
+  (about a second), so open but unused sessions no longer hold 35–140 MB each.
+- The Claude Code plugin starts the installed clawdcursor of its pinned version directly when one is present (global install
+  or npx cache), instead of through npx, which kept 2–3 wrapper processes alive per session.
+- **The agent's browser (its own profile, never yours) now closes when the session that opened it ends.** A later start
+  closes one whose session ended without a clean shutdown. It used to stay open until closed by hand.
+- The full-screen foreground glow stays up for 5 seconds after the last real input, instead of 1.5 seconds, and fades in and out (Windows and macOS), so a run that mixes background and foreground steps no longer flashes it on and off.
+- A reply typed on the pause card always reaches the agent: on its next tool call if it was not waiting. On Windows and macOS, typed text is also no longer lost when Resume or a choice is clicked.
+- **`browser` `page_context` shows what each form field holds (#500).** Text fields, selects, checkboxes, and editable
+  elements list their value, selection or checked state (a long value is cut), and an invalid field its message; a password or card
+  field says only `(filled)` or `(empty)`. An agent no longer reads a filled form as empty.
+
 ## [2.3.0] - 2026-11-20
 
 ### Security

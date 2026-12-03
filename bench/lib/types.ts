@@ -61,6 +61,12 @@ export interface TaskSpec {
   manualVerify?: boolean;
   /** The cost of the task's scripted trajectory (oracles.ts): focus, one look, one call per action, one verifying look; no batch. */
   oracle: { screenshots: number; calls: number };
+  /**
+   * A simulated person who answers the pause card (lib/sim-user.ts). 'card': `delayMs` after the card shows. 'after-call':
+   * `delayMs` after the first system/pause_for_user call has returned to the agent, so no call is in flight.
+   * The reply is what they type. Only a task with this field lets pause_for_user through the fence.
+   */
+  user?: { when: 'card' | 'after-call'; delayMs: number; reply: string };
   /** The watchdog stops the agent past these. */
   caps: { calls: number; seconds: number };
 }

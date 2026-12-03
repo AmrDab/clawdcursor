@@ -6,7 +6,7 @@
 import { fenceImage } from '../core/fence';
 import type { ToolDefinition } from './types';
 import { setLastFrame, pixelsPerPoint } from '../platform/coord-scale';
-import { pauseGate, parsePauseCard } from '../core/pause-gate';
+import { pauseGate, parsePauseCard, pauseCallSignal } from '../core/pause-gate';
 import { timeWait } from '../core/observability/steps';
 import { promptSatisfies } from '../core/pause-text';
 import { parseAssertions, checkAssertions, renderReport } from '../core/verify/assertions';
@@ -23,6 +23,7 @@ export function getAgentTools(): ToolDefinition[] {
       name: 'pause_for_user',
       description:
         'Hand the desktop to the user for a step only they can do (sign in, a password or 2FA code, a CAPTCHA, a choice only they can make, a step your own rules won\'t let you take such as creating an account, downloading a private key or entering a secret, a plan limit or upgrade wall — never click Upgrade / Subscribe yourself) instead of stopping, turning the task down or asking them to come back to this chat. ' +
+        'This prompt is the only way to hand the user a step: never end your reply with steps for them to do on this computer; do those yourself. ' +
         'Ask for that ONE step only — e.g. "Sign in to Glama" — and do everything before and after it yourself (navigating, filling forms, clicking through): keep the user on screen as briefly as possible. ' +
         'A step your rules forbid is handed over as wide as your rules draw it; do the rest they allow. When a secret must go into a field or a terminal prompt, put the cursor there and ask only for the paste ("Paste your app-specific password into the Terminal, press Enter, then click Resume"), naming where it goes: never into the prompt\'s own reply box, whose text reaches you; afterwards pass the saved key\'s file path or keychain profile name, never the secret. ' +
         'For a sign-in, a code or a CAPTCHA, pass `done_when` (what shows once their step is done, e.g. [{"type":"element_exists","name":"Sign out"}]) so the prompt clears and you continue the moment they finish, with no Resume click; it must be false now, and must not be text the prompt itself shows (your message, Resume / End task). ' +
@@ -35,7 +36,7 @@ export function getAgentTools(): ToolDefinition[] {
         'BOUNDED: waits up to `timeout` seconds (default 45). {status:"waiting"} → the user is still busy: re-call with the SAME message, choices and input to keep waiting (re-attaches, the prompt stays up). ' +
         '{status:"resumed"} → re-read the screen, then continue the task. {status:"ended"} → the user stopped it: report back.',
       parameters: {
-        message: { type: 'string', description: 'The one thing only the user can do, short, e.g. "Sign in to GitHub", or the question when you pass choices / input. Say "then click Resume" only for a step they do themselves, and not with done_when, choices or input.', required: true },
+        message: { type: 'string', description: 'The one thing only the user can do, short, e.g. "Sign in to GitHub", or the question when you pass choices / input. Say "then click Resume" only for a step they do themselves, and not with done_when, choices or input. This is how the user gets a step, never a list of steps at the end of your reply: do every other step yourself.', required: true },
         choices: {
           type: 'array',
           description: 'A question\'s options: 2-6 distinct one-line strings, each at most 40 characters, one button each. Not with done_when.',
@@ -76,8 +77,9 @@ export function getAgentTools(): ToolDefinition[] {
             isError: true,
           };
         }
-        // A different card (other options) is a different question: it must not re-attach to the one on screen.
-        const key = `mcp:${normMessage(text)}${asking ? `|${JSON.stringify([card.choices ?? null, card.input ?? null])}` : ''}`;
+        // The message alone is the key: a re-call that words its options differently (or drops them) is still the same
+        // question and re-attaches to the card on screen, whose own options stay.
+        const key = `mcp:${normMessage(text)}`;
         // Another pause is on screen: do not queue this one behind it. Queued prompts surfaced one after another later,
         // long after anyone needed them (macOS run: ~90 stale prompts). Same message = re-attach (below).
         // Another clawdcursor process's pause counts too: a second prompt on top of the user's is never shown.
@@ -88,6 +90,8 @@ export function getAgentTools(): ToolDefinition[] {
             text: JSON.stringify({
               status: 'busy',
               waitingFor: onScreen.message,
+              ...(pauseGate.current()?.choices ? { choices: pauseGate.current()!.choices } : {}),
+              ...(pauseGate.current()?.input ? { input: pauseGate.current()!.input } : {}),
               next: !pauseGate.current()
                 ? 'Another clawdcursor process has a pause on screen for the user. Wait until it has been answered, then ask again if you still need to.'
                 : 'Another pause is already on screen. Wait for it (re-call pause_for_user with ITS message), or have it answered first; then ask again if you still need to.',
@@ -127,11 +131,20 @@ export function getAgentTools(): ToolDefinition[] {
         // A request still QUEUED (behind another pause, ours or another process's) when this call returns has no one
         // waiting for it: cancel it, or it would surface later as a stale prompt. One already on screen is never cancelled.
         const queued = new AbortController();
+        // This call stops waiting when its bound runs out or the host cancels it; the card stays, and what the user
+        // answers after that reaches the session on its next call (pause-gate.ts takeSettled).
+        const detach = new AbortController();
+        const hostCancel = pauseCallSignal();
         const result = await timeWait(() => Promise.race([
-          pauseGate.requestWithReply({ message: text, key, doneWhen, donePollMs, ...card }, { signal: queued.signal }),
-          new Promise<null>(r => { timer = setTimeout(() => r(null), boundMs); }),
+          pauseGate.requestWithReply({ message: text, key, doneWhen, donePollMs, ...card }, { signal: queued.signal, detach: detach.signal }),
+          new Promise<null>(r => {
+            const stop = () => { detach.abort(); r(null); };
+            timer = setTimeout(stop, boundMs);
+            if (hostCancel?.aborted) stop(); else hostCancel?.addEventListener('abort', stop, { once: true });
+          }),
         ]));
         clearTimeout(timer);
+        detach.abort();
         if (result === null && !pauseGate.continues(key)) {
           queued.abort();
           return {
@@ -152,7 +165,7 @@ export function getAgentTools(): ToolDefinition[] {
               waitingFor: text,
               ...(since ? { waitedSec: Math.round((Date.now() - since) / 1000) } : {}),
               // Hetzner sign-up, 2026-11-18: told only "re-call", an agent counted three waits as "unanswered" and quit mid-form.
-              next: 'The user has not answered yet: they may still be doing it, and a sign-up, a payment form or an emailed code can take several minutes. Re-call pause_for_user with the SAME message to keep waiting (re-attaches; the prompt stays up), as many times as it takes: a waiting reply is not a refusal. The user ends the pause themselves (Resume, or End task if they will not do it). Do not give up, end the task or act on the desktop meanwhile. If the user says in chat that they are done, ask them to click Resume on the pill: only that ends the pause.',
+              next: 'Re-call pause_for_user with the SAME message to keep waiting; the card stays up. The user has not answered yet: they may still be doing it, and a sign-up, a payment form or an emailed code can take several minutes, so re-call as many times as it takes: a waiting reply is not a refusal. The user ends the pause themselves (Resume, or End task if they will not do it). Do not give up, end the task or act on the desktop meanwhile. If you do call something else, the answer on the card still reaches you on that next call.',
             }),
           };
         }

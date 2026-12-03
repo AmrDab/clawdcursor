@@ -17,7 +17,10 @@ import { stopControl, __setControlDirForTests, __setForegroundReaderForTests, is
 import { guardInputMethods, setOwnUiPids, agentWaiting } from '../platform/pointer-guard';
 import { withForegroundBurst } from '../platform/foreground-burst';
 import type { ChildProcess } from 'child_process';
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { execFileSync } from 'child_process';
+import { powershellExe, psOpts } from '../platform/ps-spawn';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -88,6 +91,92 @@ describe('controlBanner', () => {
     vi.advanceTimersByTime(1_001);
     expect(controlBanner.isVisible()).toBe(false);
     expect(spawned[0].killed).toBe(true);
+  });
+
+  describe('when the agent goes quiet, the pill says it stopped before it hides', () => {
+    const STOPPED = 'ACTIVITY agent stopped · its message is in your chat';
+    const lines = () => spawned[0].written.filter(l => l.startsWith('ACTIVITY '));
+
+    it('after a tier-1+ act: the note for ~10 s (no glow, no outline), then the hide', () => {
+      controlBanner.touch(undefined, true);
+      vi.advanceTimersByTime(29_000);
+      expect(lines()).not.toContain(STOPPED);
+      vi.advanceTimersByTime(1_001);                              // the idle window is over
+      expect(controlBanner.isVisible()).toBe(true);
+      expect(lines().at(-1)).toBe(STOPPED);
+      expect(outlines[0].killed).toBe(true);
+      expect(glows.every(g => g.killed)).toBe(true);
+      vi.advanceTimersByTime(9_000);
+      expect(controlBanner.isVisible()).toBe(true);
+      vi.advanceTimersByTime(1_001);
+      expect(controlBanner.isVisible()).toBe(false);
+      expect(spawned[0].killed).toBe(true);
+    });
+
+    it('without an act since the last hide: hides as before, no note', () => {
+      controlBanner.touch(undefined, true);
+      vi.advanceTimersByTime(41_000);                             // note, then hidden
+      expect(controlBanner.isVisible()).toBe(false);
+      controlBanner.touch();                                      // shown again by something that is not an act
+      vi.advanceTimersByTime(30_001);
+      expect(controlBanner.isVisible()).toBe(false);
+      expect(spawned[1].written.filter(l => l.startsWith('ACTIVITY '))).not.toContain(STOPPED);
+    });
+
+    it('a call that comes during the note ends it, and the idle window starts again', () => {
+      controlBanner.touch(undefined, true);
+      vi.advanceTimersByTime(35_000);
+      expect(lines().at(-1)).toBe(STOPPED);
+      controlBanner.touch(undefined, true);
+      expect(lines().at(-1)).toBe('ACTIVITY running in background');
+      vi.advanceTimersByTime(20_000);                             // past the old note's end: still up
+      expect(controlBanner.isVisible()).toBe(true);
+      expect(lines().at(-1)).toBe('ACTIVITY running in background');
+      vi.advanceTimersByTime(10_001);
+      expect(lines().at(-1)).toBe(STOPPED);
+    });
+
+    it('a read-only call (hold only, no touch) during the note ends it and the idle window starts again', () => {
+      controlBanner.touch(undefined, true);
+      vi.advanceTimersByTime(35_000);
+      expect(lines().at(-1)).toBe(STOPPED);
+      const release = controlBanner.hold();
+      release();
+      expect(lines().at(-1)).toBe('ACTIVITY running in background');
+      vi.advanceTimersByTime(25_000);                             // past the old note's end: still up
+      expect(controlBanner.isVisible()).toBe(true);
+      expect(lines().at(-1)).toBe('ACTIVITY running in background');
+      vi.advanceTimersByTime(5_001);
+      expect(lines().at(-1)).toBe(STOPPED);                       // quiet again: the note comes back
+    });
+
+    it('a read-only call does not show a hidden pill, and does not stretch the idle window of a running one', () => {
+      controlBanner.hold()();
+      expect(controlBanner.isVisible()).toBe(false);
+      controlBanner.touch(30_000);
+      vi.advanceTimersByTime(20_000);
+      controlBanner.hold()();
+      vi.advanceTimersByTime(10_001);
+      expect(controlBanner.isVisible()).toBe(false);
+    });
+
+    it('never while a pause is pending', () => {
+      controlBanner.touch(undefined, true);
+      controlBanner.showPaused({ id: 1, message: 'Sign in', since: 0 }, () => {});
+      vi.advanceTimersByTime(60_000);
+      expect(controlBanner.isVisible()).toBe(true);               // the card stays up
+      for (const c of spawned) expect(c.written).not.toContain(STOPPED);
+    });
+
+    it('a call in flight at the end of the note keeps the pill; its end ends the note', () => {
+      controlBanner.touch(undefined, true);
+      vi.advanceTimersByTime(30_001);
+      const release = controlBanner.hold();
+      vi.advanceTimersByTime(60_000);
+      expect(controlBanner.isVisible()).toBe(true);
+      release();
+      expect(lines().at(-1)).toBe('ACTIVITY running in background');
+    });
   });
 
   it('repeated touches keep resetting the idle window', () => {
@@ -346,7 +435,7 @@ describe('the macOS pause card takes the keyboard for an answer', () => {
 // Two modes (owner, 2026-11-17): background acts get the window frame alone; the full-screen glow is up only while the
 // agent's input goes to the foreground (a guarded SendInput method, or an R2 burst), plus a short tail.
 describe('the indicator has two modes', () => {
-  const TAIL = 1_500;
+  const TAIL = 5_000;
   const states = (g: FakeChild) => g.written.filter(l => l === 'ON' || l === 'OFF');
 
   it('a background act (by name, a window message, a page act) keeps the window frame and never raises the full-screen glow', async () => {
@@ -365,7 +454,7 @@ describe('the indicator has two modes', () => {
     expect(glows[0].written).toEqual([]);   // spawned hidden, never told to show
   });
 
-  it('a foreground input raises the glow, and it goes down ~1.5 s after the last one', async () => {
+  it('a foreground input raises the glow, and it goes down 5 s after the last one', async () => {
     controlBanner.pin();
     const d = guardInputMethods({ async typeText(_t: string) {}, async mouseClick(_x: number, _y: number) {} });
     await d.typeText('a');
@@ -377,6 +466,41 @@ describe('the indicator has two modes', () => {
     vi.advanceTimersByTime(101);
     expect(states(glows[0])).toEqual(['ON', 'ON', 'OFF']);
     expect(outlines[0].killed).toBe(false);   // the window frame is untouched throughout
+  });
+
+  it('two foreground inputs 3 s apart keep the glow up, with no OFF between them', async () => {
+    controlBanner.pin();
+    const d = guardInputMethods({ async typeText(_t: string) {}, async mouseClick(_x: number, _y: number) {} });
+    await d.typeText('a');
+    vi.advanceTimersByTime(3_000);
+    await d.mouseClick(1, 1);
+    vi.advanceTimersByTime(3_000);
+    expect(states(glows[0])).toEqual(['ON', 'ON']);   // the old 1.5 s tail sent OFF between them
+  });
+
+  it('the tail counts from when an input finishes, so a long input does not lose the glow', async () => {
+    controlBanner.pin();
+    let finish!: () => void;
+    const d = guardInputMethods({ typeText(_t: string) { return new Promise<void>(r => { finish = r; }); } });
+    const typing = d.typeText('a long text');
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(TAIL - 1_000);   // typing for almost the whole tail
+    finish();
+    await typing;
+    await vi.advanceTimersByTimeAsync(TAIL - 100);     // announced > TAIL ago, finished < TAIL ago: still up
+    expect(states(glows[0])).toEqual(['ON']);
+    await vi.advanceTimersByTimeAsync(101);
+    expect(states(glows[0])).toEqual(['ON', 'OFF']);
+  });
+
+  it('OFF comes 5 s after the last input ends, and not before', async () => {
+    controlBanner.pin();
+    const d = guardInputMethods({ async keyPress(_k: string) {} });
+    await d.keyPress('a');
+    vi.advanceTimersByTime(4_999);
+    expect(states(glows[0])).toEqual(['ON']);
+    vi.advanceTimersByTime(1);
+    expect(states(glows[0])).toEqual(['ON', 'OFF']);
   });
 
   it('the pill says the mode first: background by default, foreground with the glow, background again after the tail', async () => {
@@ -427,6 +551,34 @@ describe('the indicator has two modes', () => {
     expect(ps).toContain('$x += $track.Width + 6');                 // never the text's width
     expect(ps).toContain('if ($x -le -$script:loop) { $x += $script:loop }');
     expect(ps).toContain('$form.add_ActivityChanged([Action[string]]{ param($t) Set-Activity $t; Update-Layout })');
+  });
+
+  it('the card: Resume or a choice with text in the box sends the text too (Windows: Send-Click run for real; macOS: source)', () => {
+    const dir = join(__dirname, '..', '..', 'scripts');
+    const swift = readFileSync(join(dir, 'mac', 'overlay.swift'), 'utf8');
+    expect(swift).toContain('sender.line == "BANNER_RESUME" || sender.line.hasPrefix("BANNER_CHOICE ")');
+    expect(swift).toContain('sender.title + ": " + typed');
+    expect(swift).toContain('emit("BANNER_REPLY " + Data(text.utf8).base64EncodedString())');
+    if (process.platform !== 'win32') return;
+    const ps = readFileSync(join(dir, 'banner.ps1'), 'utf8');
+    const fn = /function Send-Click[\s\S]*?\n {4}}\n/.exec(ps)?.[0];
+    expect(fn).toBeTruthy();
+    // Send-Line and the card's controls stubbed; one line out per click.
+    const script = `
+      $choices = @('Work', 'Home')
+      $script:out = @()
+      function Send-Line([string]$l) { $script:out += $l }
+      ${fn}
+      $reply = New-Object psobject -Property @{ Text = '  café ✓  ' }
+      Send-Click 'BANNER_RESUME'; Send-Click 'BANNER_CHOICE 1'; Send-Click 'BANNER_END'
+      $reply.Text = '   '
+      Send-Click 'BANNER_RESUME'; Send-Click 'BANNER_CHOICE 0'
+      $script:out | ConvertTo-Json -Compress`;
+    const out = execFileSync(powershellExe(), ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+      psOpts({ encoding: 'utf8' as const, timeout: 60_000, windowsHide: true }));
+    const lines: string[] = JSON.parse(out);
+    const b64 = (t: string) => 'BANNER_REPLY ' + Buffer.from(t, 'utf8').toString('base64');
+    expect(lines).toEqual([b64('café ✓'), b64('Home: café ✓'), 'BANNER_END', 'BANNER_RESUME', 'BANNER_CHOICE 0']);
   });
 
   it('no pill appears with an amber ring (it read as the agent outlining its own pill)', () => {
@@ -635,6 +787,16 @@ describe('the full-screen glow is the foreground-mode drawer only', () => {
     for (const style of ['0x00080000', '0x00000020', '0x08000000', '0x00000080']) expect(glow).toContain(style);
     expect(glow).toContain('bool shown = false;');
     expect(glow).toContain('bool want = on && ');
+    // It fades: in over 250 ms, out over 600 ms, hidden only at level 0, and the pulse starts dim each time it comes up.
+    expect(glow).toContain('level + dt / 250.0');
+    expect(glow).toContain('level - dt / 600.0');
+    expect(glow).toContain('if (level <= 0 && shown)');
+    expect(glow).toContain('pulseStart = now;');
+    expect(glow).toContain('* level);');
+    const mac = read('scripts', 'mac', 'overlay.swift');
+    expect(mac).toContain('ctx.duration = 0.25');
+    expect(mac).toContain('ctx.duration = 0.6');
+    expect(mac).toMatch(/if self\?\.glowShown == false \{ win\.orderOut\(nil\) \}/);
     expect(read('scripts', 'window-outline.ps1')).not.toMatch(/AllScreens|PrimaryScreen|\.Bounds\b/);
     const swift = read('scripts', 'mac', 'overlay.swift');
     expect(swift.slice(swift.indexOf('func windowOutline()'), swift.indexOf('// The ghost cursor'))).not.toMatch(/screen\.frame|NSScreen\.screens/);
@@ -783,5 +945,44 @@ describe('the window frame never goes round clawdcursor\'s own windows', () => {
     controlBanner.setWorkingWindow({ processId: 100, handle: 0x5a0 });
     controlBanner.setWorkingWindow({ processId: 4242, handle: 0x9f0 });   // the pill's process
     expect(outlines[0].written).toEqual(['TARGET 1440 100']);
+  });
+});
+
+describe('glow trace (CLAWD_INDICATOR_TRACE)', () => {
+  const file = join(tmpdir(), `clawd-glow-trace-${process.pid}.jsonl`);
+  const lines = () => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : []);
+  afterEach(() => { delete process.env.CLAWD_INDICATOR_TRACE; rmSync(file, { force: true }); });
+
+  it('records spawn, ON, HIDE, OFF and exit, and the glow still gets every command', async () => {
+    process.env.CLAWD_INDICATOR_TRACE = file;
+    controlBanner.pin();
+    controlBanner.foreground();
+    const d = controlBanner.dodge(300, true);
+    await vi.advanceTimersByTimeAsync(500);
+    await d;
+    vi.advanceTimersByTime(60_000);   // the tail ends: OFF
+    glows[0].kill();
+    const got = lines();
+    expect(got[0]).toMatchObject({ ev: 'spawn', paused: false });
+    expect(typeof got[0].t).toBe('number');
+    const cmds = got.filter(l => l.ev === 'cmd').map(l => l.cmd);
+    expect(cmds).toEqual(['ON', 'HIDE 300', 'OFF']);
+    expect(got[got.length - 1]).toMatchObject({ ev: 'exit' });
+    expect(glows[0].written).toEqual(cmds);
+  });
+
+  it('says so when the spawned glow is the paused one', () => {
+    process.env.CLAWD_INDICATOR_TRACE = file;
+    controlBanner.pin();
+    controlBanner.showPaused({ id: 1, message: 'Sign in', since: 0 }, () => {});
+    expect(lines().filter(l => l.ev === 'spawn').map(l => l.paused)).toEqual([false, true]);
+  });
+
+  it('writes nothing with the variable unset', () => {
+    rmSync(file, { force: true });   // an earlier test's glow logs its exit when the banner resets
+    controlBanner.pin();
+    controlBanner.foreground();
+    glows[0].kill();
+    expect(existsSync(file)).toBe(false);
   });
 });
