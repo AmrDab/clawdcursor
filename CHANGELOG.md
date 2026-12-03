@@ -25,6 +25,12 @@ All notable changes to Clawd Cursor will be documented in this file.
 - **The agent's browser (its own profile, never yours) now closes when the session that opened it ends.** A later start
   closes one whose session ended without a clean shutdown. It used to stay open until closed by hand.
 - The full-screen foreground glow stays up for 5 seconds after the last real input, instead of 1.5 seconds, and fades in and out (Windows and macOS), so a run that mixes background and foreground steps no longer flashes it on and off.
+### Fixed
+- A reply typed on the pause card always reaches the agent: on its next tool call if it was not waiting, and typed text is no longer lost when Resume or a choice is clicked.
+
+### Changed
+- When a step needs the user (macOS secure input, a dialog holding the keyboard, a locked screen), clawdcursor opens the pause card itself and returns the answer in the same result.
+- When the agent goes quiet, the pill says it stopped and that its message is in the chat before it hides.
 
 ## [2.3.0] - 2026-11-20
 

@@ -194,12 +194,14 @@ export async function confirmBefore(method: string, args: unknown[], held: strin
   }
   pauseGate.forget(key);   // an old answer to this question is never reused: the user is asked each time
   const queued = new AbortController();
-  const asked = pauseGate.requestWithReply({ message, key }, { signal: queued.signal });
+  const detach = new AbortController();   // this act stops waiting after WAIT_MS: a later answer reaches the session's next call
+  const asked = pauseGate.requestWithReply({ message, key }, { signal: queued.signal, detach: detach.signal });
   // Registered before the race below, so it runs first: a Resume that comes after this call returned is kept for the retry.
   void asked.then(r => { if (granted(r)) approved.set(key, { until: Date.now() + APPROVAL_MS, once: true }); });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const r = await timeWait(() => Promise.race([asked, new Promise<null>(res => { timer = setTimeout(() => res(null), WAIT_MS); timer.unref?.(); })]));
   clearTimeout(timer);
+  detach.abort();
   if (r === null) {
     // Still queued behind another pause: never shown, so it is dropped rather than shown later (as pause_for_user).
     if (!pauseGate.continues(key)) queued.abort();

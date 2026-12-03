@@ -13,9 +13,10 @@
  * One pause at a time per process. A second request while one is pending
  * waits its turn — except a request with the SAME `key`, which re-attaches to
  * the pending pause (MCP callers re-issue the same call to keep waiting).
- * A keyed pause that settled while its caller was away — the caller had been
- * told "waiting" (markWaiting) — is handed over once to its next call; nothing
- * else is ever handed over, so a NEW pause with the same text asks again.
+ * An outcome that settles while no tool call is waiting for it (the call had been told "waiting", the agent moved on,
+ * the host cancelled the call) is kept for the session that asked, and handed over ONCE: to a re-call of the same
+ * pause, or to that session's next tool call, whichever comes first (takeSettled). Nothing else is ever handed over,
+ * so a NEW pause with the same text asks again.
  *
  * "Something else" on the pill lets the user type an answer instead of doing the
  * step: the outcome is 'replied' with their text, and the agent continues from it
@@ -97,6 +98,20 @@ interface Pending {
   owner?: string;
   promise: Promise<PauseResult>;
   settle: (r: PauseResult) => void;
+  /** Tool calls waiting for the answer right now. At 0 when it settles, the outcome is kept (Settled) for later. */
+  awaiting: number;
+}
+
+/** An outcome nobody was waiting for when it settled. */
+export interface Settled {
+  key?: string;
+  /** The MCP session that asked; its next tool call gets this. */
+  owner?: string;
+  message: string;
+  result: PauseResult;
+  at: number;
+  /** Kept for the owner's next call (until delivered or its session ends); else only for a re-call, for RECENT_TTL_MS. */
+  deliver: boolean;
 }
 
 /** A window to give the keyboard back to: a process, and the title of its window when known. */
@@ -118,15 +133,22 @@ const defaultFocusTracker: FocusTracker = {
   },
 };
 
-/** Which MCP session a request comes from: set around each tool call (mcp-server.ts), read when the card is raised. */
-const requester = new AsyncLocalStorage<string>();
-export function asPauseOwner<R>(owner: string, fn: () => R): R { return requester.run(owner, fn); }
+/**
+ * Which MCP session a request comes from, and the host's cancel signal for the call: set around each tool call
+ * (mcp-server.ts), read when the card is raised.
+ */
+const requester = new AsyncLocalStorage<{ owner: string; signal?: AbortSignal }>();
+export function asPauseOwner<R>(owner: string, fn: () => R, signal?: AbortSignal): R { return requester.run({ owner, signal }, fn); }
+/** The host's cancel signal for the tool call being handled (aborts when the host cancels it), if any. */
+export function pauseCallSignal(): AbortSignal | undefined { return requester.getStore()?.signal; }
 
 const MAX_MESSAGE = 300;
 /** How often `doneWhen` is checked while a pause is up. */
 const DONE_POLL_MS = 1500;
 const MAX_REPLY = 2000;
 const RECENT_TTL_MS = 5 * 60_000;
+/** A kept outcome still wanted: one for the owner's next call lasts until delivered; the rest for RECENT_TTL_MS. */
+const live = (s: Settled, now = Date.now()): boolean => s.deliver || now - s.at < RECENT_TTL_MS;
 
 export const MIN_CHOICES = 2;
 export const MAX_CHOICES = 6;
@@ -214,8 +236,8 @@ function timeoutMs(): number {
 class PauseGate {
   private pending: Pending | null = null;
   private nextId = 1;
-  private recent = new Map<string, { result: PauseResult; at: number }>();
-  /** Keys whose caller was answered "waiting" — only their outcome is handed over. */
+  private settled: Settled[] = [];
+  /** Keys whose caller was answered "waiting": their outcome is kept for a re-call even with no session to hand it to. */
   private waiting = new Set<string>();
   /** The window the user was in when the pause began — where the keyboard goes back after an Esc in the reply box. */
   private startWindow: FocusTarget | null = null;
@@ -233,12 +255,10 @@ class PauseGate {
 
   /**
    * Does a call with this re-attach key continue an existing pause — the one on screen, or one that settled while its
-   * caller was waiting and whose outcome is about to be handed over? Either way it is not a new pause.
+   * caller was away and whose outcome is about to be handed over? Either way it is not a new pause.
    */
   continues(key: string): boolean {
-    if (this.pending?.key === key) return true;
-    const done = this.recent.get(key);
-    return !!done && Date.now() - done.at < RECENT_TTL_MS;
+    return this.pending?.key === key || this.settled.some(s => s.key === key && live(s));
   }
 
   current(): PauseInfo | null {
@@ -246,20 +266,32 @@ class PauseGate {
   }
 
   /** The outcome only. Callers that can act on a typed answer use requestWithReply. */
-  async request(req: PauseRequest, opts: { signal?: AbortSignal } = {}): Promise<PauseOutcome> {
+  async request(req: PauseRequest, opts: { signal?: AbortSignal; detach?: AbortSignal } = {}): Promise<PauseOutcome> {
     return (await this.requestWithReply(req, opts)).outcome;
   }
 
-  async requestWithReply(req: PauseRequest, opts: { signal?: AbortSignal } = {}): Promise<PauseResult> {
+  /**
+   * `signal` withdraws a request still QUEUED behind another pause (and ends one this call raised). `detach` says the
+   * caller stopped waiting (its bound ran out, or the host cancelled the call) while the pause stays up: an outcome that
+   * settles after that is kept for the session's next call instead of going to nobody.
+   */
+  async requestWithReply(req: PauseRequest, opts: { signal?: AbortSignal; detach?: AbortSignal } = {}): Promise<PauseResult> {
+    const attach = (entry: Pending): Promise<PauseResult> => {
+      entry.awaiting++;
+      const left = () => { entry.awaiting = Math.max(0, entry.awaiting - 1); };
+      if (opts.detach?.aborted) left(); else opts.detach?.addEventListener('abort', left, { once: true });
+      return entry.promise;
+    };
     for (;;) {
       if (opts.signal?.aborted) return { outcome: 'ended' };
       // Re-checked after every wait: a same-key call that queued behind another
       // pause must re-attach, not show the same prompt a second time.
       if (req.key) {
-        if (this.pending?.key === req.key) return this.pending.promise;
-        const done = this.recent.get(req.key);
-        if (done && Date.now() - done.at < RECENT_TTL_MS) {
-          this.recent.delete(req.key);
+        if (this.pending?.key === req.key) return attach(this.pending);
+        const i = this.settled.findIndex(s => s.key === req.key && live(s));
+        if (i >= 0) {
+          const [done] = this.settled.splice(i, 1);
+          if (done.deliver) logger.info('pause.reply_delivered', { via: 're_call', outcome: done.result.outcome });
           return done.result;
         }
       }
@@ -285,7 +317,7 @@ class PauseGate {
     };
     let settle!: (r: PauseResult) => void;
     const promise = new Promise<PauseResult>(resolve => { settle = resolve; });
-    const entry: Pending = { info, key: req.key, owner: requester.getStore(), promise, settle };
+    const entry: Pending = { info, key: req.key, owner: requester.getStore()?.owner, promise, settle, awaiting: 0 };
     this.pending = entry;
     logger.info('pause.start');   // never the message: the agent wrote it, and it can quote the screen
 
@@ -304,7 +336,7 @@ class PauseGate {
     this.startWindow = null;
     void this.focusTracker.capture().then(w => { if (this.pending === entry) this.startWindow = w; }, () => { /* unknown */ });
     controlBanner.showPaused(info, (answer, reply, choice) => { this.answer(answer, 'pill', reply, choice); }, pid => { this.refocus(pid); });
-    return promise;
+    return attach(entry);
   }
 
   /**
@@ -315,7 +347,11 @@ class PauseGate {
    */
   answer(a: PauseAnswer, by: 'pill' | 'user' | 'agent' = 'user', reply?: string, choice?: number): { ok: true; outcome: PauseOutcome } | { ok: false; error: string } {
     const p = this.pending;
-    if (!p) return { ok: false, error: 'nothing is paused' };
+    if (!p) {
+      // The user answered a card that is gone (the pause ended meanwhile): said in the log, never silently lost. No text.
+      if (a === 'reply' || a === 'choice') logger.info('pause.reply_dropped', { kind: a });
+      return { ok: false, error: 'nothing is paused' };
+    }
     if (a === 'choice') {
       if (by === 'agent') return { ok: false, error: 'a choice can only be made by the user on screen' };
       const text = Number.isInteger(choice) ? p.info.choices?.[choice as number] : undefined;
@@ -356,6 +392,7 @@ class PauseGate {
    */
   withdrawFor(owner: string): void {
     if (this.pending?.owner === owner) this.finish(this.pending, { outcome: 'ended' });
+    this.settled = this.settled.filter(s => s.owner !== owner);   // nobody is left to hand them to
   }
 
   /** A keyed caller was answered "waiting": hand its outcome over on its next call. */
@@ -368,14 +405,35 @@ class PauseGate {
    * a later identical request asks the user again instead of reusing it.
    */
   forget(key: string): void {
-    this.recent.delete(key);
+    this.settled = this.settled.filter(s => s.key !== key);
     this.waiting.delete(key);
+  }
+
+  /**
+   * What the user answered on cards this session asked and no call was waiting for: handed over ONCE (removed here),
+   * to the session's next tool call, whatever it is. A re-call of the same pause takes its own copy first.
+   */
+  takeSettled(owner: string): Settled[] {
+    const mine = this.settled.filter(s => s.owner === owner && s.deliver);
+    if (!mine.length) return [];
+    this.settled = this.settled.filter(s => !mine.includes(s));
+    for (const s of mine) logger.info('pause.reply_delivered', { via: 'next_call', outcome: s.result.outcome });
+    return mine;
   }
 
   private finish(p: Pending, result: PauseResult): void {
     if (this.pending !== p) return;
     this.pending = null;
-    if (p.key && this.waiting.delete(p.key)) this.recent.set(p.key, { result, at: Date.now() });
+    // Keep it for later when nobody is waiting for it: for the owner's next call if the user answered (a reply, a pick,
+    // Resume, End task); and, for a caller that had been told "waiting", for its re-call.
+    const told = !!p.key && this.waiting.delete(p.key);
+    const gone = p.awaiting === 0;
+    if ((gone && p.owner) || told) {
+      const answered = result.outcome === 'replied' || result.outcome === 'resumed' || result.outcome === 'ended';
+      const now = Date.now();
+      this.settled = this.settled.filter(s => live(s, now));
+      this.settled.push({ key: p.key, owner: p.owner, message: p.info.message, result, at: now, deliver: gone && !!p.owner && answered });
+    }
     // The user's own Resume (never an agent's, never a detected done_when) gives control back after a stop, and ends a
     // hold of theirs (the pill's Pause), so one Resume is enough (control.ts).
     // 'ended' is the user's End task (or the task being aborted); the reply text is never logged.
@@ -409,9 +467,22 @@ class PauseGate {
 
   __resetForTests(): void {
     if (this.pending) this.finish(this.pending, { outcome: 'ended' });
-    this.recent.clear();
+    this.settled = [];
     this.waiting.clear();
   }
+}
+
+/**
+ * What an agent is told when a card it asked for was answered while no call of its was waiting: the user's own words
+ * (a reply or pick) are quoted as theirs, not as screen text.
+ */
+export function describeSettled(s: Settled): string {
+  const q = (t: string) => JSON.stringify(t);
+  const r = s.result;
+  if (r.outcome === 'replied' && r.choice !== undefined) return `The user chose ${q(r.choice)} on the clawdcursor card (${q(s.message)})`;
+  if (r.outcome === 'replied') return `The user answered your question on the clawdcursor card (${q(s.message)}): ${q(r.reply ?? '')}`;
+  if (r.outcome === 'ended') return 'The user clicked End task on the clawdcursor card: stop the task';
+  return `The user clicked Resume on the clawdcursor card (${q(s.message)}): that step is done`;
 }
 
 /** Singleton — one pause at a time per process (daemon or stdio MCP server). */

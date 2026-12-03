@@ -75,6 +75,12 @@ import { burstCount, resetBurstCount, setOnBurst, type BurstEvent } from '../pla
 import { logger } from './observability/logger';
 
 const IDLE_HIDE_MS = 30_000;
+/**
+ * When the agent goes quiet after acting, the pill says so for this long before it hides: its last message is in the
+ * chat, which the user, watching the screen, may not be looking at.
+ */
+const STOPPED_NOTE_MS = 10_000;
+const STOPPED_TEXT = 'agent stopped · its message is in your chat';
 /** How long the pill stays hidden around an agent's click, and how long to wait for it to be gone before clicking. */
 const DODGE_MS = 1_500;
 const DODGE_SETTLE_MS = 90;
@@ -280,6 +286,10 @@ class ControlBanner {
   private glowChild: ChildProcess | null = null;    // the full-screen edge glow: up only while the agent's input goes to the foreground
   private outlineChild: ChildProcess | null = null; // the border around the agent's window
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Counts the "agent stopped" note on the pill, which comes before the hide. */
+  private stoppedTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The agent did a tier-1+ act since the last idle hide: only then is "stopped" worth saying. */
+  private acted = false;
   private pinned = false;
   private enabled = OVERLAY_OS.has(process.platform) && process.env.CLAWD_NO_BANNER !== '1';
   private ready: () => boolean = overlayReady;
@@ -612,8 +622,10 @@ class ControlBanner {
    * Activity poke from a consequential tool call: show now, auto-hide after
    * IDLE_HIDE_MS without further pokes. No-op on the timer while pinned.
    */
-  touch(idleMs: number = IDLE_HIDE_MS): void {
+  touch(idleMs: number = IDLE_HIDE_MS, act = false): void {
     if (!this.enabled || isStopped()) return; // after a stop, a refused call must not bring the pill back
+    if (act) this.acted = true;   // a tier-1+ act of the agent's (mcp-server.ts, compact.ts): it may say "stopped" when it goes quiet
+    this.endStoppedNote();
     this.show();
     if (this.pinned || this.paused || this.userHold === 'held') return; // a pin / pending pause / the user's hold owns visibility
     this.clearIdleTimer();
@@ -622,9 +634,35 @@ class ControlBanner {
       // A call still in flight (a batch inside a 30 s wait) has control: hiding now told the user it was done (#294).
       if (this.holds > 0) { this.idleWhileHeld = true; return; }
       // Held: the pill's Resume is the user's way back, so it stays.
-      if (!this.pinned && !this.paused && this.userHold !== 'held') this.forceHide();
+      if (!this.pinned && !this.paused && this.userHold !== 'held') this.idleHide();
     }, idleMs);
     this.idleTimer.unref?.();
+  }
+
+  /**
+   * The idle hide. After an act, the pill first says "agent stopped · its message is in your chat" for STOPPED_NOTE_MS:
+   * background style (no glow, no outline), on the pill's own activity line. A call that comes meanwhile ends it (touch).
+   */
+  private idleHide(): void {
+    if (!this.acted || !this.child || this.paused) { this.forceHide(); return; }
+    this.acted = false;
+    this.killOutline();
+    this.killGlow();
+    this.waiting = STOPPED_TEXT;
+    this.showActivity();
+    this.stoppedTimer = setTimeout(() => {
+      this.stoppedTimer = null;
+      if (this.pinned || this.paused || this.userHold === 'held') { this.endStoppedNote(); return; }
+      // A call still in flight has control: its end re-touches the pill (and ends the note).
+      if (this.holds > 0) { this.idleWhileHeld = true; return; }
+      this.forceHide();
+    }, STOPPED_NOTE_MS);
+    this.stoppedTimer.unref?.();
+  }
+
+  private endStoppedNote(): void {
+    if (this.stoppedTimer) { clearTimeout(this.stoppedTimer); this.stoppedTimer = null; }
+    if (this.waiting === STOPPED_TEXT) { this.waiting = null; this.showActivity(); }
   }
 
   private holds = 0;
@@ -839,6 +877,7 @@ class ControlBanner {
   private forceHide(): void {
     this.clearIdleTimer();
     this.activity = ''; // the next session's pill must not open with this one's last action
+    this.acted = false;
     this.base = '';
     this.mode = 'background';
     resetBurstCount(); // ...nor with this one's takeover count
@@ -852,6 +891,7 @@ class ControlBanner {
   }
 
   private clearIdleTimer(): void {
+    this.endStoppedNote();
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;

@@ -18,6 +18,8 @@ import { guardInputMethods, setOwnUiPids, agentWaiting } from '../platform/point
 import { withForegroundBurst } from '../platform/foreground-burst';
 import type { ChildProcess } from 'child_process';
 import { readFileSync } from 'fs';
+import { execFileSync } from 'child_process';
+import { powershellExe, psOpts } from '../platform/ps-spawn';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -88,6 +90,68 @@ describe('controlBanner', () => {
     vi.advanceTimersByTime(1_001);
     expect(controlBanner.isVisible()).toBe(false);
     expect(spawned[0].killed).toBe(true);
+  });
+
+  describe('when the agent goes quiet, the pill says it stopped before it hides', () => {
+    const STOPPED = 'ACTIVITY agent stopped · its message is in your chat';
+    const lines = () => spawned[0].written.filter(l => l.startsWith('ACTIVITY '));
+
+    it('after a tier-1+ act: the note for ~10 s (no glow, no outline), then the hide', () => {
+      controlBanner.touch(undefined, true);
+      vi.advanceTimersByTime(29_000);
+      expect(lines()).not.toContain(STOPPED);
+      vi.advanceTimersByTime(1_001);                              // the idle window is over
+      expect(controlBanner.isVisible()).toBe(true);
+      expect(lines().at(-1)).toBe(STOPPED);
+      expect(outlines[0].killed).toBe(true);
+      expect(glows.every(g => g.killed)).toBe(true);
+      vi.advanceTimersByTime(9_000);
+      expect(controlBanner.isVisible()).toBe(true);
+      vi.advanceTimersByTime(1_001);
+      expect(controlBanner.isVisible()).toBe(false);
+      expect(spawned[0].killed).toBe(true);
+    });
+
+    it('without an act since the last hide: hides as before, no note', () => {
+      controlBanner.touch(undefined, true);
+      vi.advanceTimersByTime(41_000);                             // note, then hidden
+      expect(controlBanner.isVisible()).toBe(false);
+      controlBanner.touch();                                      // shown again by something that is not an act
+      vi.advanceTimersByTime(30_001);
+      expect(controlBanner.isVisible()).toBe(false);
+      expect(spawned[1].written.filter(l => l.startsWith('ACTIVITY '))).not.toContain(STOPPED);
+    });
+
+    it('a call that comes during the note ends it, and the idle window starts again', () => {
+      controlBanner.touch(undefined, true);
+      vi.advanceTimersByTime(35_000);
+      expect(lines().at(-1)).toBe(STOPPED);
+      controlBanner.touch(undefined, true);
+      expect(lines().at(-1)).toBe('ACTIVITY running in background');
+      vi.advanceTimersByTime(20_000);                             // past the old note's end: still up
+      expect(controlBanner.isVisible()).toBe(true);
+      expect(lines().at(-1)).toBe('ACTIVITY running in background');
+      vi.advanceTimersByTime(10_001);
+      expect(lines().at(-1)).toBe(STOPPED);
+    });
+
+    it('never while a pause is pending', () => {
+      controlBanner.touch(undefined, true);
+      controlBanner.showPaused({ id: 1, message: 'Sign in', since: 0 }, () => {});
+      vi.advanceTimersByTime(60_000);
+      expect(controlBanner.isVisible()).toBe(true);               // the card stays up
+      for (const c of spawned) expect(c.written).not.toContain(STOPPED);
+    });
+
+    it('a call in flight at the end of the note keeps the pill; its end ends the note', () => {
+      controlBanner.touch(undefined, true);
+      vi.advanceTimersByTime(30_001);
+      const release = controlBanner.hold();
+      vi.advanceTimersByTime(60_000);
+      expect(controlBanner.isVisible()).toBe(true);
+      release();
+      expect(lines().at(-1)).toBe('ACTIVITY running in background');
+    });
   });
 
   it('repeated touches keep resetting the idle window', () => {
@@ -462,6 +526,34 @@ describe('the indicator has two modes', () => {
     expect(ps).toContain('$x += $track.Width + 6');                 // never the text's width
     expect(ps).toContain('if ($x -le -$script:loop) { $x += $script:loop }');
     expect(ps).toContain('$form.add_ActivityChanged([Action[string]]{ param($t) Set-Activity $t; Update-Layout })');
+  });
+
+  it('the card: Resume or a choice with text in the box sends the text too (Windows: Send-Click run for real; macOS: source)', () => {
+    const dir = join(__dirname, '..', '..', 'scripts');
+    const swift = readFileSync(join(dir, 'mac', 'overlay.swift'), 'utf8');
+    expect(swift).toContain('sender.line == "BANNER_RESUME" || sender.line.hasPrefix("BANNER_CHOICE ")');
+    expect(swift).toContain('sender.title + ": " + typed');
+    expect(swift).toContain('emit("BANNER_REPLY " + Data(text.utf8).base64EncodedString())');
+    if (process.platform !== 'win32') return;
+    const ps = readFileSync(join(dir, 'banner.ps1'), 'utf8');
+    const fn = /function Send-Click[\s\S]*?\n {4}}\n/.exec(ps)?.[0];
+    expect(fn).toBeTruthy();
+    // Send-Line and the card's controls stubbed; one line out per click.
+    const script = `
+      $choices = @('Work', 'Home')
+      $script:out = @()
+      function Send-Line([string]$l) { $script:out += $l }
+      ${fn}
+      $reply = New-Object psobject -Property @{ Text = '  café ✓  ' }
+      Send-Click 'BANNER_RESUME'; Send-Click 'BANNER_CHOICE 1'; Send-Click 'BANNER_END'
+      $reply.Text = '   '
+      Send-Click 'BANNER_RESUME'; Send-Click 'BANNER_CHOICE 0'
+      $script:out | ConvertTo-Json -Compress`;
+    const out = execFileSync(powershellExe(), ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+      psOpts({ encoding: 'utf8' as const, timeout: 60_000, windowsHide: true }));
+    const lines: string[] = JSON.parse(out);
+    const b64 = (t: string) => 'BANNER_REPLY ' + Buffer.from(t, 'utf8').toString('base64');
+    expect(lines).toEqual([b64('café ✓'), b64('Home: café ✓'), 'BANNER_END', 'BANNER_RESUME', 'BANNER_CHOICE 0']);
   });
 
   it('no pill appears with an amber ring (it read as the agent outlining its own pill)', () => {
