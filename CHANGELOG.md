@@ -31,6 +31,10 @@ All notable changes to Clawd Cursor will be documented in this file.
 ### Changed
 - When a step needs the user (macOS secure input, a dialog holding the keyboard, a locked screen), clawdcursor opens the pause card itself and returns the answer in the same result.
 - When the agent goes quiet, the pill says it stopped and that its message is in the chat before it hides.
+### Fixed
+- **`browser` `page_context` shows what each form field holds (#500).** Text fields, selects, checkboxes, and editable
+  elements list their value, selection or checked state (a long value is cut), and an invalid field its message; a password or card
+  field says only `(filled)` or `(empty)`. An agent no longer reads a filled form as empty.
 
 ## [2.3.0] - 2026-11-20
 
