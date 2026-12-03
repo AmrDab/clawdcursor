@@ -1413,7 +1413,8 @@ export class CDPDriver {
 
   /** Session end: close the agent's browser if THIS server launched it (never one it only connected to). */
   async closeAgentBrowser(): Promise<void> {
-    await closeOwnedAgentBrowser(this.browser);
+    // The live connection only while it is the agent browser's own; otherwise the close goes to the recorded port.
+    await closeOwnedAgentBrowser(this.connectionMode === 'dedicated' ? this.browser : null);
   }
 
   /**

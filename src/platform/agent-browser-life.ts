@@ -57,17 +57,26 @@ async function sendClose(session: { send(m: string): Promise<unknown> }): Promis
 }
 
 /**
- * Owner shutdown: close the browser this process launched, over its own connection, then drop the record.
+ * Owner shutdown: close the browser this process launched, then drop the record. `browser` is the live connection, to be
+ * passed ONLY while it is the agent browser's own; with null this connects fresh to the record's port, so a driver that
+ * has since attached to another app (or the user's browser) never receives the close.
  * Does nothing when the record does not name this process (another server relaunched since) or the fence is on.
  */
 export async function closeOwnedAgentBrowser(browser: { newBrowserCDPSession(): Promise<any> } | null): Promise<void> {
-  if (fenceCdpOnly(AGENT_CDP_PORT) !== undefined || readRecord()?.ownerPid !== process.pid) return;
-  // One bound for the whole close (opening the session and sending), not one per step.
+  const r = readRecord();
+  if (fenceCdpOnly(AGENT_CDP_PORT) !== undefined || r?.ownerPid !== process.pid) return;
+  // One bound for the whole close (connecting, opening the session and sending), not one per step.
   await withinMs((async () => {
+    let own: { close(): Promise<void> } | undefined;
     try {
-      const session = browser ? await browser.newBrowserCDPSession() : undefined;
-      if (session) await sendClose(session);
+      let target = browser;
+      if (!target) {
+        const fresh = await chromium.connectOverCDP(`http://127.0.0.1:${r.port}`, { timeout: CLOSE_MS });
+        own = fresh; target = fresh;
+      }
+      await sendClose(await target.newBrowserCDPSession());
     } catch { /* already gone */ }
+    finally { await own?.close().catch(() => undefined); }
   })(), CLOSE_MS);
   forgetRecord();
 }

@@ -105,6 +105,19 @@ describe('agent browser lifetime', () => {
     expect(h.livePorts.has(AGENT_CDP_PORT)).toBe(false);
   });
 
+  it('shutdown while the driver is attached elsewhere sends nothing there; the close goes to the recorded agent port', async () => {
+    const d = new CDPDriver();
+    await d.ensureConnected(launchOpts);                // launched: the record names this process
+    const foreign: string[] = [];
+    (d as any).browser = { newBrowserCDPSession: async () => ({ send: async (m: string) => { foreign.push(m); return {}; } }) };
+    (d as any).connectionMode = 'attached';             // browser connect port:N, or a fall-back to the user's own port
+    await d.closeAgentBrowser();
+    expect(foreign).toEqual([]);
+    expect(h.sent).toContain('Browser.close');
+    expect(h.livePorts.has(AGENT_CDP_PORT)).toBe(false);   // the real agent browser is closed
+    expect(fs.existsSync(record)).toBe(false);
+  });
+
   it('a server that only connected sends nothing on shutdown', async () => {
     h.livePorts.add(AGENT_CDP_PORT);
     const d = new CDPDriver();
