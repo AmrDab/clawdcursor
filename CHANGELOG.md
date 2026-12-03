@@ -19,6 +19,8 @@ All notable changes to Clawd Cursor will be documented in this file.
   accessibility tree's window list, so focusing it by pid failed with "Window not found".
 - On Windows, an idle clawdcursor server stops its PowerShell helper after 10 minutes and starts it again on the next call
   (about a second), so open but unused sessions no longer hold 35–140 MB each.
+- The Claude Code plugin starts the installed clawdcursor of its pinned version directly when one is present (global install
+  or npx cache), instead of through npx, which kept 2–3 wrapper processes alive per session.
 
 ## [2.3.0] - 2026-11-20
 
