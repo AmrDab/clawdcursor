@@ -9,7 +9,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { chromium } from 'playwright';
+import { chromium } from 'playwright-core';
 import { DATA_DIR } from '../paths';
 import { fenceCdpOnly } from '../core/fence';
 import { isProcessAlive, getProcessStartTime } from '../surface/pidfile';

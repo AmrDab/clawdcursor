@@ -35,7 +35,7 @@ vi.mock('../surface/pidfile', () => ({
 }));
 vi.mock('../platform', () => ({ getPlatform: async () => ({ focusWindow: async () => true }) }));
 vi.mock('../core/pause-gate', () => ({ pauseGate: { current: () => null } }));
-vi.mock('playwright', () => ({
+vi.mock('playwright-core', () => ({
   chromium: {
     connectOverCDP: vi.fn(async (endpoint: string) => {
       const port = Number(new URL(endpoint).port);
