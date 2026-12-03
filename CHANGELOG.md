@@ -36,7 +36,7 @@ All notable changes to Clawd Cursor will be documented in this file.
 - **The agent's browser (its own profile, never yours) now closes when the session that opened it ends.** A later start
   closes one whose session ended without a clean shutdown. It used to stay open until closed by hand.
 - The full-screen foreground glow stays up for 5 seconds after the last real input, instead of 1.5 seconds, and fades in and out (Windows and macOS), so a run that mixes background and foreground steps no longer flashes it on and off.
-- A reply typed on the pause card always reaches the agent: on its next tool call if it was not waiting, and typed text is no longer lost when Resume or a choice is clicked.
+- A reply typed on the pause card always reaches the agent: on its next tool call if it was not waiting. On Windows and macOS, typed text is also no longer lost when Resume or a choice is clicked.
 - **`browser` `page_context` shows what each form field holds (#500).** Text fields, selects, checkboxes, and editable
   elements list their value, selection or checked state (a long value is cut), and an invalid field its message; a password or card
   field says only `(filled)` or `(empty)`. An agent no longer reads a filled form as empty.
