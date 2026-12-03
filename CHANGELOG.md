@@ -17,6 +17,8 @@ All notable changes to Clawd Cursor will be documented in this file.
   app while the first still runs, is still refused.
 - **`window focus` by `processId` finds always-on-top and tool windows on Windows.** Such a window was missing from the
   accessibility tree's window list, so focusing it by pid failed with "Window not found".
+- On Windows, an idle clawdcursor server stops its PowerShell helper after 10 minutes and starts it again on the next call
+  (about a second), so open but unused sessions no longer hold 35–140 MB each.
 
 ## [2.3.0] - 2026-11-20
 
