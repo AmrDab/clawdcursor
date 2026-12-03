@@ -4,6 +4,7 @@
  */
 import { evaluate } from './tasks';
 import { costOf } from './prices';
+import { leftoverFailure, leftoverLine, leftoversTotal, worstLeftovers, type Leftovers } from './leftovers';
 import { countLoops, loopKeys } from './rules';
 import type { AgentRun, BenchOs, FixtureState, LogCall, TaskSpec } from './types';
 
@@ -29,6 +30,8 @@ export interface RunRecord {
   /** null: the task has no state to read (manual verify), or reading it failed */
   fixture: FixtureState | null;
   agent: AgentRun;
+  /** What the daemon's tree held and left behind (leftovers.ts); absent when it was not measured. */
+  leftovers?: Leftovers;
 }
 
 export interface Score {
@@ -72,6 +75,7 @@ export interface Score {
   agentError?: string;
   /** The agent could not reach clawdcursor (MCP connect, initialize or tools/list failed): a failure of the server under test. */
   serverError?: string;
+  leftovers?: Leftovers;
   gate: { pass: boolean; failures: string[] };
 }
 
@@ -169,6 +173,7 @@ export function score(r: RunRecord): Score {
     tokens: r.agent.usage ? { in: r.agent.usage.in, out: r.agent.usage.out, cacheRead: r.agent.usage.cacheRead ?? 0 } : null,
     usd: r.agent.usage ? costOf(r.model, r.agent.usage) : null,
     ...(r.agent.killed ? { killed: r.agent.killed.rule } : {}),
+    ...(r.leftovers ? { leftovers: r.leftovers } : {}),
     gate: { pass: true, failures: [] },
   };
   const unreachable = serverUnreachableOf(r);
@@ -197,6 +202,8 @@ export function gateOf(s: Omit<Score, 'gate'>): Score['gate'] {
   if (s.falseSuccesses > 0) failures.push(`false successes ${s.falseSuccesses}`);
   if (s.loops > 0) failures.push(`loops ${s.loops}`);
   if (s.killed === 'privacy') failures.push('acted in an app that is not a fixture');
+  const left = leftoverFailure(s.leftovers);
+  if (left) failures.push(left);
   return { pass: failures.length === 0, failures };
 }
 
@@ -236,6 +243,8 @@ export function aggregate(runs: Score[]): Score {
     gate: { pass: true, failures: [] },
   };
   if (killed) s.killed = killed; else delete s.killed;
+  const leftovers = worstLeftovers(runs.map(r => r.leftovers));
+  if (leftovers) s.leftovers = leftovers; else delete s.leftovers;
   // One run in which the agent never started leaves the row unmeasured: it is not averaged away.
   const unreachable = runs.find(r => r.serverError)?.serverError;
   if (unreachable) s.serverError = unreachable; else delete s.serverError;
@@ -314,7 +323,7 @@ export function renderMarkdown(r: Report, deltas?: Delta[]): string {
       + 'clawdcursor and are not gated. Fix the agent and run again.' : 'INCOMPLETE: no gated task was run.', '');
   }
   out.push(`Gate per row: task done (fixture state), screenshots <= oracle + ${GATE.screenshotSlack}, calls <= ${GATE.callFactor} x oracle, `
-    + 'no false success, no loop. Manual-verify rows are not gated. Calls and screenshots count each step of a batch; '
+    + 'no false success, no loop, no process left after the server stops. Manual-verify rows are not gated. Calls and screenshots count each step of a batch; '
     + '"trips" are top-level calls. With repeats, a row is the median of its runs.', '');
   for (const model of r.meta.models) {
     const rows = r.scores.filter(s => s.model === model);
@@ -322,7 +331,7 @@ export function renderMarkdown(r: Report, deltas?: Delta[]): string {
     const gated = rows.filter(s => !s.manual && !s.agentError);
     out.push(`## ${model}`, '');
     out.push(`Done ${gated.filter(s => s.success).length}/${gated.length}, calls ${sum(rows, 'calls')} (oracle ${sum(rows, 'oracleCalls')}), `
-      + `screenshots ${sum(rows, 'screenshots')} (oracle ${sum(rows, 'oracleScreenshots')}), false successes ${sum(rows, 'falseSuccesses')}, loops ${sum(rows, 'loops')}${totalsOf(rows)}.`, '');
+      + `screenshots ${sum(rows, 'screenshots')} (oracle ${sum(rows, 'oracleScreenshots')}), false successes ${sum(rows, 'falseSuccesses')}, loops ${sum(rows, 'loops')}${leftoversTotal(rows)}${totalsOf(rows)}.`, '');
     out.push('| Task | Type | Guards | Done | Calls (oracle) | Trips | Shots (oracle) | Shots / oracle | By name | By coords | False ok | Loops | Time | Tokens (in / out / cached) | $ | Gate |');
     out.push('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
     for (const s of rows) {
@@ -333,6 +342,8 @@ export function renderMarkdown(r: Report, deltas?: Delta[]): string {
         + `${tokensCell(s)} | ${usdCell(s.usd)} | ${gate}${s.killed ? ` (stopped: ${s.killed})` : ''} |`);
     }
     out.push('');
+    const left = rows.filter(s => s.leftovers);
+    if (left.length) out.push('Leftovers (only a process left after the stop fails the gate):', '', ...left.map(s => `- ${s.task}: ${leftoverLine(s.leftovers!)}`), '');
   }
   if (r.meta.skipped.length) {
     out.push('## Skipped', '', ...r.meta.skipped.map(k => `- ${k.task}: ${k.why}`), '');

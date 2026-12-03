@@ -48,8 +48,31 @@ Per task and model, for every task that has a predicate:
 | false successes | 0 |
 | loops | 0 |
 | privacy | the watchdog never had to stop the agent for acting outside the fixture |
+| leftovers | no process of the daemon's tree, and none using the run's temp home, is alive after the daemon is stopped |
 
 Manual-verify tasks (Designcenter) give metrics only.
+
+### Leftovers
+
+A real host never kills the server's process tree: the server exits by itself, and whatever it started should go with it.
+So the runner does the same. When the agent ends, and before the daemon is stopped, it takes ONE process table
+(`Get-CimInstance Win32_Process` on Windows, `ps` on macOS and Linux; async, never on the event loop) and records the
+daemon's descendants: count, image names and working-set memory in MB (shared pages are counted in each process).
+
+- **Idle.** The isolated daemon runs with `CLAWD_BRIDGE_IDLE_MS=5000`: the PowerShell UIA bridge (`scripts/ps-bridge.ps1`)
+  stops after that much idle time. Builds without the knob ignore it. On Windows the runner waits up to 8 s for the bridge
+  to be gone and records `bridgeAfterIdle`. macOS and Linux have no persistent bridge (the Swift AX helper and
+  `atspi-bridge.py` run once per call), so the field is absent there.
+- **Stop.** The daemon is stopped like a host stops it: `POST /stop` with its token on Windows, SIGTERM on macOS and Linux,
+  then the runner waits up to 10 s for it to exit.
+- **Survivors.** After the stop (and up to 3 s for the helpers that end on their stdin's EOF), a process is a survivor if it was in the daemon's tree (same pid AND creation time, so a
+  reused pid never counts) or its command line holds the run's temp home (the agent browser's profile is under it). Never
+  by image name. Survivors fail the row ("left N process(es) running after the server stopped: ...").
+- **Cleanup.** The runner then kills exactly those pids and falls back to a tree kill of the daemon, so nothing is left.
+  Ctrl+C and crashes still use the tree kill.
+
+The rest (processes and MB at the end of the run, the bridge after idle) is reported under each model's table, not gated.
+With repeats, a row takes the worst run.
 
 A run ends as one of three:
 
@@ -275,4 +298,4 @@ The rule: **a new bug becomes a new task for an existing mechanism.** It is not 
 
 `bench/__tests__` (vitest, no desktop, part of `npm run test:ci`): the scorer and the gate, the watchdog rules, task-spec
 validation, the fixture server, the adapters' command lines, and the Windows fixture's state recording (its self-test
-shows no window), and the cleanup on Ctrl+C. The fence has its own tests in `src/__tests__/fence.test.ts`. CI also compiles and self-tests the macOS fixture and syntax-checks the Linux one. Live runs are manual.
+shows no window), the process-table parsing and survivor matching, a real process tree for the leftovers check, and the cleanup on Ctrl+C. The fence has its own tests in `src/__tests__/fence.test.ts`. CI also compiles and self-tests the macOS fixture and syntax-checks the Linux one. Live runs are manual.

@@ -30,7 +30,7 @@ describe('the isolated clawdcursor', () => {
       CLAWDCURSOR_SESSION_DIR: '/home/owner/.clawdcursor/sessions', CLAWD_NO_BANNER: '1', CLAWD_AGENT_CDP_PORT: '9333', CLAWDCURSOR_LOG_DIR: '/x' },
     { home: '/tmp/bench/home', sessionDir: '/tmp/bench/sessions', cdpPort: 5555 });
     expect(env).toEqual({ PATH: '/bin', APPDATA: 'C:\\Users\\owner\\AppData\\Roaming', HOME: '/tmp/bench/home', USERPROFILE: '/tmp/bench/home',
-      CLAWDCURSOR_SESSION_DIR: '/tmp/bench/sessions', CLAWD_AGENT_CDP_PORT: '5555' });
+      CLAWDCURSOR_SESSION_DIR: '/tmp/bench/sessions', CLAWD_AGENT_CDP_PORT: '5555', CLAWD_BRIDGE_IDLE_MS: '5000' });
   });
 });
 
