@@ -17,7 +17,8 @@ import { stopControl, __setControlDirForTests, __setForegroundReaderForTests, is
 import { guardInputMethods, setOwnUiPids, agentWaiting } from '../platform/pointer-guard';
 import { withForegroundBurst } from '../platform/foreground-burst';
 import type { ChildProcess } from 'child_process';
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
 import { execFileSync } from 'child_process';
 import { powershellExe, psOpts } from '../platform/ps-spawn';
 import { dirname, join } from 'path';
@@ -920,5 +921,44 @@ describe('the window frame never goes round clawdcursor\'s own windows', () => {
     controlBanner.setWorkingWindow({ processId: 100, handle: 0x5a0 });
     controlBanner.setWorkingWindow({ processId: 4242, handle: 0x9f0 });   // the pill's process
     expect(outlines[0].written).toEqual(['TARGET 1440 100']);
+  });
+});
+
+describe('glow trace (CLAWD_INDICATOR_TRACE)', () => {
+  const file = join(tmpdir(), `clawd-glow-trace-${process.pid}.jsonl`);
+  const lines = () => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : []);
+  afterEach(() => { delete process.env.CLAWD_INDICATOR_TRACE; rmSync(file, { force: true }); });
+
+  it('records spawn, ON, HIDE, OFF and exit, and the glow still gets every command', async () => {
+    process.env.CLAWD_INDICATOR_TRACE = file;
+    controlBanner.pin();
+    controlBanner.foreground();
+    const d = controlBanner.dodge(300, true);
+    await vi.advanceTimersByTimeAsync(500);
+    await d;
+    vi.advanceTimersByTime(60_000);   // the tail ends: OFF
+    glows[0].kill();
+    const got = lines();
+    expect(got[0]).toMatchObject({ ev: 'spawn', paused: false });
+    expect(typeof got[0].t).toBe('number');
+    const cmds = got.filter(l => l.ev === 'cmd').map(l => l.cmd);
+    expect(cmds).toEqual(['ON', 'HIDE 300', 'OFF']);
+    expect(got[got.length - 1]).toMatchObject({ ev: 'exit' });
+    expect(glows[0].written).toEqual(cmds);
+  });
+
+  it('says so when the spawned glow is the paused one', () => {
+    process.env.CLAWD_INDICATOR_TRACE = file;
+    controlBanner.pin();
+    controlBanner.showPaused({ id: 1, message: 'Sign in', since: 0 }, () => {});
+    expect(lines().filter(l => l.ev === 'spawn').map(l => l.paused)).toEqual([false, true]);
+  });
+
+  it('writes nothing with the variable unset', () => {
+    rmSync(file, { force: true });   // an earlier test's glow logs its exit when the banner resets
+    controlBanner.pin();
+    controlBanner.foreground();
+    glows[0].kill();
+    expect(existsSync(file)).toBe(false);
   });
 });

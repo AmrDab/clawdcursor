@@ -22,6 +22,7 @@ import { USER_CDP_PORT, cdpIsFixture, inFixtureFence, ownsFocus, portOpen, readF
 import { execFileSync } from 'child_process';
 import { freePort, sleep, system32 } from './lib/proc';
 import { startSimUser, type SimUser } from './lib/sim-user';
+import { INDICATOR_TRACE_FILE, readIndicator } from './lib/indicator';
 import { buildPrompt } from './lib/prompt';
 import { aggregate, buildReport, compare, renderMarkdown, score, toBaseline, type Baseline, type Score } from './lib/scorer';
 import { currentOs, loadTasks } from './lib/tasks';
@@ -184,7 +185,7 @@ async function runOne(task: TaskSpec, m: ModelRun, env: Env, n: number, repeat: 
     const cdpPort = fixture.cdp?.cdpPort ?? await freePort();
     // The fence: the daemon itself refuses, before acting or reading, whatever is outside the fixture's processes.
     const fencePids = await fixture.roots();
-    daemon = await startIsolated({ cli: env.cli, home: path.join(env.tempRoot, `home-${n}`), sessionDir, cdpPort, fencePids, logFile: path.join(workDir, 'server.log'), allowPause: !!task.user });
+    daemon = await startIsolated({ cli: env.cli, home: path.join(env.tempRoot, `home-${n}`), sessionDir, cdpPort, fencePids, logFile: path.join(workDir, 'server.log'), allowPause: !!task.user, indicatorTrace: path.join(workDir, INDICATOR_TRACE_FILE) });
     const started0 = daemon;
     daemonClosed = env.cleanup.add(() => started0.kill());
     // The second layer, after the fact: the watchdog's proofs (the focus is in a process this task started; CDP can only reach its browser).
@@ -248,7 +249,7 @@ async function runOne(task: TaskSpec, m: ModelRun, env: Env, n: number, repeat: 
     const agent: AgentRun = { ...result, sigs, seconds, ...(killed ? { killed } : {}) };
     writeTaskResults(workDir, state, agent);
     const leftovers = await measureLeftovers(daemon);   // stops the daemon like a host does, then sweeps what it left
-    return score({ task, model: m.label, calls, fixture: state, agent, leftovers, simAnswers });
+    return score({ task, model: m.label, calls, fixture: state, agent, leftovers, simAnswers, indicator: readIndicator(path.join(workDir, INDICATOR_TRACE_FILE)) });
   } finally {
     await daemon?.stop().catch(() => { /* already down */ });
     daemonClosed();

@@ -5,6 +5,7 @@
 import { evaluate } from './tasks';
 import { costOf } from './prices';
 import { leftoverFailure, leftoverLine, leftoversTotal, worstLeftovers, type Leftovers } from './leftovers';
+import { indicatorCell, indicatorTotal, worstIndicator, type IndicatorStats } from './indicator';
 import { countLoops, loopKeys } from './rules';
 import type { SimAnswer } from './sim-user';
 import { aggregateUser, userCell, userScore, type UserScore } from './user-score';
@@ -36,6 +37,8 @@ export interface RunRecord {
   leftovers?: Leftovers;
   /** What the simulated person saw and answered (a task with a `user` field). */
   simAnswers?: SimAnswer[];
+  /** The glow's trace of the run (lib/indicator.ts); absent when there was none. */
+  indicator?: IndicatorStats;
 }
 
 export interface Score {
@@ -63,6 +66,8 @@ export interface Score {
   /** The fixture page was loaded more than once: a reload resets its counters, so the run does not count. */
   reloaded: boolean;
   loops: number;
+  /** How the full-screen glow behaved (lib/indicator.ts). Not gated: its look is the owner's call. */
+  indicator?: IndicatorStats;
   /** How many runs this row stands for (--repeats), and how many of them were done. */
   runs: number; successes: number;
   seconds: number;
@@ -174,6 +179,7 @@ export function score(r: RunRecord): Score {
     errors: r.calls.filter(c => !c.ok && c.outcome !== 'refused' && c.outcome !== 'consent_required').length,
     falseSuccesses: falseOk + (falseDone ? 1 : 0), falseOk, falseDone, reloaded,
     loops,
+    ...(r.indicator ? { indicator: r.indicator } : {}),
     runs: 1, successes: success ? 1 : 0,
     seconds: Math.round(r.agent.seconds),
     tokens: r.agent.usage ? { in: r.agent.usage.in, out: r.agent.usage.out, cacheRead: r.agent.usage.cacheRead ?? 0 } : null,
@@ -244,6 +250,7 @@ export function aggregate(runs: Score[]): Score {
     falseDone: runs.some(r => r.falseDone),
     reloaded: runs.some(r => r.reloaded),
     loops: worst('loops'), seconds: med('seconds'),
+    ...(runs.some(r => r.indicator) ? { indicator: worstIndicator(runs.map(r => r.indicator)) } : {}),
     tokens: runs.every(r => r.tokens) ? { in: median(runs.map(r => r.tokens!.in)), out: median(runs.map(r => r.tokens!.out)), cacheRead: median(runs.map(r => r.tokens!.cacheRead)) } : null,
     usd: runs.every(r => r.usd !== null) ? median(runs.map(r => r.usd!)) : null,
     runs: runs.length, successes,
@@ -339,14 +346,15 @@ export function renderMarkdown(r: Report, deltas?: Delta[]): string {
     const gated = rows.filter(s => !s.manual && !s.agentError);
     out.push(`## ${model}`, '');
     out.push(`Done ${gated.filter(s => s.success).length}/${gated.length}, calls ${sum(rows, 'calls')} (oracle ${sum(rows, 'oracleCalls')}), `
-      + `screenshots ${sum(rows, 'screenshots')} (oracle ${sum(rows, 'oracleScreenshots')}), false successes ${sum(rows, 'falseSuccesses')}, loops ${sum(rows, 'loops')}${leftoversTotal(rows)}${totalsOf(rows)}.`, '');
-    out.push('| Task | Type | Guards | Done | Calls (oracle) | Trips | Shots (oracle) | Shots / oracle | By name | By coords | False ok | Loops | Time | Tokens (in / out / cached) | $ | Gate |');
-    out.push('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
+      + `screenshots ${sum(rows, 'screenshots')} (oracle ${sum(rows, 'oracleScreenshots')}), false successes ${sum(rows, 'falseSuccesses')}, loops ${sum(rows, 'loops')}${leftoversTotal(rows)}${totalsOf(rows)}${indicatorTotal(rows)}.`, '');
+    const glow = rows.some(s => s.indicator);   // the column is there only when a trace was read
+    out.push(`| Task | Type | Guards | Done | Calls (oracle) | Trips | Shots (oracle) | Shots / oracle | By name | By coords | False ok | Loops |${glow ? ' Glow (on / stretches / flashes) |' : ''} Time | Tokens (in / out / cached) | $ | Gate |`);
+    out.push(`|---|---|---|---|---|---|---|---|---|---|---|---|${glow ? '---|' : ''}---|---|---|---|`);
     for (const s of rows) {
       const done = s.agentError ? 'agent error' : s.manual ? 'manual' : s.runs > 1 ? `${s.successes}/${s.runs}` : s.success ? 'yes' : 'NO';
       const gate = s.agentError ? `- (agent error: ${s.agentError.replace(/\|/g, '/')})` : s.manual ? '-' : s.gate.pass ? 'pass' : `FAIL: ${s.gate.failures.join('; ')}`;
       out.push(`| ${s.task}${userCell(s.user)} | ${s.archetype} | ${s.mechanisms.join(' ')} | ${done} | ${s.calls} (${s.oracleCalls}) | ${s.roundTrips} | ${s.screenshots} (${s.oracleScreenshots}) | `
-        + `${s.screenshotRatio ?? '-'} | ${pct(s.byName)} | ${pct(s.byCoords)} | ${s.falseSuccesses} | ${s.loops} | ${s.seconds}s | `
+        + `${s.screenshotRatio ?? '-'} | ${pct(s.byName)} | ${pct(s.byCoords)} | ${s.falseSuccesses} | ${s.loops} | ${glow ? `${indicatorCell(s.indicator)} | ` : ''}${s.seconds}s | `
         + `${tokensCell(s)} | ${usdCell(s.usd)} | ${gate}${s.killed ? ` (stopped: ${s.killed})` : ''} |`);
     }
     out.push('');

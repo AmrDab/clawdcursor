@@ -36,6 +36,20 @@ With `--repeats N` each task runs N times per model. Its row takes the (upper) m
 and is done when most runs were done; false successes and loops take the worst run, so one of them in any run fails
 the row. A privacy stop or a reload in any run stays.
 
+### The indicator trace
+
+The daemon writes one JSON line per event of the full-screen glow (spawn, with whether it is the paused one; each command
+`ON`, `OFF`, `HIDE <ms>`; exit), with a millisecond time, to the file named by `CLAWD_INDICATOR_TRACE`. Unset, it writes
+nothing. The benchmark sets it to `indicator-trace.jsonl` in each run's own directory and reads it after the run
+(`lib/indicator.ts`). The report shows, per row, as "Glow (on / stretches / flashes)", and the summary line totals the flashes:
+
+- **on**: seconds the glow was visible (a `HIDE` does not count);
+- **stretches**: times the glow went up from down;
+- **flashes**: the glow went from shown to hidden (`OFF`, or `HIDE` for its milliseconds) and back to shown within 2 s.
+
+The paused (blue) glow is not counted. With `--repeats`, a row takes the worst run. These numbers are not gated: they make
+a change to the indicator visible, and the look of it is not decided by the benchmark.
+
 ### The gate
 
 Per task and model, for every task that has a predicate:
