@@ -375,6 +375,13 @@ Restart the host afterwards so it starts the new server. `clawdcursor versions` 
 
 ## What's new
 
+**2.4.0** &mdash; **The agent finishes the steps it used to leave for you.** ([full changelog](CHANGELOG.md))
+- The agent reads its final reply before sending it: a step it left for you on this computer (open, click, install, restart, check) is done with clawdcursor. You keep what only you can do: a password, a 2FA code, a CAPTCHA, a decision.
+- When a step needs you (macOS secure input, a dialog holding the keyboard, a locked screen), the pause card opens by itself and your answer comes back in the same result.
+- The agent's own browser (its own profile, never yours) closes when the session that opened it ends.
+- A reply typed on the pause card always reaches the agent. The pill says when the agent has stopped.
+- The package is 1.26 MB in 41 files, down from 1.94 MB in 193. Security: `cross-spawn` is updated (GHSA-ghv9-86vm-4v8m).
+
 **2.3.0** &mdash; **You keep your computer.** ([full changelog](CHANGELOG.md))
 - While the agent works in the background you can use your computer: a step that needs the mouse or keyboard is not sent while you use them, and the agent goes on by name meanwhile.
 - The pill says "running in background" or "requires foreground", and the outline marks only the window the agent works in now.

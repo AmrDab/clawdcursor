@@ -93,6 +93,14 @@ const TARGETS: SyncTarget[] = [
     desc: 'Claude Code plugin npx launcher pin',
   },
 
+  // docs/llms.txt — the plain-text summary for agents and crawlers.
+  {
+    file: 'docs/llms.txt',
+    pattern: /(Current version: )\d+\.\d+\.\d+/,
+    replacement: `$1${VERSION}`,
+    desc: 'llms.txt current version',
+  },
+
   // docs/index.html — marketing site. Several places, all distinct contexts.
   {
     file: 'docs/index.html',
