@@ -111,10 +111,24 @@ describe('agent browser lifetime', () => {
     const foreign: string[] = [];
     (d as any).browser = { newBrowserCDPSession: async () => ({ send: async (m: string) => { foreign.push(m); return {}; } }) };
     (d as any).connectionMode = 'attached';             // browser connect port:N, or a fall-back to the user's own port
+    h.alive.add(5150); h.startOf.set(5150, Date.now());   // the browser we spawned is still running
     await d.closeAgentBrowser();
     expect(foreign).toEqual([]);
     expect(h.sent).toContain('Browser.close');
     expect(h.livePorts.has(AGENT_CDP_PORT)).toBe(false);   // the real agent browser is closed
+    expect(fs.existsSync(record)).toBe(false);
+  });
+
+  it('shutdown while attached elsewhere, with the spawned browser gone, connects to nothing on the recorded port', async () => {
+    const d = new CDPDriver();
+    await d.ensureConnected(launchOpts);
+    (d as any).browser = null;
+    (d as any).connectionMode = 'attached';
+    const { chromium } = await import('playwright-core');
+    const calls = (chromium.connectOverCDP as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
+    await d.closeAgentBrowser();                         // pid 5150 is not alive: whatever listens on the port is not ours
+    expect((chromium.connectOverCDP as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(calls);
+    expect(h.sent).not.toContain('Browser.close');
     expect(fs.existsSync(record)).toBe(false);
   });
 

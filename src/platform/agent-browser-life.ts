@@ -71,6 +71,9 @@ export async function closeOwnedAgentBrowser(browser: { newBrowserCDPSession(): 
     try {
       let target = browser;
       if (!target) {
+        // Only the browser we spawned, still running (pid + start time), is reached on the recorded port: whatever else
+        // listens there now is never sent the close.
+        if (r.browserPid === undefined || r.browserStarted === undefined || !sameProcess(r.browserPid, r.browserStarted)) return;
         const fresh = await chromium.connectOverCDP(`http://127.0.0.1:${r.port}`, { timeout: CLOSE_MS });
         own = fresh; target = fresh;
       }
