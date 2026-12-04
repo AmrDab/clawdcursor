@@ -146,7 +146,7 @@ pass "Doctor ran permission checks"
 # ── 6. Stop host ─────────────────────────────────────────────────────
 echo ""
 echo "  🛑 Cleaning up..."
-osascript -e 'tell application id "com.clawdcursor.app" to quit' 2>/dev/null || true
+osascript -e 'tell application id "com.clawdcursor.helper" to quit' 2>/dev/null || true
 pass "Host app stopped"
 
 # ── Results ──────────────────────────────────────────────────────────
