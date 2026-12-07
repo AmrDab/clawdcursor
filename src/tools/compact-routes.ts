@@ -149,6 +149,11 @@ const BROWSER_ACTIONS: ActionRoute[] = [
   { action: 'list_tabs',      delegate: 'cdp_list_tabs' },
   { action: 'switch_tab',     delegate: 'cdp_switch_tab' },
   { action: 'scroll',         delegate: 'cdp_scroll' },
+  // Refs (cdp-snapshot.ts): every element of the page and its iframes, named or not, for click/type/select_option/… by ref.
+  { action: 'snapshot',       delegate: 'cdp_snapshot' },
+  { action: 'check',          delegate: 'cdp_check' },
+  { action: 'hover',          delegate: 'cdp_hover' },
+  { action: 'press',          delegate: 'cdp_press_key' },
 ];
 
 /**

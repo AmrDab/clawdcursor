@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { modifierOf, normalizeKey } from '../platform/keys';
+import { modifierOf, normalizeKey, playwrightChords } from '../platform/keys';
 
 describe('normalizeKey', () => {
   describe('valid inputs', () => {
@@ -97,5 +97,28 @@ describe('modifierOf — one alias table for every executor', () => {
 
   it('anything else is no modifier (the executor refuses it rather than dropping it)', () => {
     for (const t of ['hyper', 'fn', 'x', 'enter', '']) expect(modifierOf(t, 'linux')).toBeNull();
+  });
+});
+
+describe('playwrightChords (the browser tool\'s press)', () => {
+  it('turns the spellings agents are taught into Playwright key names, one chord per press', () => {
+    expect(playwrightChords('ctrl+a', 'win32')).toEqual(['Control+a']);
+    expect(playwrightChords('enter', 'win32')).toEqual(['Enter']);
+    expect(playwrightChords('Return', 'linux')).toEqual(['Enter']);
+    expect(playwrightChords('mod+s', 'darwin')).toEqual(['ControlOrMeta+s']);
+    expect(playwrightChords('esc', 'win32')).toEqual(['Escape']);
+    expect(playwrightChords('down down end', 'win32')).toEqual(['ArrowDown', 'ArrowDown', 'End']);
+    expect(playwrightChords('shift + tab', 'win32')).toEqual(['Shift+Tab']);
+    expect(playwrightChords('arrowdown numpadenter Control+A F5', 'win32')).toEqual(['ArrowDown', 'NumpadEnter', 'Control+A', 'F5']);
+  });
+
+  it('cmd is Ctrl on Windows and Meta elsewhere, as the other key tools press it; win is Meta', () => {
+    expect(playwrightChords('cmd+w', 'win32')).toEqual(['Control+w']);
+    expect(playwrightChords('cmd+w', 'darwin')).toEqual(['Meta+w']);
+    expect(playwrightChords('win', 'win32')).toEqual(['Meta']);
+  });
+
+  it('nothing to press is no chord', () => {
+    expect(playwrightChords('  ', 'win32')).toEqual([]);
   });
 });

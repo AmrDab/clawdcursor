@@ -105,11 +105,11 @@ describe('browser_read / click / type', () => {
     expect(r.text).toMatch(/cdp_page_context/);
   });
 
-  it('type requires a selector or label', async () => {
+  it('type requires a selector, label or ref', async () => {
     const cdp = mockCdp();
     const r = await tool('browser_type').execute({ text: 'adele' }, ctx(cdp));
     expect(r.success).toBe(false);
-    expect(r.text).toMatch(/selector or label/i);
+    expect(r.text).toMatch(/selector, label or ref/i);
     const ok = await tool('browser_type').execute({ text: 'adele', selector: '#search' }, ctx(cdp));
     expect(ok.success).toBe(true);
     expect(cdp.typeInField).toHaveBeenCalledWith('#search', 'adele', undefined);

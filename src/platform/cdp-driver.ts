@@ -41,6 +41,11 @@ import { recordAgentBrowserOwner, closeOwnedAgentBrowser } from './agent-browser
 import { fenceCdpOnly } from '../core/fence';
 import { quoteScreenText } from '../core/untrusted-screen-content';
 import { guardInputMethods } from './pointer-guard';
+import { playwrightChords } from './keys';
+import {
+  snapshotWalker, RefHolder, renderSnapshot, refRejected, FRAME_ROWS, SNAPSHOT_ROWS,
+  type FrameWalk, type SnapFrame, type SnapRow, type SnapEntry,
+} from './cdp-snapshot';
 
 /**
  * The user's Downloads folder: ~/Downloads on every OS, or on Linux the folder user-dirs.dirs names (often localized), never
@@ -97,6 +102,10 @@ const MAIN_SETTLE_MS = 1000;
 const IFRAME_LINES = 60;
 /** At most this many characters of one iframe's text in read_text (#398). */
 const IFRAME_TEXT_CHARS = 1500;
+/** How long one iframe may take to list its elements for a snapshot before it is left out. */
+const SNAPSHOT_FRAME_MS = 3000;
+/** Playwright's wait for an act on a ref (actionability: visible, stable, enabled). */
+const REF_ACT_MS = 3000;
 
 /** The origin a frame's content runs in: an about:blank / about:srcdoc frame (or one with no URL yet) takes its parent's. */
 function frameOrigin(f: Frame): string {
@@ -187,6 +196,67 @@ export interface CDPInteractionResult {
   frame?: string;
   /** What a click by text hit, as the page names it (e.g. `<button> "Search"`), so the reply says which element took it. */
   clicked?: string;
+  /** The element a ref named: its ref, role and name (the page's text) from the snapshot; its text now, with the old name as `was`, when the page rewrote it. */
+  target?: { ref: string; role: string; name: string; was?: string };
+}
+
+/** What a ref act does (refAct). */
+export type RefAct = 'click' | 'fill' | 'select' | 'check' | 'uncheck' | 'hover' | 'press' | 'scroll';
+
+/** What a ref read shows: a field's value, a toggle's state, a secret field's filled/empty, or an element's text. */
+export type RefShown = FieldShown & { checked?: boolean; filled?: boolean; text?: boolean };
+
+const TOGGLES = new Set(['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio']);
+/** A Playwright error that means the element or its frame is no longer in the page. */
+const gone = (err: unknown) => /not attached to the DOM|Execution context was destroyed|has been disposed|Frame was detached|Element is detached|Target (?:page, context or browser )?(?:has been )?closed/i
+  .test(err instanceof Error ? err.message : String(err));
+const firstLine = (err: unknown) => (err instanceof Error ? err.message : String(err)).split('\n')[0].slice(0, 200);
+
+/** One frame's snapshot walk: the rows, and a handle on each row's element (null for one that could not be held). */
+async function walkFrame(f: Frame, max: number): Promise<{ rows: SnapRow[]; truncated: boolean; handles: Array<ElementHandle | null> }> {
+  const h = await f.evaluateHandle(snapshotWalker, { max });
+  try {
+    const data = await h.evaluate((o: { rows: SnapRow[]; truncated: boolean }) => ({ rows: o.rows, truncated: o.truncated }));
+    const els = await h.getProperty('els');
+    const props = await els.getProperties();
+    void els.dispose().catch(() => { /* gone with its frame */ });
+    const handles = data.rows.map((_, i) => props.get(String(i))?.asElement() ?? null);
+    for (const [k, v] of props) if (!/^\d+$/.test(k)) void v.dispose().catch(() => { /* gone with its frame */ });
+    return { ...data, handles };
+  } finally {
+    void h.dispose().catch(() => { /* gone with its frame */ });
+  }
+}
+
+/** Playwright refused a key name (after playwrightChords translated the usual spellings). */
+const unknownKey = (err: unknown) => /Unknown key:/i.test(firstLine(err));
+const badKey = (key: string) => `invalid arguments: unknown key ${quoteScreenText(key.slice(0, 40))}; nothing was pressed. `
+  + 'Give a key such as Enter, Tab, Escape, ArrowDown, Backspace, F5 or a letter, or a chord such as ctrl+a or shift+Tab';
+
+/** Roles whose name is their own text (a toggle's or a heading's is its label): the text a player can rewrite in place. */
+const NAMED_BY_TEXT = new Set(['button', 'link', 'option', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'treeitem', 'clickable']);
+
+/**
+ * A ref's element's own text now, cut as the snapshot cuts a name, for an element named by its text (no aria-label, not an
+ * input); null otherwise, or when it does not answer.
+ */
+async function textNow(h: ElementHandle, role: string): Promise<string | null> {
+  if (!NAMED_BY_TEXT.has(role)) return null;
+  return h.evaluate((el: any) => {
+    if (el.tagName === 'INPUT' || el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby')) return null;
+    const t = String(el.innerText ?? el.textContent ?? '').replace(/\s+/g, ' ').trim();
+    return t.length > 80 ? `${t.slice(0, 79)}…` : t;
+  }).catch(() => null);
+}
+
+/** A toggle's state: an input's checked, else aria-checked; undefined for an element that is not a toggle. */
+async function stateOf(h: ElementHandle): Promise<boolean | undefined> {
+  const v = await h.evaluate((el: any) => {
+    if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) return el.checked ? 1 : 0;
+    const a = el.getAttribute('aria-checked');
+    return a === 'true' ? 1 : a === 'false' || a === 'mixed' ? 0 : -1;
+  }).catch(() => -1);
+  return v === -1 ? undefined : v === 1;
 }
 
 /** Elements a type goes into: a text input, a textarea, or an editable element. A wrapper around one is not itself typeable. */
@@ -217,6 +287,49 @@ function readerOf(locator: Locator): () => Promise<FieldShown | null> {
     if (typeof el.value === 'string') return { value: el.value, readable: true };
     return el.isContentEditable ? { value: String(el.innerText ?? ''), readable: true } : null;
   }, undefined, { timeout: 1000 }).catch(() => null);
+}
+
+/** editableOf for a ref's element: the element when it is editable itself, else the editable inside it, else null. */
+async function editableIn(h: ElementHandle): Promise<ElementHandle | null> {
+  if (await h.evaluate((el: Element, sel: string) => el.matches(sel), EDITABLE).catch(() => true)) return h;
+  const inner = await h.$(EDITABLE).catch(() => null);
+  return inner ?? null;
+}
+
+/**
+ * Read a ref's element in the page, within 1000 ms: a field's value, a <select>'s chosen option(s), a toggle's state, an
+ * editable element's text, else its text. A secret field (the snapshot's rule: password, card, one-time code) gives only
+ * whether it is filled: its value never leaves the page. Null when it cannot be read. Never throws.
+ */
+function handleReader(h: ElementHandle): () => Promise<RefShown | null> {
+  return () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>(r => { timer = setTimeout(() => r(null), 1000); });
+    const read = h.evaluate((el: any): RefShown | null => {
+      // The same rule and scope as getInteractiveElements and the snapshot walker: a text field, a <select> or an editable element.
+      const secret = el.type === 'password'
+        || (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/).some((t: string) => /^(cc-|one-time-code$|current-password$|new-password$)/.test(t));
+      const tag = el.tagName;
+      const field = tag === 'TEXTAREA' || tag === 'SELECT' || (tag === 'INPUT' && el.type !== 'checkbox' && el.type !== 'radio')
+        || el.isContentEditable || el.getAttribute('role') === 'textbox';
+      if (secret && field) {
+        const raw = tag === 'SELECT' ? Array.from(el.selectedOptions as ArrayLike<{ text: string }>).map(o => o.text).join('')
+          : tag === 'INPUT' || tag === 'TEXTAREA' ? el.value : el.innerText;
+        return { secure: true, filled: !!String(raw ?? '').trim() };
+      }
+      if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) return { checked: !!el.checked, readable: true };
+      const aria = el.getAttribute('aria-checked');
+      if (aria === 'true' || aria === 'false' || aria === 'mixed') return { checked: aria === 'true', readable: true };
+      if (el.tagName === 'SELECT') {
+        const o: any[] = Array.from(el.selectedOptions);
+        return { value: o.map(x => x.label).join(', '), option: o.map(x => x.value).join(', '), readable: true };
+      }
+      if ((el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && typeof el.value === 'string') return { value: el.value, readable: true };
+      if (el.isContentEditable) return { value: String(el.innerText ?? ''), readable: true };
+      return { value: String(el.innerText ?? el.textContent ?? '').replace(/\n{3,}/g, '\n\n').trim().slice(0, 3000), text: true };
+    }).catch(() => null);
+    return Promise.race([read, late]).finally(() => clearTimeout(timer));
+  };
 }
 
 /**
@@ -312,6 +425,12 @@ export class CDPDriver {
 
   private pidCache: { browser: Browser; pid: number | null } | null = null;
 
+  /** The refs of the latest browser snapshot (cdp-snapshot.ts): cleared by a connect, an attach, a tab switch and a navigate. */
+  private refs = new RefHolder<ElementHandle, Frame>(
+    h => h.evaluate((el: Node) => el.isConnected),
+    h => { void h.dispose().catch(() => { /* gone with its page */ }); },
+  );
+
   /**
    * OS process id of the connected browser (the process that owns its
    * windows), from CDP's SystemInfo.getProcessInfo; null when not connected or
@@ -380,6 +499,7 @@ export class CDPDriver {
       this.ownsBrowser = true;
       this.connectionMode = targetPort === AGENT_CDP_PORT ? 'dedicated' : 'attached';
       this.agentTab = null;   // fresh connection → no agent tab claimed yet
+      this.refs.clear('the browser was connected again');
 
       // Get the most relevant tab — search ALL browser contexts (not just the first)
       // Priority: user-navigated pages > pinned/system widgets > browser internal pages
@@ -555,6 +675,7 @@ export class CDPDriver {
    * raise the browser so the person at the screen sees what the agent drives.
    */
   async navigate(url: string): Promise<CDPInteractionResult> {
+    this.refs.clear('the page navigated');
     // ATTACHED mode = someone else's browser (likely the user's session). The
     // agent must not commandeer whatever tab the user last touched — claim ONE
     // tab of our own on first navigation and stay in it. Mechanical, so it
@@ -609,6 +730,7 @@ export class CDPDriver {
    * Use this when an outer caller already holds a CDP connection — avoid duplicate CDP connections.
    */
   attachToPage(page: Page): void {
+    this.refs.clear('the browser was connected again');
     this.activePage = page;
     this.connected = true;
     this.ownsBrowser = false;
@@ -656,6 +778,7 @@ export class CDPDriver {
           const url = page.url().toLowerCase();
           const title = (await page.title()).toLowerCase();
           if (url.includes(lower) || title.includes(lower)) {
+            this.refs.clear('another tab was switched to');
             this.activePage = page;
             this.cursorInjected = false; // Reset — new page doesn't have our overlay
             await page.bringToFront();
@@ -897,7 +1020,7 @@ export class CDPDriver {
       if ('foreign' in found) return this.foreign(found.foreign);
       const frame = this.frameUrl(found.frame);
       if (found.hit.ambiguous) {
-        return { success: false, error: `"${text}" matches several elements and none exactly: ${found.hit.ambiguous.join(', ')}. Click one by its selector (cdp_page_context lists them), or give its full text` };
+        return { success: false, error: `"${text}" matches several elements and none exactly: ${found.hit.ambiguous.join(', ')}. Click one by its selector (cdp_page_context lists them) or its ref (cdp_snapshot lists them), or give its full text` };
       }
       if (found.hit.el) {
         // A JS click works on background tabs
@@ -1115,10 +1238,13 @@ export class CDPDriver {
    */
   async pressKey(key: string): Promise<CDPInteractionResult> {
     const pg = this.requirePage();
+    const chords = playwrightChords(key);
+    if (!chords.length) return { success: false, error: badKey(key) };
     try {
-      await pg.keyboard.press(key);
+      for (const chord of chords) await pg.keyboard.press(chord);
       return { success: true, method: 'playwright.keyboard.press' };
     } catch (err) {
+      if (unknownKey(err)) return { success: false, error: badKey(key) };
       return {
         success: false,
         error: `Key press "${key}" failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -1319,6 +1445,231 @@ export class CDPDriver {
   }
 
   // ════════════════════════════════════════════════════════════════════
+  // SNAPSHOT AND REFS (cdp-snapshot.ts)
+  // ════════════════════════════════════════════════════════════════════
+
+  /**
+   * The page's controls and headings, in the page and every iframe (cross-origin ones too), each with a ref. Without `scopeRef`
+   * and `offset`, a new snapshot: every earlier ref stops resolving. With either, a slice of the current one: its refs stay
+   * valid (a new walk would replace them). A read: reads through frame.evaluateHandle, not the guarded evaluate.
+   */
+  async snapshot(opts: { frame?: string; scopeRef?: string; offset?: number; limit?: number } = {}): Promise<{ text: string; error?: boolean }> {
+    const pg = this.requirePage();
+    const offset = Math.max(0, Math.floor(Number(opts.offset) || 0));
+    const frame = opts.frame?.trim() || undefined;
+    if (opts.scopeRef !== undefined && opts.scopeRef !== '') {
+      const r = await this.refs.resolve(opts.scopeRef, { page: pg, url: pg.url(), closed: pg.isClosed() });
+      if ('error' in r) return { text: r.error, error: true };
+      return { text: renderSnapshot(this.refs.current!, { scope: r.entry.n, offset, limit: opts.limit }) };
+    }
+    const cur = this.refs.current;
+    if (offset > 0 && cur && cur.page === pg && !pg.isClosed() && pg.url() === cur.url && cur.frameFilter === frame) {
+      return { text: renderSnapshot(cur, { offset, limit: opts.limit }) };
+    }
+    const note = offset > 0 ? 'The last snapshot no longer matches the page (it navigated, or another tab or frame was read): took a new one, from its start.' : undefined;
+    const snap = await this.takeSnapshot(pg, frame);
+    if (frame && !snap.frames.length) {
+      return { text: `No iframe on this page has a URL holding ${quoteScreenText(frame)}: nothing was listed. Take a snapshot without frame to see the page and its iframes.`, error: true };
+    }
+    return { text: renderSnapshot(snap, { limit: opts.limit, note }) };
+  }
+
+  /**
+   * Walk the page and its rendered iframes (or only those `frame` names) and issue a new snapshot. The frames are walked
+   * at once, each iframe within SNAPSHOT_FRAME_MS, so a page full of busy ad iframes costs one wait, not one per iframe;
+   * the snapshot's row cap is then applied in document order.
+   */
+  private async takeSnapshot(pg: Page, frame?: string) {
+    const main = pg.mainFrame();
+    const kids = await this.childFrames();
+    const frames = frame ? kids.filter(k => named(k, frame)) : [main, ...kids];
+    const letGo = (hs: Array<ElementHandle | null>) => { for (const h of hs) void h?.dispose().catch(() => { /* gone with its frame */ }); };
+    const settled = await Promise.allSettled(frames.map(async f => {
+      const isMain = f === main;
+      const info: SnapFrame = { main: isMain, label: frameLabel(f), crossOrigin: !isMain && !this.sameOrigin(f), count: 0, truncated: false };
+      if (isMain) return { f, info, walk: await walkFrame(f, FRAME_ROWS) };
+      const p = walkFrame(f, FRAME_ROWS);
+      const walk = await this.probe(p, SNAPSHOT_FRAME_MS);
+      // Too late: the walk still finishes in the frame, and its handles would stay alive there.
+      if (!walk) { p.then(w => letGo(w.handles), () => { /* nothing held */ }); return { f, info, walk: null }; }
+      const title = await this.probe(f.frameElement().then(e => e.getAttribute('title')));
+      info.title = title || f.name() || undefined;
+      return { f, info, walk };
+    }));
+    // Only the page's own walk can throw (an iframe's is probed): the snapshot fails, and the iframes' handles are let go.
+    const failed = settled.find((s): s is PromiseRejectedResult => s.status === 'rejected');
+    const walked = settled.flatMap(s => (s.status === 'fulfilled' ? [s.value] : []));
+    if (failed) { for (const w of walked) if (w.walk) letGo(w.walk.handles); throw failed.reason; }
+    const walks: Array<FrameWalk<ElementHandle, Frame>> = [];
+    let used = 0;
+    for (const { f, info, walk } of walked) {
+      if (!walk) { walks.push({ info: { ...info, skipped: 'timeout' }, frame: f, rows: [], handles: [] }); continue; }
+      const room = SNAPSHOT_ROWS - used;
+      if (room <= 0) { letGo(walk.handles); walks.push({ info: { ...info, skipped: 'cap' }, frame: f, rows: [], handles: [] }); continue; }
+      const over = walk.rows.length > room;
+      if (over) letGo(walk.handles.slice(room));
+      // A prefix keeps every row's parent: a container comes before what is inside it.
+      const rows = over ? walk.rows.slice(0, room) : walk.rows;
+      info.truncated = walk.truncated || over;
+      used += rows.length;
+      walks.push({ info, frame: f, rows, handles: over ? walk.handles.slice(0, room) : walk.handles });
+    }
+    const title = await pg.title().catch(() => '');
+    return this.refs.issue(pg, pg.url(), title, walks, frame);
+  }
+
+  /** A ref of the current snapshot, checked against the page (cdp-snapshot.ts RefHolder.resolve). */
+  private async refEntry(ref: string): Promise<{ entry: SnapEntry<ElementHandle, Frame> } | { error: string }> {
+    const pg = this.requirePage();
+    return this.refs.resolve(ref, { page: pg, url: pg.url(), closed: pg.isClosed() });
+  }
+
+  /** The result's name for a ref's element: its text now when that differs from the snapshot's (a player that rewrote it). */
+  private refTarget(e: SnapEntry<ElementHandle, Frame>, now?: string | null): { frame?: string; target: { ref: string; role: string; name: string; was?: string } } {
+    const renamed = !!now && !!e.row.name && now !== e.row.name;
+    return { frame: this.frameUrl(e.frame), target: { ref: `e${e.n}`, role: e.row.role, name: renamed ? now! : e.row.name, ...(renamed ? { was: e.row.name } : {}) } };
+  }
+
+  /**
+   * Act on the element a ref names. Every act first checks the ref is current (a stale one is refused before anything is
+   * sent). Guarded (pointer-guard.ts), and checked by confirm mode on the ref's name (confirm-mode.ts).
+   */
+  async refAct(ref: string, act: RefAct, value?: string): Promise<CDPInteractionResult> {
+    const r = await this.refEntry(ref);
+    if ('error' in r) return { success: false, error: r.error };
+    const e = r.entry;
+    const h = e.handle;
+    const base = this.refTarget(e, await textNow(h, e.row.role));
+    const T = { timeout: REF_ACT_MS };
+    const id = `e${e.n}`;
+    try {
+      switch (act) {
+        case 'click': {
+          let method = 'playwright.click';
+          try {
+            await h.click(T);
+          } catch (err) {
+            if (gone(err)) throw err;
+            // Not actionable (covered, moving): the DOM click, as click(selector) does first.
+            await h.evaluate((el: Element) => (el as HTMLElement).click());
+            method = 'dom-click';
+          }
+          const on = TOGGLES.has(e.row.role) ? await stateOf(h) : undefined;
+          return { success: true, method, ...base, value: on === undefined ? undefined : on ? 'checked' : 'unchecked' };
+        }
+        case 'fill': {
+          const field = (await editableIn(h)) ?? h;
+          const text = value ?? '';
+          try {
+            await field.fill(text, T);
+            return { success: true, method: 'playwright.fill', read: handleReader(field), ...base };
+          } catch (err) {
+            if (gone(err)) throw err;
+            // A field that refuses fill: click it, then select-all and type, only where the focus is editable.
+            await field.click(T);
+            const editable = await e.frame.evaluate(() => {
+              const a = document.activeElement as HTMLElement | null;
+              return !!a && (a.isContentEditable || /^(input|textarea)$/i.test(a.tagName));
+            }).catch(() => false);
+            if (!editable) {
+              return { success: false, ...base, error: `${id} is not an editable field and clicking it did not focus one; nothing was typed. If it opens a field, take a new snapshot and type into that` };
+            }
+            const pg = this.requirePage();
+            await pg.keyboard.press('ControlOrMeta+a');
+            await pg.keyboard.type(text, { delay: 20 });
+            return { success: true, method: 'playwright.type', read: handleReader(field), ...base };
+          }
+        }
+        case 'select': {
+          if ((await h.evaluate((el: Element) => el.tagName).catch(() => '')) !== 'SELECT') {
+            return { success: false, ...base, error: `${id} is a ${e.row.role}, not a <select>; nothing was selected. Click it, then click the option's ref (take a new snapshot after the click to see the options)` };
+          }
+          try {
+            const picked = await h.selectOption(value ?? '', T);
+            if (!picked.length) await h.selectOption({ label: value ?? '' }, T);
+          } catch (err) {
+            if (gone(err)) throw err;
+            // The snapshot line shows the first 8 options only: the error lists them all (capped), quoted.
+            const opts = await h.evaluate((el: any) => Array.from(el.options as ArrayLike<{ label: string; text: string }>)
+              .map(o => (o.label || o.text).replace(/\s+/g, ' ').trim().slice(0, 40))).catch(() => [] as string[]);
+            const listed = opts.slice(0, 50).map(o => quoteScreenText(o)).join(', ') + (opts.length > 50 ? `, and ${opts.length - 50} more` : '');
+            return { success: false, ...base, error: `${id} has no option ${quoteScreenText(value ?? '')} (by value or label); nothing was selected. ${opts.length ? `Its options: ${listed}` : 'It has no options'}` };
+          }
+          return { success: true, method: 'playwright.selectOption', value, read: handleReader(h), ...base };
+        }
+        case 'check': case 'uncheck': {
+          const want = act === 'check';
+          const was = await stateOf(h);
+          if (was === undefined) {
+            return { success: false, ...base, error: `${id} is a ${e.row.role}, not a checkbox, radio button or switch; nothing was done. Click it instead` };
+          }
+          if (was === want) return { success: true, method: 'already', value: want ? 'checked' : 'unchecked', ...base };
+          if (!want && (e.row.role === 'radio' || e.row.role === 'menuitemradio')) {
+            return { success: false, ...base, error: `${id} is a radio button: it cannot be unchecked, nothing was done. Check another option of its group` };
+          }
+          try {
+            await h.setChecked(want, T);
+          } catch (err) {
+            if (gone(err)) throw err;
+            // setChecked throws when the click did not change the state, or the element was not actionable: the read decides.
+            if (!/did not change its state/i.test(firstLine(err))) await h.evaluate((el: Element) => (el as HTMLElement).click()).catch(() => {});
+          }
+          const now = await stateOf(h);
+          if (now !== want) {
+            return { success: false, ...base, error: `${id} ${e.row.role} did not take: still ${now ? 'checked' : 'unchecked'} after the click` };
+          }
+          return { success: true, method: 'toggled', value: want ? 'checked' : 'unchecked', ...base };
+        }
+        case 'hover':
+          await h.hover(T);
+          return { success: true, method: 'playwright.hover', ...base };
+        case 'press': {
+          const chords = playwrightChords(value ?? '');
+          if (!chords.length) return { success: false, error: badKey(value ?? '') };
+          // Each press focuses the element first: works inside an out-of-process iframe.
+          for (const chord of chords) await h.press(chord, T);
+          return { success: true, method: 'playwright.press', value, ...base };
+        }
+        case 'scroll':
+          await h.scrollIntoViewIfNeeded(T);
+          return { success: true, method: 'scrollIntoViewIfNeeded', ...base };
+        default:
+          return { success: false, error: `unknown ref act "${String(act)}"` };
+      }
+    } catch (err) {
+      if (gone(err)) return { success: false, error: refRejected(id, 'the element is gone (the page re-rendered it)') };
+      if (act === 'press' && unknownKey(err)) return { success: false, error: badKey(value ?? '') };
+      return { success: false, ...base, error: `${id} ${e.row.role} is not actionable (${act}): ${firstLine(err)}` };
+    }
+  }
+
+  /** Read the element a ref names: a field's value, a toggle's state, else its text. A secret field gives only filled/empty. */
+  async readRef(ref: string): Promise<CDPInteractionResult & { shown?: RefShown | null }> {
+    const r = await this.refEntry(ref);
+    if ('error' in r) return { success: false, error: r.error };
+    return { success: true, ...this.refTarget(r.entry), shown: await handleReader(r.entry.handle)() };
+  }
+
+  /**
+   * What confirm mode checks a ref act against: the name the snapshot recorded, and the element's live text (aria-label,
+   * text, a button's value), so a page cannot rename a node after the snapshot to slip past it. The text before it (ctx)
+   * counts only for a button or a link: the question before an answer option is not that option's name. [] for a ref the
+   * current snapshot did not issue (the act is refused anyway).
+   */
+  async refName(ref: string): Promise<string[]> {
+    const e = this.refs.peek(ref);
+    if (!e) return [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const live = await Promise.race([
+      e.handle.evaluate((el: any) => `${el.getAttribute('aria-label') ?? ''} ${(el.textContent ?? '').trim().slice(0, 200)} ${
+        el.tagName === 'INPUT' && /^(button|submit|reset)$/i.test(el.type) ? el.value : ''}`).catch(() => ''),
+      new Promise<string>(r => { timer = setTimeout(() => r(''), 1000); }),
+    ]).finally(() => clearTimeout(timer));
+    const ctx = e.row.role === 'button' || e.row.role === 'link' ? e.row.ctx ?? '' : '';
+    return [e.row.name, ctx, live].filter(s => s.trim());
+  }
+
+  // ════════════════════════════════════════════════════════════════════
   // SCRIPT EVALUATION
   // ════════════════════════════════════════════════════════════════════
 
@@ -1427,6 +1778,7 @@ export class CDPDriver {
         await this.browser.close();
       } catch { /* Browser may already be closed */ }
     }
+    this.refs.clear('the browser was disconnected');
     this.browser = null;
     this.activePage = null;
     this.connected = false;
@@ -1532,9 +1884,9 @@ export class CDPDriver {
   }
 
   /** One iframe's answer, or null if it throws (detached, navigated) or hangs past CHILD_FRAME_MS (a busy cross-origin ad). */
-  private async probe<T>(p: Promise<T>): Promise<T | null> {
+  private async probe<T>(p: Promise<T>, ms = CHILD_FRAME_MS): Promise<T | null> {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<null>(r => { timer = setTimeout(() => r(null), CHILD_FRAME_MS); });
+    const late = new Promise<null>(r => { timer = setTimeout(() => r(null), ms); });
     try { return await Promise.race([p.catch(() => null), late]); } finally { clearTimeout(timer); }
   }
 

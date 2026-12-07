@@ -65,6 +65,12 @@ function smartClickFor(text: string, template: string): string | undefined {
   return safe ? template.replace('NAME', JSON.stringify(safe)) : undefined;
 }
 
+/** `browser {"action":<action>,"ref":"e12"}` for the ref a browser-ref failure starts with; a new browser snapshot without one. */
+function refCall(text: string, action: string): string {
+  const ref = /\b(e\d{1,9}) /.exec(text)?.[1];
+  return ref ? `browser {"action":"${action}","ref":"${ref}"}` : 'browser {"action":"snapshot"}';
+}
+
 /** First match wins: refusals before failures, specific before generic. */
 const RULES: Rule[] = [
   // The test fence (core/fence.ts): the target is outside the processes this run is limited to.
@@ -128,6 +134,24 @@ const RULES: Rule[] = [
       mcp: 'the screen changed since the screenshot these coordinates came from; nothing was clicked; if the target has a label, use accessibility smart_click instead of a new screenshot',
     },
     next: { mcp: 'computer {"action":"screenshot"}' } },
+  // A browser snapshot ref (cdp-snapshot.ts): its next step is a browser snapshot, not compile_ui. Before the rule below.
+  // A ref of a replaced snapshot: the latest one's refs are already in hand, and a new snapshot would replace those too.
+  { code: 'STALE_REF', outcome: 'failed', test: /browser ref \S+ rejected: snapshot #\d+ was replaced/i,
+    hint: 'that ref is from an older browser snapshot; nothing was done; use the refs of the latest one' },
+  { code: 'STALE_REF', outcome: 'failed', test: /browser ref \S+ rejected/i,
+    hint: 'that ref is not from the current browser snapshot; nothing was done; take a new one',
+    next: { mcp: 'browser {"action":"snapshot"}' } },
+  // The other failures of an act by ref (cdp-driver.ts refAct): the element was found; the next step stays in the browser.
+  { code: 'UNSUPPORTED_ACTION', outcome: 'failed', test: /\be\d+ is an? \S+, not a (?:<select>|checkbox, radio button or switch)/,
+    hint: 'that element does not take this action; nothing was done; click it instead',
+    next: { mcp: t => refCall(t, 'click') } },
+  { code: 'UNSUPPORTED_ACTION', outcome: 'failed', test: /\be\d+ is a radio button: it cannot be unchecked/,
+    hint: 'a radio button is unchecked by checking another option of its group; nothing was done' },
+  { code: 'NOT_FOUND', outcome: 'failed', test: /\be\d+ has no option /,
+    hint: 'the <select> has no such option; nothing was selected; pick one of the options the result lists' },
+  { code: 'ACTION_FAILED', outcome: 'failed', test: /\be\d+ \S+ (?:is not actionable \(|did not take: )|\be\d+ is not an editable field/,
+    hint: 'found by its ref, but the act did not take (covered, hidden, disabled or not editable); read its state',
+    next: { mcp: t => refCall(t, 'read_text') } },
   { code: 'STALE_REF', outcome: 'failed', test: /ref rejected|unknown snapshot|snapshot .*(?:expired|stale)|call compile_ui first/i,
     hint: 'the screen changed since that snapshot; take a fresh one', next: REREAD },
   { code: 'READBACK_MISMATCH', outcome: 'failed', test: /but (?:the field shows|the focus is on) .* — Return not pressed/i,
@@ -232,7 +256,7 @@ const ACTING: Record<string, ReadonlySet<string>> = {
   window: new Set(['focus', 'maximize', 'minimize', 'restore', 'close', 'resize', 'open_app', 'open_file', 'open_url',
     'switch_tab', 'navigate']),
   system: new Set(['clipboard_write', 'undo', 'shortcuts_run', 'open_uri', 'open_app', 'open_file', 'open_url', 'relaunch_with_cdp']),
-  browser: new Set(['navigate', 'click', 'type', 'select_option', 'switch_tab', 'scroll']),
+  browser: new Set(['navigate', 'click', 'type', 'select_option', 'switch_tab', 'scroll', 'check', 'press']),
 };
 
 /** Is (compound tool, action) a call that changes something? */
@@ -250,7 +274,7 @@ const UNVERIFIABLE: Record<string, ReadonlySet<string>> = {
   accessibility: new Set(['invoke', 'set_value', 'toggle', 'select', 'smart_click', 'smart_type']),
   window: new Set(['close', 'open_app', 'open_file', 'open_url']),
   system: new Set(['open_uri', 'open_app', 'open_file', 'open_url', 'shortcuts_run', 'undo']),
-  browser: new Set(['click', 'type', 'select_option']),
+  browser: new Set(['click', 'type', 'select_option', 'check', 'press']),
 };
 export function isUnverifiableAction(compound: string, action: string | undefined): boolean {
   return !!action && !!UNVERIFIABLE[compound]?.has(action);
