@@ -83,6 +83,12 @@ export interface WindowInfo {
   hostedAppName?: string;
   /** True when this is the adapter's best guess at the window in front (Linux without xdotool), not what the OS said. */
   guessed?: boolean;
+  /**
+   * Windows, the window in front only: a surface of the desktop shell, not an app's window: the taskbar, the desktop,
+   * or a flyout of theirs (the tray overflow, Start, search, the notification centre). A flyout opens only on input
+   * (ps-bridge.ps1 Test-ShellSurface).
+   */
+  shell?: boolean;
 }
 
 export interface UiElement {

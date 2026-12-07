@@ -20,7 +20,7 @@ class FakeChild extends EventEmitter {
   kill(): boolean { this.emit('exit', 0); return true; }
 }
 
-type Win = { processId: number; processName: string; title?: string; handle?: number };
+type Win = { processId: number; processName: string; title?: string; handle?: number; shell?: boolean };
 const EDGE: Win = { processId: 100, processName: 'msedge', title: 'Inbox - Edge', handle: 0x5a0 };
 const TEST: Win = { processId: 300, processName: 'firefox', title: 'RC1527 Test - Firefox', handle: 0x7b2 };
 const CALC: Win = { processId: 400, processName: 'Calculator', title: 'Calculator', handle: 0x9c4 };
@@ -203,5 +203,45 @@ describe('a window of the same app the agent was working in, in another process 
     await d.keyPress('ctrl+o');
     fg = OTHER;
     await expect(d.keyPress('a')).rejects.toThrow(/foreground changed: you were working in "msedge"/);
+  });
+});
+
+// Live 2026-12-06 (Windows 11): after a click on the taskbar's chevron the tray overflow, a flyout of explorer, is in
+// front. Every key and click that followed was refused, and window focus could not name the flyout.
+describe('a desktop-shell flyout the agent opened (the tray overflow, Start)', () => {
+  const TRAY: Win = { processId: 700, processName: 'explorer', title: 'System tray overflow window.', handle: 0x4157a, shell: true };
+  const MENU: Win = { processId: 800, processName: 'ClippyAI', title: '', handle: 0x9e10 };
+  let tick: number;
+  beforeEach(() => { tick = 1000; __setIdleReaderForTests(async () => ({ tick, idleMs: 5000 })); });
+  afterEach(() => __setIdleReaderForTests(null));
+
+  it('with no input from the user since the agent\'s: input goes to the flyout, and on to the menu its icon opens', async () => {
+    const d = fakeDesktop();
+    await d.keyPress('a');        // in Edge; then the agent's click on the chevron opens the overflow
+    fg = TRAY;
+    await d.keyPress('Down');
+    fg = MENU;                    // a right-click on an icon in it: the app's menu is in front
+    await d.keyPress('Return');
+    expect(d.sent).toEqual(['key a', 'key Down', 'key Return']);
+    expect(workingWindow()).toEqual({ processId: 800, handle: 0x9e10 });
+  });
+
+  it('after input from the user it is refused: they may have opened it', async () => {
+    const d = fakeDesktop();
+    await d.keyPress('a');
+    tick = 2000;
+    fg = TRAY;
+    await expect(d.keyPress('Down')).rejects.toThrow(/foreground changed: you were working in "msedge"/);
+    expect(d.sent).toEqual(['key a']);
+  });
+
+  it('the agent focused it by title (window focus finds the window in front): bound, whoever touched what', async () => {
+    const d = fakeDesktop();
+    await d.keyPress('a');
+    tick = 2000;
+    fg = TRAY;
+    await d.focusWindow({ title: 'System tray overflow' });
+    await d.keyPress('Down');
+    expect(d.sent).toEqual(['key a', 'key Down']);
   });
 });

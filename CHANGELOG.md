@@ -2,6 +2,20 @@
 
 All notable changes to Clawd Cursor will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **The system tray, Start and other taskbar flyouts can be driven on Windows.** After the agent opened the tray
+  overflow (the taskbar's "Show Hidden Icons"), every click and key was refused as "foreground changed", and
+  `window focus` could not find the flyout by title, handle or process. A flyout of the desktop shell that came up with
+  no input from the user since the agent's own is now the agent's window, and so is what an act in it opens (a tray
+  icon's menu). `window focus` finds the window in front whatever kind it is, and keeps a flyout open instead of raising
+  another window of the same process. After input from the user the refusal stands, and `window focus` on the flyout
+  is the way back.
+- **Taskbar buttons are found by name while a File Explorer window is open.** `find` and `invoke` with explorer's
+  `processId` searched only the File Explorer window, so "Show Hidden Icons" was listed by `read_tree` and not found by
+  name. The taskbar and an open flyout are now searched after that window, and a flyout opened by name stays open.
+
 ## [2.4.0] - 2026-12-03
 
 ### Security

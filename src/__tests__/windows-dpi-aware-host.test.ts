@@ -85,6 +85,13 @@ describe('getActiveWindow', () => {
     expect(await new WindowsAdapter().getActiveWindow()).not.toHaveProperty('appName');
   });
 
+  it('carries the bridge\'s word that a shell surface is in front (the tray overflow), and nothing for an app window', async () => {
+    bridge.fg = { ...FG, processName: 'explorer', className: 'TopLevelWindowForOverflowXamlIsland', shell: true };
+    expect((await new WindowsAdapter().getActiveWindow())?.shell).toBe(true);
+    bridge.fg = FG;
+    expect(await new WindowsAdapter().getActiveWindow()).not.toHaveProperty('shell');
+  });
+
   it('it is the focused window even when the same process has another window listed first', async () => {
     bridge.fg = FG;
     bridge.windows = [{ title: 'Other Notepad window', processName: 'notepad', processId: 42, bounds: { x: 0, y: 0, width: 100, height: 100 }, isMinimized: false }];

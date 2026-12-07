@@ -110,7 +110,14 @@ public static class ClawdMsg {
 }
 public static class ScreenPM {
   public static Dictionary<long, long> Owners = new Dictionary<long, long>();
-  public static IntPtr GetWindow(IntPtr h, uint c) { long o; return c == 4 && Owners.TryGetValue(h.ToInt64(), out o) ? new IntPtr(o) : IntPtr.Zero; }
+  public static List<long> ZOrder = new List<long>();                          // the top-level windows, the top first
+  public static Dictionary<long, string> Classes = new Dictionary<long, string>();
+  public static IntPtr GetTopWindow(IntPtr h) { return ZOrder.Count > 0 ? new IntPtr(ZOrder[0]) : IntPtr.Zero; }
+  public static IntPtr GetWindow(IntPtr h, uint c) {
+    if (c == 2) { int i = ZOrder.IndexOf(h.ToInt64()); return i >= 0 && i + 1 < ZOrder.Count ? new IntPtr(ZOrder[i + 1]) : IntPtr.Zero; }   // GW_HWNDNEXT
+    long o; return c == 4 && Owners.TryGetValue(h.ToInt64(), out o) ? new IntPtr(o) : IntPtr.Zero; }
+  public static string ClassOf(IntPtr h) { string c; return Classes.TryGetValue(h.ToInt64(), out c) ? c : ""; }
+  public static int DwmGetWindowAttribute(IntPtr h, int a, out int v, int size) { v = 0; return 0; }
   public static bool IsWindowVisible(IntPtr h) { return true; }
   public static List<object[]> Monitors() { return new List<object[]>(); }
   public static long At;                                                       // WindowAt answers this for every point
@@ -121,7 +128,7 @@ public static class ScreenPM {
 '@
 function Reset-Fakes {
   [ClawdMsg]::Reset(); [FakeSendKeys]::Sent.Clear(); [Win32UIA]::Calls.Clear(); [Win32UIA]::Foreground = 0; [ScreenPM]::At = 0
-  foreach ($m in [Win32UIA]::Roots, [Win32UIA]::Parents, [Win32UIA]::Pids, [Win32UIA]::Styles, [Win32UIA]::Zoomed, [ScreenPM]::Owners, [ScreenPM]::ExStyles) { $m.Clear() }
+  foreach ($m in [Win32UIA]::Roots, [Win32UIA]::Parents, [Win32UIA]::Pids, [Win32UIA]::Styles, [Win32UIA]::Zoomed, [ScreenPM]::Owners, [ScreenPM]::ExStyles, [ScreenPM]::ZOrder, [ScreenPM]::Classes) { $m.Clear() }
   $script:FakeRoot = $null; $script:FakeFocused = $null
 }
 Reset-Fakes
