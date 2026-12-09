@@ -442,13 +442,16 @@ export function buildUnifiedTools(): UnifiedTool[] {
         }
         const field = { name, controlType: await preferControl(ctx.platform, 'set-value', { name, controlType, processId }), processId };
         const before = await valueBefore(ctx, field);
+        // Where the keyboard focus was: a set that changed THAT field instead is reported (setResult).
+        const focusBefore = await (async () => ctx.platform.getFocusedElement())().catch(() => null);
         const res = await ctx.platform.invokeElement({ ...field, action: 'set-value', value });
         await sleep(150);
         // `unverified`: the Windows bridge typed it and could not read the field; the focused field is where the keys went.
         // A direct set that had no effect (the field is still empty, or holds what it held before) is typed instead, once.
         if (res.success) {
           return setResult(ctx.platform, value, name, '', (res.data as { unverified?: unknown } | undefined)?.unverified === true ? undefined : field,
-            { before, type: () => typeIntoField(ctx, value, name, controlType, processId) });
+            { before, type: () => typeIntoField(ctx, value, name, controlType, processId) },
+            focusBefore ? { name: focusBefore.name, value: focusBefore.value, secure: focusBefore.secure } : null);
         }
         // A refusal is final: "nothing settable here" falls through to typing below, "I will not pick a field for you" must not.
         if ((res.data as { refused?: unknown } | undefined)?.refused === true) {
