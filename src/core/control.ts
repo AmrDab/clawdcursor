@@ -111,10 +111,12 @@ export async function sleepUnlessStopped(ms: number): Promise<boolean> {
 // call returns the waiting reply and the agent calls the same step again. Reads never wait.
 
 /**
- * idleMs: no input for this long is idle; waitMs: how long one call waits for the user (some hosts time a tool call out at
- * 60 s); graceMs: input this soon after the pill's Resume is the user's hand leaving it. Tests shorten them.
+ * idleMs: no input for this long is idle; frontQuietMs: the same, before bringing a window to the front (a focus or a
+ * launch), whose window then takes the user's next keys: a pause in their typing is not enough (owner, 2026-12-08, after
+ * the Mac test); waitMs: how long one call waits for the user (some hosts time a tool call out at 60 s); graceMs: input
+ * this soon after the pill's Resume is the user's hand leaving it. Tests shorten them.
  */
-export const turnTiming = { idleMs: 1000, waitMs: 50_000, pollMs: 200, graceMs: 1500 };
+export const turnTiming = { idleMs: 1000, frontQuietMs: 3000, waitMs: 50_000, pollMs: 200, graceMs: 1500 };
 /** Only where the input clock could not be read after the agent's input: its own input ends a moment before its clock reads it. */
 const OWN_SLACK_MS = 100;
 /** Two reads of the same last input: equal on Windows (GetLastInputInfo's tick), within a ms or two on macOS. */
@@ -228,9 +230,9 @@ export function __setIdleReaderForTests(f: (() => Promise<Idle>) | null): void {
  * Is the user idle: no input for idleMs, or none since the agent's own last input (the OS counts ours too) or since the
  * user's Resume click, with a little grace. Unreadable: idle, since it cannot be told.
  */
-async function userIsIdle(): Promise<boolean> {
+async function userIsIdle(quietMs = turnTiming.idleMs): Promise<boolean> {
   const i = await readIdle().catch(() => null);
-  if (!i || i.idleMs >= turnTiming.idleMs) return true;
+  if (!i || i.idleMs >= quietMs) return true;
   const last = Date.now() - i.idleMs;   // the latest the last input can have been
   if (last <= resumedAt + turnTiming.graceMs) return true;   // the click on Resume
   const base = await ownBase;
@@ -323,11 +325,12 @@ export async function takeover(): Promise<void> {
  * waiting for them): it goes on in the background by name and calls the step again later. Not for this call's own acts
  * inside a foreground burst, which keeps its own rule (foreground-burst.ts). Not in the middle of a gesture of the agent's
  * (a button or a key it holds down): it is finished, never left pressed while the user works; its start was checked.
+ * `front`: the act brings a window to the front, and needs the longer quiet (frontQuietMs).
  */
-async function turn(real: boolean): Promise<void> {
+async function turn(real: boolean, front = false): Promise<void> {
   if (inForegroundBurst() || gestureInProgress()) return;
   if (isHeld()) await waitWhileHeld();
-  if (real && !(await userIsIdle())) {
+  if (real && !(await userIsIdle(front ? turnTiming.frontQuietMs : turnTiming.idleMs))) {
     movedAt = 0;   // a window that comes up meanwhile is the user's doing, not the agent's
     throw new Error(BUSY_TEXT);
   }

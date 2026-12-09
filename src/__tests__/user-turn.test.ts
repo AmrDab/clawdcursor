@@ -49,7 +49,7 @@ beforeEach(async () => {
   __setControlDirForTests(dir);
   __setForegroundReaderForTests(async () => EDGE);
   // waitMs long enough that a loaded machine never ends a wait before the test clicks Resume; one test shortens it.
-  Object.assign(turnTiming, { idleMs: 40, waitMs: 2000, pollMs: 5, graceMs: 30 });
+  Object.assign(turnTiming, { idleMs: 40, frontQuietMs: 300, waitMs: 2000, pollMs: 5, graceMs: 30 });
   typing = false;
   userAt = 0;
   // The OS's idle time counts every process's input, the agent's own too (GetLastInputInfo).
@@ -110,6 +110,24 @@ describe('real input while the user is using the computer', () => {
     typing = true;
     expect((await refused(d.focusWindow({ title: 'Settings' }))).message).toMatch(BUSY);
     expect(calls).toEqual([]);
+  });
+
+  it('bringing a window to the front waits for a longer quiet than other input: a pause in their typing is not enough', async () => {
+    // Mac test 2026-12-08: the user paused for over a second mid-typing, the agent raised its window, the next keys went there.
+    const calls: string[] = [];
+    // Other input keeps the short idle time: the first test's click goes through 60 ms after the user stops.
+    const d = guardInputMethods({
+      async focusWindow(_q: unknown) { calls.push('focus'); return true; },
+      async launchApp(_name: string) { calls.push('launch'); return {}; },
+    });
+    userAt = Date.now();
+    await sleep(100);   // longer than idleMs (40), shorter than frontQuietMs (300)
+    expect((await refused(d.focusWindow({ title: 'Settings' }))).message).toMatch(BUSY);
+    expect((await refused(d.launchApp('Settings'))).message).toMatch(BUSY);
+    expect(calls).toEqual([]);
+    await sleep(userAt + 350 - Date.now());   // quiet for longer than frontQuietMs
+    await d.focusWindow({ title: 'Settings' });
+    expect(calls).toEqual(['focus']);
   });
 
   it('acts by name and reads go on while the user works', async () => {
