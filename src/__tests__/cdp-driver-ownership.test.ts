@@ -35,7 +35,13 @@ function fakePage(url: string) {
     url() { return this._url; },
     isClosed() { return false; },
     async title() { return 'fake'; },
+    _settles: [] as Array<{ state: string; timeout?: number }>,
+    settleFails: false,
     async goto(u: string) { this._gotos.push(u); this._url = u; },
+    async waitForLoadState(st: string, o?: { timeout?: number }) {
+      this._settles.push({ state: st, timeout: o?.timeout });
+      if (this.settleFails) throw new Error('Timeout 3000ms exceeded');
+    },
     async evaluate() { /* labeling no-op */ },
     async bringToFront() { state.raises.push('bringToFront'); },
   };
@@ -155,6 +161,36 @@ describe('CDPDriver — ownership is encoded in the port', () => {
     const d = new CDPDriver();
     expect(await d.ensureConnected({ launch: true, exePaths: [] })).toBe(false);   // real timers: a wait would time out
     expect(d.getConnectError()).toMatch(/no Chrome or Edge executable was found/);
+  });
+});
+
+describe('CDPDriver — navigate waits for a single-page app to settle (#514)', () => {
+  it('waits for network idle after goto, capped at 3 s', async () => {
+    state.livePorts.add(DEFAULT_CDP_PORT);
+    const d = new CDPDriver();
+    await d.ensureConnected();
+    await d.navigate('https://spa.example.com/route');
+    expect(state.newPages[0]._settles).toEqual([{ state: 'networkidle', timeout: 3000 }]);
+  });
+
+  it('a page that never settles does not fail the navigate', async () => {
+    state.livePorts.add(DEFAULT_CDP_PORT);
+    const d = new CDPDriver();
+    await d.ensureConnected();
+    const r0 = await d.navigate('https://spa.example.com/first');   // creates the agent tab
+    expect(r0.success).toBe(true);
+    state.newPages[0].settleFails = true;
+    const r = await d.navigate('https://spa.example.com/busy');
+    expect(r.success).toBe(true);
+    expect(r.value).toBe('https://spa.example.com/busy');
+  });
+
+  it('returns the title of the tab it navigated', async () => {
+    state.livePorts.add(DEFAULT_CDP_PORT);
+    const d = new CDPDriver();
+    await d.ensureConnected();
+    const r = await d.navigate('https://spa.example.com/route');
+    expect(r.title).toBe('fake');
   });
 });
 

@@ -142,12 +142,19 @@ export function getOrchestrationTools(): ToolDefinition[] {
         const r = await ctx.cdp.navigate(url);
         if (!r.success) return { text: `Navigation failed: ${r.error}`, isError: true };
         ctx.a11y.invalidateCache();
-        const title = await ctx.cdp.getTitle().catch(() => '(loading)');
+        const title = r.title ?? await ctx.cdp.getTitle().catch(() => '(loading)');
+        const finalUrl = String(r.value ?? url);
+        // A redirect or a check page can leave the tab somewhere else without goto failing: say so.
+        // Host only, so an http to https upgrade is not reported as a miss.
+        let landed = '';
+        try {
+          if (new URL(finalUrl).hostname !== new URL(url).hostname) landed = ` — landed on ${quoteScreenText(finalUrl)}, not ${quoteScreenText(url)}`;
+        } catch { /* not a parseable URL: nothing to compare */ }
         const mode = ctx.cdp.getConnectionMode?.();
         const where = mode === 'attached'
           ? ' — in the agent\'s own tab of the EXISTING browser (likely the user\'s session; their tabs were not touched)'
           : mode === 'dedicated' ? ' — dedicated agent-owned browser' : '';
-        return { text: withGuideHint(`Navigated to: ${quoteScreenText(String(title ?? ''))} at ${quoteScreenText(String(r.value ?? url))}${where}. Next: cdp_page_context to see the page, cdp_click / cdp_type to interact.`, { url: String(r.value ?? url) }) };
+        return { text: withGuideHint(`Navigated to: ${quoteScreenText(String(title ?? ''))} at ${quoteScreenText(finalUrl)}${landed}${where}. Next: cdp_page_context to see the page, cdp_click / cdp_type to interact.`, { url: finalUrl }) };
       },
     },
 
