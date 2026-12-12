@@ -5,8 +5,8 @@
  */
 import { tryRun } from './proc';
 
-/** The one command that turns it on; the owner runs it, the bench does not. */
-export const A11Y_ENABLE_COMMAND = 'gsettings set org.gnome.desktop.interface toolkit-accessibility true';
+/** The one command that turns it on (it is what made Chrome build the tree on the Linux test VM); the owner runs it, the bench does not. */
+export const A11Y_ENABLE_COMMAND = 'busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true';
 
 export type RunTool = (cmd: string, args: string[]) => Promise<string | null>;
 
