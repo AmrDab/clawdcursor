@@ -36,9 +36,9 @@ interface InputGuard {
   /**
    * Before an act: waits while the user holds clawdcursor (the pill's Pause, or a takeover they kept working through), and
    * for `real` input (the mouse, the keyboard, the front window) until the user is idle. Throws the held waiting reply or
-   * STOPPED. (before() and byName() run it themselves.)
+   * STOPPED. (before() and byName() run it themselves.) `front`: the act brings a window to the front (a longer quiet).
    */
-  turn?(real: boolean): Promise<void>;
+  turn?(real: boolean, front?: boolean): Promise<void>;
   /** Before an input: throws while stopped, or when the agent's window is no longer in front. */
   before(): Promise<void>;
   /** After an input; `movesFocus` when it could bring another window up (a click, Return, a shortcut). */
@@ -323,8 +323,8 @@ export function guardInputMethods<T extends object>(target: T, actedPid?: () => 
   // The platform adapter takes a query and answers true/false; the accessibility bridge takes (title, processId) and
   // answers {success}.
   wrap('focusWindow', async (g, f, args, nested) => {
-    // Bringing a window to the front takes the user's keyboard: it waits for them to be idle.
-    if (!nested) { g.stopCheck(); await g.turn?.(true); }
+    // Bringing a window to the front takes the user's keyboard: it waits for them to be idle, for the longer quiet.
+    if (!nested) { g.stopCheck(); await g.turn?.(true, true); }
     const r = await f(...args) as boolean | { success?: boolean } | undefined;
     const q: WindowQuery = typeof args[0] === 'object' && args[0] !== null
       ? args[0] as WindowQuery
@@ -335,7 +335,7 @@ export function guardInputMethods<T extends object>(target: T, actedPid?: () => 
   });
   // A launch types into the Start menu / Spotlight itself: its own keys run inside this one guarded call.
   wrap('launchApp', async (g, f, args, nested) => {
-    if (!nested) { g.stopCheck(); await g.turn?.(true); announce('launchApp'); }
+    if (!nested) { g.stopCheck(); await g.turn?.(true, true); announce('launchApp'); }
     // The launch waits for the app's window: the pill says so ("waiting for Designcenter to load") until it is up.
     const app = typeof args[0] === 'string' && args[0].trim() ? args[0].trim().slice(0, 40) : 'the app';
     if (!nested) agentWaiting(`waiting for ${app} to load`);
