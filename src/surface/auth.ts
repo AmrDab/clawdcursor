@@ -49,6 +49,20 @@ export function authHeaders(): Record<string, string> {
 // import this module.
 
 let SERVER_TOKEN = '';
+// 2026-12 audit (F-b62d6bf97e): GET / used to set the token cookie for ANY local connection, so another local user or
+// process got full desktop control without reading the owner-only token file. The dashboard now sets the cookie only
+// for a request that carries this key, which the daemon prints to its own terminal and saves owner-only.
+let DASHBOARD_KEY = '';
+
+/** The key in the dashboard link, '' before initServerToken. */
+export function dashboardKey(): string {
+  return DASHBOARD_KEY;
+}
+
+/** True when `received` is this daemon's dashboard key (constant time). */
+export function dashboardKeyOk(received: unknown): boolean {
+  return typeof received === 'string' && timingSafeTokenEqual(received, DASHBOARD_KEY);
+}
 
 /** The daemon's token, '' before initServerToken. */
 export function serverToken(): string {
@@ -58,6 +72,7 @@ export function serverToken(): string {
 /** Initialize the auth token. Called once from the daemon's listen callback. */
 export function initServerToken(): string {
   SERVER_TOKEN = randomBytes(32).toString('hex');
+  DASHBOARD_KEY = randomBytes(24).toString('hex');
   try {
     if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true });
     writeFileSync(TOKEN_PATH, SERVER_TOKEN, { encoding: 'utf-8', mode: 0o600 });

@@ -10,7 +10,7 @@ import { VERSION } from '../version';
 import { e } from './format';
 import { pauseGate, type PauseAnswer } from '../core/pause-gate';
 import { stopControl } from '../core/control';
-import { isLoopbackHost, localOnly, requireLocalHostHeader, requireToken, serverToken } from './auth';
+import { dashboardKeyOk, isLoopbackHost, localOnly, requireLocalHostHeader, requireToken, serverToken } from './auth';
 import { getLogBuffer } from './log-buffer';
 
 type Method = 'GET' | 'POST' | 'DELETE';
@@ -107,7 +107,7 @@ export function createUtilityServer(options: UtilityServerOptions): express.Expr
   }
 
   const handlers: Partial<Record<RouteKey, express.RequestHandler>> = {
-    'GET /': offLoopback ? undefined : dashboardPage(serverToken),
+    'GET /': offLoopback ? undefined : dashboardPage({ token: serverToken, keyOk: dashboardKeyOk }),
     'GET /health': (_req, res) => { res.json({ status: 'ok', version: VERSION }); },
     'GET /logs': (_req, res) => { res.json(getLogBuffer()); },
     'GET /resume': (_req, res) => {

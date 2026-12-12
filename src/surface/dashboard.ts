@@ -5,20 +5,33 @@
  * All HTML, CSS, and JS are inline — no external files or frameworks.
  */
 
-import type { RequestHandler } from 'express';
+import type { Request, RequestHandler } from 'express';
 import { VERSION } from '../version';
 
-/** GET /: the page, and the daemon's token as an httpOnly cookie its requests carry. */
-export function dashboardPage(getToken?: () => string): RequestHandler {
-  return (_req, res) => {
-    const token = getToken?.() ?? '';
-    if (token) {
-      res.cookie('clawdcursor_token', token, {
-        httpOnly: true,
-        sameSite: 'strict',
-        secure: false,
-        path: '/',
-      });
+export interface DashboardAuth {
+  /** The daemon's bearer token, set as the cookie the page's requests carry. */
+  token: () => string;
+  /** True for the key in the link the daemon printed (`/?key=...`). */
+  keyOk: (key: unknown) => boolean;
+}
+
+/**
+ * GET /: the page. The token cookie is set only for a request that brings the dashboard key from the link the daemon
+ * printed (then a redirect to / drops the key from the address bar). Any other local caller gets the page with no
+ * cookie, so its requests are refused: before the 2026-12 audit every local connection got the token here.
+ */
+export function dashboardPage(auth?: DashboardAuth): RequestHandler {
+  return (req, res) => {
+    const key = (req as Request | undefined)?.query?.key;
+    if (auth && key !== undefined) {
+      const token = auth.token();
+      if (token && auth.keyOk(key)) {
+        res.cookie('clawdcursor_token', token, { httpOnly: true, sameSite: 'strict', secure: false, path: '/' });
+        res.redirect(302, '/');
+        return;
+      }
+      res.status(403).type('text').send('This dashboard link is out of date. Use the link the running daemon printed (also saved in ~/.clawdcursor/dashboard-url).');
+      return;
     }
     res.type('html').send(DASHBOARD_HTML);
   };
