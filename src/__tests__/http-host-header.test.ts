@@ -60,7 +60,8 @@ describe('the Host header', () => {
     }
     const page = await send('GET', '/', `localhost:${port}`);
     expect(page.status).toBe(200);
-    expect(String(page.headers['set-cookie'])).toContain('clawdcursor_token=');
+    // The token cookie comes only with the printed dashboard key (dashboard-key.test.ts).
+    expect(page.headers['set-cookie']).toBeUndefined();
   });
 });
 
