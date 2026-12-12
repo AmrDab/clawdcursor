@@ -22,6 +22,7 @@ import { spoolBeforeExit } from '../core/observability/telemetry';
 import { logger } from '../core/observability/logger';
 import { controlBanner } from '../core/banner';
 import { stopControl, resumeControl, isStopped } from '../core/control';
+import { chooseLinuxDisplay } from '../platform/x-display';
 import { ensureHostAppRunning } from '../platform/native-helper';
 import { closeStaleAgentBrowser } from '../platform/agent-browser-life';
 import { TOKEN_PATH } from '../paths';
@@ -49,6 +50,15 @@ export interface ServeOptions {
 // use, tunnel the port with the same port on both ends (auth.ts checks the Host):
 // `ssh -L 3847:127.0.0.1:3847 user@host`.
 const BIND_HOST = '127.0.0.1';
+
+/**
+ * A host that starts the server without DISPLAY (the MCP SDK's default env) gets the running X display, before any
+ * native module opens the screen (#522). Logs through the console, so on stdio it runs after the redirect to stderr.
+ */
+function chooseDisplayForHost(): void {
+  const chosen = chooseLinuxDisplay();
+  if (chosen) console.log(`[clawdcursor] DISPLAY was not set; using the X display ${chosen.display} (${chosen.socket}, owner uid ${chosen.uid}).`);
+}
 
 export async function serveMcp(opts: ServeOptions): Promise<void> {
   if (opts.transport === 'stdio') await serveStdio(opts);
@@ -137,6 +147,8 @@ async function serveStdio(opts: ServeOptions): Promise<void> {
   console.dir = (obj: unknown) => stderrWrite('', [obj]);
   console.table = (data: unknown) => stderrWrite('', [data]);
 
+  chooseDisplayForHost();
+
   // Consent gate — REQUIRED before any tool runs, but NON-FATAL to startup.
   // Exiting here made the host show an opaque "MCP server failed" with no
   // reason: the message only goes to stderr, which most editor hosts hide.
@@ -193,6 +205,7 @@ async function serveStdio(opts: ServeOptions): Promise<void> {
 }
 
 async function serveHttp(opts: ServeOptions): Promise<void> {
+  chooseDisplayForHost();
   const existingPid = claimPidFile(DAEMON_LOCK);
   if (existingPid !== null) {
     console.error(`${e('❌', '[ERR]')} clawdcursor agent is already running (pid ${existingPid}). Run \`clawdcursor stop\` first.`);
