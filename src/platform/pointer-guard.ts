@@ -158,6 +158,7 @@ export const GUARDED_METHODS: Readonly<Record<string, { kind: 'foreground' | 'ba
   clickByText: { kind: 'background', activity: 'Clicking' }, typeInField: { kind: 'background', activity: 'Typing' },
   typeByLabel: { kind: 'background', activity: 'Typing' }, focus: { kind: 'background', activity: 'Clicking' },
   selectOption: { kind: 'background', activity: 'Choosing an option' }, pressKey: { kind: 'background', activity: 'Pressing keys' },
+  refAct: { kind: 'background', activity: 'Using the page' },
   writeClipboard: { kind: 'background' }, evaluate: { kind: 'background' }, switchTab: { kind: 'background' },
   launchApp: { kind: 'launch', activity: 'Opening an app' },
 };

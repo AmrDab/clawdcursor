@@ -135,6 +135,31 @@ describe('MCP results carry an outcome line', () => {
 });
 
 
+describe('a browser snapshot ref through the MCP wrapper', () => {
+  beforeEach(() => {
+    capturedHandlers.clear();
+    vi.clearAllMocks();
+    mockClientCaps.mockReturnValue(undefined);
+    mockHasConsent.mockReturnValue(true);
+  });
+  const text = (r: McpToolResult) => r.content.filter(c => c.type === 'text').map(c => (c as { text: string }).text).join('\n');
+
+  it('a stale ref ends with failed · STALE_REF, whose next step is a new browser snapshot (not compile_ui)', async () => {
+    const cdp = {
+      isConnected: async () => true,
+      refAct: async (ref: string) => ({ success: false, error: `browser ref ${ref} rejected: the page navigated since the snapshot. Nothing was done. Take a new snapshot: browser {"action":"snapshot"}` }),
+    };
+    await createMcpServer({ ctx: { ...fakeCtx(), cdp: cdp as any }, compact: true });
+    const r = await capturedHandlers.get('browser')!({ action: 'check', ref: 'e12' });
+    expect(r.isError).toBe(true);
+    const t = text(r);
+    expect(t).toMatch(/^browser ref e12 rejected: the page navigated/);
+    expect(t).toMatch(/\n\[failed · STALE_REF · hint: that ref is not from the current browser snapshot; nothing was done; take a new one · next: [^\]]*snapshot[^\]]*\]$/);
+    expect(t).not.toMatch(/compile_ui/);
+  });
+});
+
+
 describe('screenshot-bound clicks through the MCP wrapper', () => {
   beforeEach(async () => {
     capturedHandlers.clear();
@@ -493,13 +518,17 @@ describe('coordinate clicks with none by name are nudged to smart_click, once', 
   it('compact and granular name smart_click in their own names', async () => {
     await createMcpServer({ ctx: ctx(), compact: true });
     for (let i = 0; i < 2; i++) await click();
-    expect(text(await click())).toContain('the accessibility tool, action smart_click, target "<label>" presses it with no screenshot');
+    const c = text(await click());
+    expect(c).toContain('the accessibility tool, action smart_click, target "<label>" presses it with no screenshot');
+    // A web page's unnamed field or option: the browser snapshot and its refs, not more coordinate clicks.
+    expect(c).toMatch(/on a web page, one with no label: the browser tool, action snapshot, then act with its ref/);
     capturedHandlers.clear();
     await createMcpServer({ ctx: ctx(), compact: false });
     for (let i = 0; i < 2; i++) await click(false);
     const g = text(await click(false));
     expect(g).toContain('the smart_click tool, target "<label>" presses it with no screenshot');
     expect(g).not.toContain('accessibility smart_click');
+    expect(g).toMatch(/on a web page, one with no label: (?:the )?cdp_snapshot(?: tool)?, then act with its ref/);
   });
 
   it('a click by name in between starts the count again; screenshots and other calls do not', async () => {

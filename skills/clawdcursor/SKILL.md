@@ -98,7 +98,7 @@ computer(action, ...)       Direct mouse / keyboard / screenshot / wait
 accessibility(action, ...)  Read the a11y tree, click by name, set values, toggle
 window(action, ...)         Open apps / focus / maximize / minimize / close / resize
 system(action, ...)         Clipboard / time / OCR / undo / shortcuts / pause for the user
-browser(action, ...)        DevTools Protocol - DOM-level control of any CDP-capable browser (Chrome, Edge, Chromium, Brave)
+browser(action, ...)        DevTools Protocol - DOM-level control of any CDP-capable browser (Chrome, Edge, Chromium, Brave); snapshot gives every element a ref
 batch({steps})              Collapse N tool calls into one round-trip (see "Execution playbook" below)
 ```
 
@@ -121,6 +121,7 @@ of the granular surface's ~19,000 - so small models (Haiku, Kimi, Ollama) stay f
 **I want to click something:**
 - By name? → `accessibility {"action":"invoke","name":"Send"}`. Most reliable.
 - By text via CDP on a web page? → `browser {"action":"click","text":"Submit"}`.
+- On a web page, no label, or inside an iframe (an answer option, a cross-origin player)? → `browser {"action":"snapshot"}`, then `browser {"action":"click","ref":"e12"}`.
 - Name not found (the label is drawn, not exposed)? `invoke` presses the visible label itself (OCR, no screenshot); `accessibility {"action":"smart_click","target":"Send"}` does the same directly.
 - By screen coordinates? → `computer {"action":"click","x":500,"y":300}`, with x,y read off a `computer {"action":"screenshot"}`. Last resort: only for a target with no name and no visible text.
 
@@ -128,6 +129,7 @@ of the granular surface's ~19,000 - so small models (Haiku, Kimi, Ollama) stay f
 - Into a named field? → `accessibility {"action":"set_value","name":"Email","value":"x@y.com"}`.
 - Into the focused element? → `computer {"action":"type","text":"hello"}`.
 - In a browser? → `browser {"action":"type","label":"Email","text":"x@y.com"}`.
+- In a browser, a field with no label (a quiz answer box, a table cell), or inside an iframe? → `browser {"action":"snapshot"}`, then `browser {"action":"type","ref":"e12","text":"42"}`. The snapshot shows the question before each unnamed field and its table row and column.
 
 **I want to read the screen:**
 - Structured (buttons, fields, text with coords)? → `accessibility {"action":"read_tree"}`. First choice.
@@ -376,6 +378,15 @@ browser {"action":"type","label":"Password","text":"..."}
 browser {"action":"click","text":"Submit"}
 ```
 
+**Answer fields that have no label, in the page or any iframe (cross-origin too):**
+```
+browser {"action":"snapshot"}                                  # each line: role [e12] value, and ctx:"the question" / row: col:
+browser {"action":"type","ref":"e12","text":"42"}              # read back, like every type
+browser {"action":"select_option","ref":"e14","value":"cm"}
+browser {"action":"check","ref":"e15"}                         # or click a div option by its ref
+browser {"action":"snapshot"}                                  # after the page changes: refs last until the next snapshot or navigation
+```
+
 **Send email via Outlook (native app):**
 ```
 window {"action":"open_app","name":"Outlook"}
@@ -426,7 +437,7 @@ with the same semantics. Full reference via the MCP `tools/list` request.
 | `accessibility` | read_screen, find_element, a11y_get_element, get_focused_element, invoke_element, focus_element, set_field_value, a11y_get_value, a11y_expand, a11y_collapse, a11y_toggle, a11y_select, get_element_state, a11y_list_children, wait_for_element |
 | `window`        | get_windows, get_active_window, focus_window, maximize_window, minimize_window_to_taskbar, restore_window, close_window, resize_window, list_displays, get_screen_size, open_app, open_file, open_url, switch_tab_os, navigate_browser |
 | `system`        | read_clipboard, write_clipboard, get_system_time, ocr_read_screen, undo_last, shortcuts_list, shortcuts_execute |
-| `browser`       | cdp_connect, cdp_page_context, cdp_read_text, cdp_click, cdp_type, cdp_select_option, cdp_evaluate, cdp_wait_for_selector, cdp_list_tabs, cdp_switch_tab, cdp_scroll |
+| `browser`       | cdp_connect, cdp_page_context, cdp_read_text, cdp_click, cdp_type, cdp_select_option, cdp_evaluate, cdp_wait_for_selector, cdp_list_tabs, cdp_switch_tab, cdp_scroll, cdp_snapshot, cdp_check, cdp_hover, cdp_press_key |
 | `batch`         | ordered list of tool calls in one round-trip — see Execution playbook |
 
 ---
