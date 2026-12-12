@@ -56,8 +56,8 @@ const BIND_HOST = '127.0.0.1';
  * native module opens the screen (#522). Logs through the console, so on stdio it runs after the redirect to stderr.
  */
 function chooseDisplayForHost(): void {
-  const display = chooseLinuxDisplay();
-  if (display) console.log(`[clawdcursor] DISPLAY was not set; using the X display ${display} (found in /tmp/.X11-unix).`);
+  const chosen = chooseLinuxDisplay();
+  if (chosen) console.log(`[clawdcursor] DISPLAY was not set; using the X display ${chosen.display} (${chosen.socket}, owner uid ${chosen.uid}).`);
 }
 
 export async function serveMcp(opts: ServeOptions): Promise<void> {
