@@ -179,6 +179,8 @@ export interface CDPInteractionResult {
   method?: string;
   value?: string;
   error?: string;
+  /** Title of the tab a navigate went to, read from that tab itself. */
+  title?: string;
   /** Number of elements matched (for queries) */
   matchCount?: number;
   /** Reads the element the act went to, as it shows now (#399): what the caller checks the act against. */
@@ -572,8 +574,14 @@ export class CDPDriver {
     const pg = this.requirePage();
     try {
       await pg.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+      // A single-page app renders after DOMContentLoaded, so the next find or
+      // click missed. Wait for the network to go quiet (500 ms with no requests),
+      // for 3 s at most; a page that never settles must not fail the navigate.
+      try { await pg.waitForLoadState('networkidle', { timeout: 3_000 }); } catch { /* cap reached: carry on */ }
       await this.raiseWindow(pg);
-      return { success: true, method: 'goto', value: pg.url() };
+      // Title and URL come from the tab just navigated, not from whichever page was active before.
+      const title = await pg.title().catch(() => undefined);
+      return { success: true, method: 'goto', value: pg.url(), title };
     } catch (err) {
       return { success: false, error: err instanceof Error ? err.message : String(err) };
     }
