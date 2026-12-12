@@ -25,6 +25,7 @@ function desktop() {
     sent,
     async mouseClick(x: number, y: number) { sent.push(`click ${x},${y}`); },
     async keyPress(k: string) { sent.push(`key ${k}`); },
+    async focusWindow(_q: unknown) { return true; },
   });
 }
 const refused = (p: Promise<unknown>) => p.then(() => 'sent', (e: Error) => e.message);
@@ -60,6 +61,16 @@ describe('own-move window, no idle reading (Linux)', () => {
     vi.advanceTimersByTime(500);
     expect(await refused(d.keyPress('Return'))).toBe('sent');
     expect(d.sent).toEqual(['key a', 'click 1,1', 'key Return']);
+  });
+
+  it('after the agent focused its window, a window of another app that was already open is refused', async () => {
+    const d = desktop();
+    await d.focusWindow({ processId: EDITOR.processId });
+    await d.keyPress('a');
+    fg = TERMINAL;                                  // the user clicked into their terminal within 5 s of the focus
+    vi.advanceTimersByTime(2_000);
+    expect(await refused(d.keyPress('ctrl+s'))).toMatch(/foreground changed/);
+    expect(d.sent).toEqual(['key a']);
   });
 
   it('reads the window list only for an input that moves focus', async () => {

@@ -521,7 +521,6 @@ async function notOwnUi(processId?: number): Promise<void> {
   }
 }
 
-/** One foreground read per input, before it. */
 /**
  * Inside the own-move window: is this window in front the agent's doing? A window of the lease's app is (the check below
  * tells a user's click from the agent's own dialog); another app's is only when it is new. Where the OS reports the user's
@@ -541,6 +540,7 @@ async function beforeMove(): Promise<void> {
   listedBefore = await readWindows().catch(() => null);
 }
 
+/** One foreground read per input, before it. */
 async function before(): Promise<void> {
   stopCheck();
   await turn(true);
@@ -720,7 +720,8 @@ async function focused(q: WindowQuery): Promise<void> {
   pending = q;
   pendingArrived = undefined;
   movedAt = Date.now();
-  listedBefore = null;
+  // The windows open now (Linux): the user's own, so one of them in front within the own-move window is their switch.
+  await beforeMove();
   await arrived();
 }
 
@@ -732,7 +733,7 @@ async function focused(q: WindowQuery): Promise<void> {
  */
 async function launched(r?: { pid?: number; title?: string }, appName?: string): Promise<void> {
   movedAt = Date.now();
-  listedBefore = null;
+  await beforeMove();
   pendingArrived = undefined;
   if (r?.pid || r?.title) pending = { processId: r.pid || undefined, title: r.title || undefined, opened: true };
   else {
