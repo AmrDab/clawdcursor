@@ -220,6 +220,8 @@ const platformIdle = async (): Promise<Idle> => {
   return (await p.userIdle?.()) ?? null;
 };
 let readIdle: () => Promise<Idle> = platformIdle;
+/** Did the last idle read (before a real input) return a value? Not on Linux. Decides whether a window list is worth taking. */
+let idleReadable = false;
 export function __setIdleReaderForTests(f: (() => Promise<Idle>) | null): void {
   readIdle = f ?? (async () => null);
 }
@@ -230,6 +232,7 @@ export function __setIdleReaderForTests(f: (() => Promise<Idle>) | null): void {
  */
 async function userIsIdle(): Promise<boolean> {
   const i = await readIdle().catch(() => null);
+  idleReadable = !!i;
   if (!i || i.idleMs >= turnTiming.idleMs) return true;
   const last = Date.now() - i.idleMs;   // the latest the last input can have been
   if (last <= resumedAt + turnTiming.graceMs) return true;   // the click on Resume
@@ -362,6 +365,8 @@ let leaseExplicit = false;
 let openedName: string | null = null;
 /** When the agent's last focus-moving input or focus call ended. */
 let movedAt = 0;
+/** The windows open just before the agent's last focus-moving input; null when not taken (it is not on Windows/macOS) or unreadable. */
+let listedBefore: ListedWindow[] | null = null;
 /** The window the agent last acted in: an input, or an act by name on the window in front. A new read each time. */
 let acted: Foreground | undefined;
 /**
@@ -400,7 +405,7 @@ const OWN_MOVE_MS = 5_000;
 /** How long the next input waits for a window the agent just focused to come to the front. */
 const FOCUS_ARRIVAL_MS = 1_000;
 
-function resetBinding(): void { lease = undefined; acted = undefined; working = undefined; pending = null; pendingArrived = undefined; movedAt = 0; leaseExplicit = false; openedName = null; agentSet.length = 0; }
+function resetBinding(): void { lease = undefined; acted = undefined; working = undefined; pending = null; pendingArrived = undefined; movedAt = 0; listedBefore = null; leaseExplicit = false; openedName = null; agentSet.length = 0; }
 
 const platformForeground = async (): Promise<Foreground | null> => {
   const { getPlatform } = await import('../platform');
@@ -516,6 +521,25 @@ async function notOwnUi(processId?: number): Promise<void> {
   }
 }
 
+/**
+ * Inside the own-move window: is this window in front the agent's doing? A window of the lease's app is (the check below
+ * tells a user's click from the agent's own dialog); another app's is only when it is new. Where the OS reports the user's
+ * input: no input since the agent's own. Where it does not (Linux): not among the windows listed before the agent's input.
+ * A list that could not be read: yes, as before.
+ */
+async function ownWindow(l: Foreground, now: Foreground): Promise<boolean> {
+  if (lower(l.processName) === lower(now.processName)) return true;
+  if ((await readIdle().catch(() => null))) return untouchedSinceOwnInput();
+  if (!listedBefore) return true;
+  return !listedBefore.some(w => (now.handle !== undefined && w.handle !== undefined ? String(w.handle) === String(now.handle) : w.processId === now.processId));
+}
+
+/** Before a focus-moving input where the OS cannot report the user's input (Linux): the windows then open, to tell a new one. */
+async function beforeMove(): Promise<void> {
+  if (idleReadable) return;
+  listedBefore = await readWindows().catch(() => null);
+}
+
 /** One foreground read per input, before it. */
 async function before(): Promise<void> {
   stopCheck();
@@ -543,7 +567,7 @@ async function before(): Promise<void> {
     pending = null;
     pendingArrived = undefined;
     explicit = !ownDialog;
-  } else if (lease && !sameTarget(lease, now) && !ownMove && !agentSet.some(w => sameTarget(w, now)) && !restarted(lease, now)
+  } else if (lease && !sameTarget(lease, now) && !(ownMove && await ownWindow(lease, now)) && !agentSet.some(w => sameTarget(w, now)) && !restarted(lease, now)
     // A window of the same app with no input from the user since the agent's own: its act opened it (Edge draws its Open
     // dialog in another of its processes, live 2026-11-19), not a switch of the user's.
     && !(lower(lease.processName) === lower(now.processName) && await untouchedSinceOwnInput())) {
@@ -696,6 +720,8 @@ async function focused(q: WindowQuery): Promise<void> {
   pending = q;
   pendingArrived = undefined;
   movedAt = Date.now();
+  // The windows open now (Linux): the user's own, so one of them in front within the own-move window is their switch.
+  await beforeMove();
   await arrived();
 }
 
@@ -707,6 +733,7 @@ async function focused(q: WindowQuery): Promise<void> {
  */
 async function launched(r?: { pid?: number; title?: string }, appName?: string): Promise<void> {
   movedAt = Date.now();
+  await beforeMove();
   pendingArrived = undefined;
   if (r?.pid || r?.title) pending = { processId: r.pid || undefined, title: r.title || undefined, opened: true };
   else {
@@ -723,7 +750,7 @@ function settle(): void {
   movedAt = 0;
 }
 
-setInputGuard({ stopCheck, turn, before, done, focused, launched, byName, byProcess, notOwnUi });
+setInputGuard({ stopCheck, turn, before, beforeMove, done, focused, launched, byName, byProcess, notOwnUi });
 
 /**
  * What an act that just ran went to, for the session log: the app's name as on the pill, the VERIFIED process (`actPid`)
