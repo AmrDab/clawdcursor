@@ -6,7 +6,7 @@ import * as fs from 'fs';
 import { chromium } from 'playwright-core';
 import * as path from 'path';
 import { profileDebugPort } from './ownership';
-import { killByCommandLine, pidsByCommandLine, startVisible, waitFor } from './proc';
+import { killByCommandLine, pidsByCommandLine, startVisible, tryRun, waitFor } from './proc';
 
 export interface BrowserExe { exe: string; kind: 'edge' | 'chrome' | 'chromium' }
 
@@ -38,7 +38,34 @@ export function browserAppNames(kind: BrowserExe['kind']): string[] {
   return kind === 'edge' ? ['Edge', 'Microsoft Edge'] : kind === 'chrome' ? ['Chrome', 'Google Chrome'] : ['Chromium'];
 }
 
-export function browserArgs(o: { kind: BrowserExe['kind']; profileDir: string; url: string; pos?: [number, number]; extraArgs?: string[] }): string[] {
+export interface ScreenSize { width: number; height: number }
+
+/** The primary display from `xrandr --query` (as src/platform/linux.ts reads it): the primary output, else the first connected one. */
+export function parseScreenSize(xrandr: string): ScreenSize | null {
+  const m = /\bconnected\s+primary\s+(\d+)x(\d+)/.exec(xrandr) ?? /\bconnected\s+(\d+)x(\d+)/.exec(xrandr);
+  return m ? { width: Number(m[1]), height: Number(m[2]) } : null;
+}
+
+/** Linux only; null when it cannot be read, and the window then keeps its usual size. */
+export async function readScreenSize(platform: string = process.platform): Promise<ScreenSize | null> {
+  if (platform !== 'linux') return null;
+  const out = await tryRun('xrandr', ['--query']);
+  return out === null ? null : parseScreenSize(out);
+}
+
+const WANT = { size: [1000, 900] as [number, number], pos: [80, 60] as [number, number] };
+/** Space kept around a window that had to shrink: a screenshot is refused unless the window is wholly on the display. */
+const MARGIN = 40;
+
+/** 1000x900 at 80,60 when that is wholly on the display; otherwise shrunk to fit, with a margin. */
+export function fitWindow(screen: ScreenSize | null): { size: [number, number]; pos: [number, number] } {
+  if (!screen || (WANT.pos[0] + WANT.size[0] <= screen.width && WANT.pos[1] + WANT.size[1] <= screen.height)) return WANT;
+  const w = Math.max(1, Math.min(WANT.size[0], screen.width - 2 * MARGIN));
+  const h = Math.max(1, Math.min(WANT.size[1], screen.height - 2 * MARGIN));
+  return { size: [w, h], pos: [Math.min(WANT.pos[0], MARGIN), Math.min(WANT.pos[1], MARGIN)] };
+}
+
+export function browserArgs(o: { kind: BrowserExe['kind']; profileDir: string; url: string; pos?: [number, number]; size?: [number, number]; extraArgs?: string[] }): string[] {
   return [
     `--user-data-dir=${o.profileDir}`,
     // Port 0: the browser picks a free port and writes it to DevToolsActivePort in ITS profile. Reading it there is the
@@ -47,8 +74,8 @@ export function browserArgs(o: { kind: BrowserExe['kind']; profileDir: string; u
     // A new profile in Edge signs in with the Windows account and brings the owner's tabs: a private window does not.
     o.kind === 'edge' ? '--inprivate' : '--incognito',
     '--no-first-run', '--no-default-browser-check', '--disable-sync', '--new-window',
-    '--window-size=1000,900',
-    `--window-position=${(o.pos ?? [80, 60]).join(',')}`,
+    `--window-size=${(o.size ?? WANT.size).join(',')}`,
+    `--window-position=${(o.pos ?? WANT.pos).join(',')}`,
     ...(o.extraArgs ?? []),
     o.url,
   ];
@@ -56,9 +83,10 @@ export function browserArgs(o: { kind: BrowserExe['kind']; profileDir: string; u
 
 export interface FixtureBrowser { cdpPort: number; close(): Promise<void> }
 
-export async function openBrowser(b: BrowserExe, o: { profileDir: string; url: string; pos?: [number, number]; extraArgs?: string[] }): Promise<FixtureBrowser> {
+export async function openBrowser(b: BrowserExe, o: { profileDir: string; url: string; pos?: [number, number]; size?: [number, number]; extraArgs?: string[] }): Promise<FixtureBrowser> {
   fs.mkdirSync(o.profileDir, { recursive: true, mode: 0o700 });
-  startVisible(b.exe, browserArgs({ kind: b.kind, ...o }), { stdio: 'ignore' });
+  const fit = fitWindow(await readScreenSize());
+  startVisible(b.exe, browserArgs({ kind: b.kind, pos: fit.pos, size: fit.size, ...o }), { stdio: 'ignore' });
   const image = path.basename(b.exe);
   // Stop whatever runs on this profile, by its own debug port when there is one, and remove the profile.
   const close = async (cdpPort?: number) => {
