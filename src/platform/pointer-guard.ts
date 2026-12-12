@@ -41,6 +41,8 @@ interface InputGuard {
   turn?(real: boolean): Promise<void>;
   /** Before an input: throws while stopped, or when the agent's window is no longer in front. */
   before(): Promise<void>;
+  /** After before(), for an input that could move focus: the guard notes what it needs to tell a window that input opened. */
+  beforeMove?(): Promise<void>;
   /** After an input; `movesFocus` when it could bring another window up (a click, Return, a shortcut). */
   done(movesFocus: boolean): void;
   /** The agent brought a window up on purpose: the next input binds to it. */
@@ -123,6 +125,7 @@ export async function guardedInput<R>(method: string, args: unknown[], send: () 
   const g = inputGuard;
   if (!g || inInput.getStore() === 'user') return send();
   await g.before();
+  if (movesFocus(method, args)) await g.beforeMove?.();
   announce(method);
   const r = await send();
   g.done(movesFocus(method, args));
@@ -257,6 +260,7 @@ export function guardInputMethods<T extends object>(target: T, actedPid?: () => 
         let last: unknown;
         for (const piece of String(args[0]).match(/[^\r\n\t]*(?:\r\n|[\r\n\t])|[^\r\n\t]+$/g) ?? []) {
           await g.before();
+          if (movesFocus(m, [piece])) await g.beforeMove?.();
           announce(m);
           last = await f(piece, ...args.slice(1));
           g.done(movesFocus(m, [piece]));
@@ -267,6 +271,7 @@ export function guardInputMethods<T extends object>(target: T, actedPid?: () => 
       g.stopCheck();
       await confirmCheck(m, args, target);
       await g.before();
+      if (movesFocus(m, args)) await g.beforeMove?.();
       announce(m);
       // No ghost here: real input moves the user's own cursor, and a second one drawn next to it (owner, 2026-11-19) only
       // says the same thing twice. The ghost is the background mode's pointer alone (invokeElement below).
