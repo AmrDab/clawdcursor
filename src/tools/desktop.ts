@@ -58,9 +58,10 @@ function displayRefusal(displays: Display[], explicit: number | undefined, targe
 }
 
 /**
- * Keep a zoom region inside what it is read against: the latest screenshot's image (the screen, with space:"screen").
- * Returns a refusal text when it misses that area, else the region clipped to it and a note when it was clipped.
- * The area is unknown (no screen size, or another monitor read in screen space) → the region passes unchanged.
+ * Keep an image-space zoom region inside the latest screenshot's image. Returns a refusal text when it misses the image,
+ * else the region clipped to it and a note when it was clipped. Screen-space regions pass unchanged: screen coordinates
+ * reach every monitor (a position on a second monitor lies outside the main one), so no single area bounds them.
+ * The image size unknown (no screen size) → the region passes unchanged.
  */
 async function clipRegion(
   r: { x: number; y: number; width: number; height: number },
@@ -70,12 +71,13 @@ async function clipRegion(
   display: unknown,
   ctx: ToolContext,
 ): Promise<string | { region: typeof r; note: string }> {
+  if (screenSpace) return { region: r, note: '' };
   let w = 0;
   let h = 0;
   if (!mapping) {
     const size = typeof ctx.desktop?.getScreenSize === 'function' ? ctx.desktop.getScreenSize() : null;
     if (size && sf > 0) { w = Math.round(size.width / sf); h = Math.round(size.height / sf); }
-  } else if (!screenSpace && mapping.scale > 0) {
+  } else if (mapping.scale > 0) {
     const displays = ctx.platform ? await ctx.platform.listDisplays().catch(() => []) : [];
     const b = displays.find(d => d.index === (typeof display === 'number' ? display : mapping.display))?.bounds;
     if (b) { w = Math.round(b.width / mapping.scale); h = Math.round(b.height / mapping.scale); }
@@ -85,15 +87,14 @@ async function clipRegion(
   const y0 = Math.max(0, r.y);
   const x1 = Math.min(w, r.x + r.width);
   const y1 = Math.min(h, r.y + r.height);
-  const what = screenSpace ? 'screen' : 'image';
   if (x1 <= x0 || y1 <= y0) {
-    return `Invalid arguments: the region (${r.x},${r.y}) ${r.width}x${r.height} does not intersect the ${what} (${w}x${h}). `
+    return `Invalid arguments: the region (${r.x},${r.y}) ${r.width}x${r.height} does not intersect the image (${w}x${h}). `
       + `Regions are image-space (0..${w} by 0..${h}, from the latest screenshot) unless space:"screen", which takes screen pixels.`;
   }
   const clipped = x0 !== r.x || y0 !== r.y || x1 - x0 !== r.width || y1 - y0 !== r.height;
   return {
     region: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 },
-    note: clipped ? ` The region reached past the ${what} (${w}x${h}), so it was clipped to (${x0},${y0}) ${x1 - x0}x${y1 - y0}.` : '',
+    note: clipped ? ` The region reached past the image (${w}x${h}), so it was clipped to (${x0},${y0}) ${x1 - x0}x${y1 - y0}.` : '',
   };
 }
 

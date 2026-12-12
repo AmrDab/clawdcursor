@@ -1,7 +1,7 @@
 /**
  * `computer zoom` with a region outside the latest screenshot's image space came back as a 1x1 image and no error (#520):
  * a model that passed screen pixels for an image-space region took the blank for "nothing there". A region that misses the
- * image (or, with space:"screen", the screen) is now refused as invalid arguments; one that sticks out is clipped, and
+ * image is now refused as invalid arguments; one that sticks out is clipped, and
  * the reply says so.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
@@ -47,12 +47,12 @@ describe('zoom region bounds (#520)', () => {
     expect(classifyResult(r.text, true, false)?.code).toBe('INVALID_ARGS');
   });
 
-  it('with space:"screen", a region off the screen is refused and names the screen size', async () => {
+  it('with space:"screen", a region past the main screen is captured as asked (it can be on a second monitor)', async () => {
     const m = machine();
     const r = await region.handler({ x: 2000, y: 100, width: 100, height: 100, space: 'screen' }, m.ctx);
-    expect(r.isError).toBe(true);
-    expect(r.text).toContain('1920x1080');
-    expect(m.captureRegionForLLM).not.toHaveBeenCalled();
+    expect(r.isError).toBeFalsy();
+    expect(r.text).not.toContain('clipped');
+    expect(m.captureRegionForLLM).toHaveBeenCalled();
   });
 
   it('a region partly outside is clipped to the image, and the reply says to what', async () => {
