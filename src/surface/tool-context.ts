@@ -3,6 +3,7 @@
  */
 import type { ToolContext } from '../tools/types';
 import { getLogBuffer } from './log-buffer';
+import { lacksDisplay, NO_DISPLAY_MESSAGE } from '../platform/x-display';
 
 /**
  * Image-space → mouse-driver factor for the image the model was last sent.
@@ -48,6 +49,8 @@ export async function createToolContext(opts: { disableVision: boolean }): Promi
   const ensureInitialized = async (): Promise<void> => {
     if (initialized) return;
     if (initPromise) return initPromise;
+    // Without a display the native layer exits the whole process (#522). Not cached: a later call retries.
+    if (lacksDisplay()) throw new Error(NO_DISPLAY_MESSAGE);
     initPromise = (async () => {
       await desktop.connect();
       platform = await getPlatform();
