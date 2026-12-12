@@ -344,6 +344,8 @@ interface Foreground { processId: number; processName: string; appName?: string;
   hostedProcessId?: number; bounds?: { x: number; y: number; width: number; height: number };
   /** That app's process name ("CalculatorApp"): a focus by the app's own name matches it, as the Windows adapter's lookup does. */
   hostedProcessName?: string;
+  /** A surface of the desktop shell, not an app's window (WindowInfo.shell): the taskbar, the tray overflow, Start. */
+  shell?: boolean;
   /**
    * The process this act went to, VERIFIED when it was sent: the pid the fence allowed it by, else (no fence) the window's
    * own process, or for a Store app the process its frame hosts read fresh from the bridge. Never the display cache's
@@ -405,7 +407,7 @@ function resetBinding(): void { lease = undefined; acted = undefined; working = 
 const platformForeground = async (): Promise<Foreground | null> => {
   const { getPlatform } = await import('../platform');
   const w = await (await getPlatform()).getActiveWindow();
-  return w && w.processId ? { processId: w.processId, processName: w.processName || `pid ${w.processId}`, appName: w.appName, title: w.title || undefined, handle: w.handle, guessed: w.guessed, hostedProcessId: w.hostedProcessId, hostedProcessName: w.hostedProcessName, bounds: w.bounds } : null;
+  return w && w.processId ? { processId: w.processId, processName: w.processName || `pid ${w.processId}`, appName: w.appName, title: w.title || undefined, handle: w.handle, guessed: w.guessed, hostedProcessId: w.hostedProcessId, hostedProcessName: w.hostedProcessName, bounds: w.bounds, shell: w.shell } : null;
 };
 let readForeground: () => Promise<Foreground | null> = platformForeground;
 type ListedWindow = { processId: number; handle?: number | string; processName: string; appName?: string; hostedProcessId?: number; hostedProcessName?: string; hostedAppName?: string };
@@ -545,8 +547,11 @@ async function before(): Promise<void> {
     explicit = !ownDialog;
   } else if (lease && !sameTarget(lease, now) && !ownMove && !agentSet.some(w => sameTarget(w, now)) && !restarted(lease, now)
     // A window of the same app with no input from the user since the agent's own: its act opened it (Edge draws its Open
-    // dialog in another of its processes, live 2026-11-19), not a switch of the user's.
-    && !(lower(lease.processName) === lower(now.processName) && await untouchedSinceOwnInput())) {
+    // dialog in another of its processes, live 2026-11-19), not a switch of the user's. The same with a desktop-shell
+    // surface on either side: a flyout (the tray overflow, Start, the notification centre) opens only on input, and what
+    // comes up after an act in one (a tray icon's menu, the app it starts) is what that act opened. Neither could be
+    // focused first instead: raising another window closes a flyout (live 2026-12-06, the tray could not be driven).
+    && !((lower(lease.processName) === lower(now.processName) || now.shell || lease.shell) && await untouchedSinceOwnInput())) {
     throw new Error(
       `foreground changed: you were working in ${name(lease)}, but ${name(now)} is in front now — the user may have switched. ` +
       'Nothing was sent. If you meant to work there, focus it with window {"action":"focus"} first; otherwise focus your own window again.');

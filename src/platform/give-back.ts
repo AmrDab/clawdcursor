@@ -8,6 +8,7 @@ import type { WindowInfo } from './types';
 interface Front { getActiveWindow(): Promise<WindowInfo | null>; restoreForeground(handle: number): Promise<boolean> }
 
 const isTarget = (w: WindowInfo, pid: number) => w.processId === pid || w.hostedProcessId === pid;
+const TASKBAR = /^Shell_(Secondary)?TrayWnd$/;
 
 /**
  * Runs `act`. `focus`: what happened to the user's window, when it could be told (the target was not in front before):
@@ -22,6 +23,9 @@ export async function withGiveBack<T>(front: Front, pid: number | undefined, act
   const after = await front.getActiveWindow().catch(() => null);
   if (!after) return { result, gaveBack: false };
   if (!isTarget(after, pid!)) return { result, gaveBack: false, focus: 'kept' };
+  // A shell flyout the act opened (the tray overflow, after "Show Hidden Icons") stays in front: its keys go there, and
+  // behind another window it would stay open with nothing to close it. The taskbar itself is given back like any window.
+  if (after.shell && !TASKBAR.test(after.className ?? '')) return { result, gaveBack: false };
   const gaveBack = await front.restoreForeground(userHandle).catch(() => false);
   return { result, gaveBack, focus: gaveBack ? 'gave-back' : 'lost' };
 }

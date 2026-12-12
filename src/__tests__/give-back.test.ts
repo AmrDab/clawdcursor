@@ -93,6 +93,24 @@ describe('by-name act gives the user\'s window back', () => {
     expect(restores()).toEqual([]);
   });
 
+  // "Show Hidden Icons" by name opens the tray overflow, a flyout of explorer: the agent's next keys go to it.
+  it('the act opened a shell flyout of the target: it stays in front, nothing is restored', async () => {
+    fgReads = [USER, { ...TARGET, shell: true, className: 'TopLevelWindowForOverflowXamlIsland' } as never];
+    const res = await adapter.invokeElement({ name: 'Show Hidden Icons', processId: 42, action: 'click' });
+    expect(res.success).toBe(true);
+    expect(restores()).toEqual([]);
+    expect(res.data?.gaveBack).toBeUndefined();
+    expect(adapter.takeRouteNote()).toBeNull();
+  });
+
+  // Live 2026-12-07: the same button closing the flyout left the taskbar in front of the user's window.
+  it('the act left the taskbar itself in front: the user\'s window is given back', async () => {
+    fgReads = [USER, { ...TARGET, shell: true, className: 'Shell_TrayWnd' } as never];
+    const res = await adapter.invokeElement({ name: 'Show Hidden Icons', processId: 42, action: 'click' });
+    expect(restores()).toEqual([{ cmd: 'restore-foreground', handle: 500 }]);
+    expect(res.data?.gaveBack).toBe(true);
+  });
+
   it('reading a value never touches the foreground', async () => {
     fgReads = [USER, TARGET];
     await adapter.invokeElement({ name: 'Search', processId: 42, action: 'get-value' });

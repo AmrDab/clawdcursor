@@ -29,6 +29,10 @@ $notepad = Win 'Untitled - Notepad' 100 7
 # The Win32 z-order's window of a pid UIA's desktop children do not list (pid 9: an always-on-top tool window).
 $script:unlisted = Win 'ClippyAI' 500 9
 function Get-PidWindowElement { param($wpid) if ($wpid -eq 9) { return $script:unlisted } return $null }
+# The window in front that UIA lists as no Window: the tray overflow, a Pane of explorer (pid 7 here, as Notepad).
+$script:frontPane = $null
+$flyout = New-FakeEl -Name 'System tray overflow window.' -Type Pane -Hwnd 600 -ProcessId 7
+function Get-ForegroundUnlisted { param($skip) if ($null -ne $script:frontPane -and -not $skip.ContainsKey([int64]$script:frontPane.Current.NativeWindowHandle)) { return $script:frontPane } }
 $edgeTitle = "CC Test Page - [InPrivate] - Microsoft$([char]0x200b) Edge"
 `;
 
@@ -46,6 +50,10 @@ describe.runIf(process.platform === 'win32')('ps-bridge focus-window (run for re
     typedTitleAndPid: `[Win32UIA]::Foreground = 300\nFocus @((Win 'Other' 100 2), (Win 'Notes' 200 2), (Win $edgeTitle 300 2)) @() @{ processId = 2; title = 'microsoft  EDGE' }`,
     pidUnlisted: `[Win32UIA]::Foreground = 500\nFocus @($notepad) @() @{ processId = 9 }`,
     pidUnlistedWithTitle: `[Win32UIA]::Foreground = 500\nFocus @($notepad) @() @{ processId = 9; title = 'ClippyAI' }`,
+    flyoutByTitle: `$script:frontPane = $flyout; [Win32UIA]::Foreground = 600\nFocus @($notepad) @() @{ title = 'System tray overflow' }`,
+    flyoutByPid: `$script:frontPane = $flyout; [Win32UIA]::Foreground = 600\nFocus @($notepad) @() @{ processId = 7 }`,
+    flyoutByHandle: `$script:frontPane = $flyout; [Win32UIA]::Foreground = 600\nFocus @($notepad) @() @{ handle = 600 }`,
+    flyoutClosed: `$script:frontPane = $null; [Win32UIA]::Foreground = 100\nFocus @($notepad) @() @{ title = 'System tray overflow' }`,
   };
   const keys = Object.keys(CASES) as Array<keyof typeof CASES>;
   let r: Record<keyof typeof CASES, Run>;
@@ -104,5 +112,20 @@ describe.runIf(process.platform === 'win32')('ps-bridge focus-window (run for re
   it('a pid with a title still matches by title only: no z-order fallback, nothing raised', () => {
     expect(r.pidUnlistedWithTitle.reply).toMatchObject({ success: false });
     expect(r.pidUnlistedWithTitle.calls).toEqual([]);
+  });
+
+  // Live 2026-12-06: with the tray overflow in front, its title and handle were "Window not found", and its process
+  // raised a File Explorer window, which closed it.
+  it('a shell flyout in front is found by its title, its handle and its process, and nothing is raised: it is in front', () => {
+    for (const run of [r.flyoutByTitle, r.flyoutByPid, r.flyoutByHandle]) {
+      expect(run.reply).toMatchObject({ success: true, foreground: true, handle: 600, owned: false });
+      expect(run.calls).toEqual([]);
+      expect(run.sent).toEqual([]);
+    }
+  });
+
+  it('once the flyout has closed its title is "not found"', () => {
+    expect(r.flyoutClosed.reply).toMatchObject({ success: false });
+    expect(r.flyoutClosed.reply.error).toContain('Window not found');
   });
 });

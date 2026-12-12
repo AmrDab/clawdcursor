@@ -365,6 +365,7 @@ export class WindowsAdapter implements PlatformAdapter {
       const extra = {
         ...(typeof fg.className === 'string' && fg.className ? { className: fg.className } : {}),
         ...(typeof fg.appName === 'string' && fg.appName ? { appName: fg.appName } : {}),
+        ...(fg.shell === true ? { shell: true } : {}),
         // The app a Store app's frame hosts, when the bridge says so (else it is looked up by the window's handle).
         ...(Number.isInteger(fg.hostedProcessId) && fg.hostedProcessId > 0 ? { hostedProcessId: fg.hostedProcessId as number,
           hostedProcessName: String(fg.hostedProcessName ?? ''), hostedAppName: typeof fg.hostedAppName === 'string' ? fg.hostedAppName : undefined } : {}),
