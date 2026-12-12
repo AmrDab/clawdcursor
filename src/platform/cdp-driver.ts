@@ -98,6 +98,29 @@ const IFRAME_LINES = 60;
 /** At most this many characters of one iframe's text in read_text (#398). */
 const IFRAME_TEXT_CHARS = 1500;
 
+/**
+ * Page side of readText (runs in the browser, so it uses nothing outside itself). Of the elements a selector matches it reads
+ * the first one that is rendered: a closed modal an app keeps in the DOM comes first in document order but is not on screen
+ * (#512). If none is rendered it reads the first and says so. When innerText is empty (the page is still hydrating) it reads
+ * a clone without script, style, noscript and template, whose textContent is code, not page text (#513). null: no match.
+ */
+export function pageReadText(args: { sel: string; max: number }): string | null {
+  const all = Array.from(document.querySelectorAll(args.sel));
+  if (!all.length) return null;
+  const rendered = (e: Element) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+  const hit = all.find(rendered);
+  const el = hit ?? all[0];
+  const noise = 'script,style,noscript,template';
+  let raw = (el as HTMLElement).innerText || '';
+  if (!raw && !el.matches(noise)) {
+    const copy = el.cloneNode(true) as Element;
+    copy.querySelectorAll(noise).forEach(n => n.remove());
+    raw = copy.textContent || '';
+  }
+  const text = raw.replace(/\n{3,}/g, '\n\n').trim().substring(0, args.max);
+  return hit || !text ? text : `[${all.length} match${all.length === 1 ? '' : 'es'}, none visible: the first, which is hidden]\n${text}`;
+}
+
 /** The origin a frame's content runs in: an about:blank / about:srcdoc frame (or one with no URL yet) takes its parent's. */
 function frameOrigin(f: Frame): string {
   for (let x: Frame | null = f; x; x = x.parentFrame()) {
@@ -1330,12 +1353,7 @@ export class CDPDriver {
   async readText(selector = 'body', maxLength = 3000, inFrame?: string): Promise<string> {
     const main = this.requirePage().mainFrame();
     // null: no such element in that frame. Cut inside the page, so a long page's full text never crosses CDP.
-    const read = (f: Frame, max: number) => f.evaluate((args: { sel: string; max: number }) => {
-      const el = document.querySelector(args.sel);
-      if (!el) return null;
-      const raw = (el as HTMLElement).innerText || el.textContent || '';
-      return raw.replace(/\n{3,}/g, '\n\n').trim().substring(0, args.max);
-    }, { sel: selector, max });
+    const read = (f: Frame, max: number) => f.evaluate(pageReadText, { sel: selector, max });
     // With `inFrame`: only the iframes it names. Without: the page, then its same-origin iframes (an iframe's text is not
     // in its parent's innerText), each in the room left and at most IFRAME_TEXT_CHARS; a cross-origin one is named, not read.
     const kids = await this.childFrames();
@@ -1361,6 +1379,7 @@ export class CDPDriver {
       foreign.size ? `[cross-origin iframe${foreign.size === 1 ? '' : 's'} not read: ${[...foreign].join(', ')}. To read one, pass frame:"<its origin>"]` : '',
     ].filter(Boolean).join('\n');
     if (own === null && !out) throw new Error(`element not found: "${selector}" in ${await this.searched(inFrame)}`);   // a miss is an error, not page content
+    if (own === '' && !out) out = '[page has no visible text yet]';   // an empty read is said, never filled with script text
     out = out.substring(0, maxLength);
     return notes ? `${out}\n\n${notes}` : out;
   }
