@@ -2,6 +2,14 @@
 
 All notable changes to Clawd Cursor will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **The macOS helper app quits when idle.** `ClawdCursorHost` (the 🐾 in the menu bar), started by `clawdcursor agent`,
+  kept running after the agent exited, until `clawdcursor stop`. It now quits after 10 minutes with no request and
+  starts again the next time it is needed. `clawdcursor stop` now quits it by its own bundle id
+  (`com.clawdcursor.helper`); the old id never matched, so stop waited 3 s and then killed it.
+
 ## [2.4.0] - 2026-12-03
 
 ### Security

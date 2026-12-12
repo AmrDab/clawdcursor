@@ -11,6 +11,35 @@ private let hostPort: UInt16 = {
     return 3848
 }()
 
+/// The host quits after this long with no request: whatever started it (an agent daemon, the type fallback) may be gone,
+/// and the next caller starts it again (ensureHostAppRunning). CLAWDCURSOR_HOST_IDLE_MS overrides the 10 minutes.
+private let idleLimit: TimeInterval = {
+    if let env = ProcessInfo.processInfo.environment["CLAWDCURSOR_HOST_IDLE_MS"], let ms = Double(env), ms > 0 {
+        return ms / 1000
+    }
+    return 10 * 60
+}()
+
+private let activityLock = NSLock()
+private var lastActivity = Date()
+
+private func touchActivity() {
+    activityLock.lock()
+    lastActivity = Date()
+    activityLock.unlock()
+}
+
+/// Exits while holding the lock, so a request either touched the clock first (no exit) or is never served (the caller's
+/// health check fails and it starts a new host).
+private func exitIfIdle() {
+    activityLock.lock()
+    if Date().timeIntervalSince(lastActivity) >= idleLimit {
+        NSLog("ClawdCursorHost idle for \(Int(idleLimit))s, exiting")
+        exit(0)
+    }
+    activityLock.unlock()
+}
+
 private func expectedToken() -> String? {
     let home = FileManager.default.homeDirectoryForCurrentUser
     let tokenPath = home.appendingPathComponent(".clawdcursor/host-token").path
@@ -153,9 +182,11 @@ private func startServer() throws {
     params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: hostPort)!)
     let listener = try NWListener(using: params)
     listener.newConnectionHandler = { conn in
+        touchActivity()
         conn.start(queue: .global())
         conn.receive(minimumIncompleteLength: 1, maximumLength: 1024 * 1024) { data, _, _, _ in
             let response = handleRequest(raw: data ?? Data())
+            touchActivity()   // a slow /rpc counts from its end
             conn.send(content: response, completion: .contentProcessed { _ in
                 conn.cancel()
             })
@@ -178,5 +209,6 @@ DispatchQueue.main.async {
     statusItem.button?.title = "🐾"
     statusItem.button?.toolTip = "ClawdCursor Host"
 }
+Timer.scheduledTimer(withTimeInterval: max(1, min(30, idleLimit / 2)), repeats: true) { _ in exitIfIdle() }
 
 app.run()
