@@ -6,7 +6,7 @@
  * send it as `Authorization: Bearer <token>`; the dashboard gets it as an httpOnly cookie when it loads `/`.
  */
 import type express from 'express';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs';
 import { randomBytes, timingSafeEqual } from 'crypto';
 import { DATA_DIR, TOKEN_PATH } from '../paths';
 import { e } from './format';
@@ -59,8 +59,11 @@ export function serverToken(): string {
 export function initServerToken(): string {
   SERVER_TOKEN = randomBytes(32).toString('hex');
   try {
-    if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true });
+    if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
     writeFileSync(TOKEN_PATH, SERVER_TOKEN, { encoding: 'utf-8', mode: 0o600 });
+    // `mode` only applies when the file is created. A token file left by an older version (or created
+    // under a loose umask) keeps its old permissions, so tighten it explicitly. No-op on Windows.
+    if (process.platform !== 'win32') chmodSync(TOKEN_PATH, 0o600);
   } catch (tokenErr) {
     console.warn(`${e('⚠', '[WARN]')} Could not write auth token file:`, (tokenErr as Error).message);
   }
