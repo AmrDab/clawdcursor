@@ -363,9 +363,10 @@ export class CDPDriver {
    *   there means 'dedicated'; any other port means we attached to a browser
    *   someone else put on the wire → 'attached'.
    * @param opts.quiet Do not log a failed attempt (a probe made on every browser read).
+   * @param opts.timeoutMs How long to wait for the browser to answer (default 15 s).
    * @returns true if connected successfully
    */
-  async connect(port?: number, opts: { quiet?: boolean } = {}): Promise<boolean> {
+  async connect(port?: number, opts: { quiet?: boolean; timeoutMs?: number } = {}): Promise<boolean> {
     const targetPort = port ?? this.cdpPort;
     // The test fence (core/fence.ts): only the agent's own port, never a browser the user put on the wire.
     const only = fenceCdpOnly(AGENT_CDP_PORT);
@@ -376,7 +377,7 @@ export class CDPDriver {
     try {
       this.browser = await chromium.connectOverCDP(
         `http://127.0.0.1:${targetPort}`,
-        { timeout: 15000 },
+        { timeout: opts.timeoutMs ?? 15000 },
       );
       this.ownsBrowser = true;
       this.connectionMode = targetPort === AGENT_CDP_PORT ? 'dedicated' : 'attached';
@@ -618,17 +619,18 @@ export class CDPDriver {
     console.log(`   🔌 CDPDriver: attached to existing page`);
   }
 
-  /** Check if we're connected and the page is still alive */
   /**
    * A browser read's way in when nothing is attached: one quiet attempt on AGENT_CDP_PORT, the agent's OWN browser (the
    * startup connect tries the user's port, so a browser already up on ours stays unattached until now). Never the user's
-   * port and never a launch, which is why attaching without being asked is safe.
+   * port and never a launch, which is why attaching without being asked is safe. A local browser answers in milliseconds:
+   * the short wait keeps a port held by something else from stalling every read for connect's full 15 s.
    */
   async attachOwn(): Promise<boolean> {
     if (await this.isConnected()) return true;
-    return this.connect(AGENT_CDP_PORT, { quiet: true });
+    return this.connect(AGENT_CDP_PORT, { quiet: true, timeoutMs: 3_000 });
   }
 
+  /** Check if we're connected and the page is still alive */
   async isConnected(): Promise<boolean> {
     if (!this.connected || !this.activePage) return false;
     try {

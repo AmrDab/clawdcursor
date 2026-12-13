@@ -23,6 +23,7 @@ import { buildUnifiedTools } from '../tools/projected/tools';
 import { classifyResult, renderResultLine } from '../core/result-codes';
 import { resultCallsAsProse } from '../tools/call-prose';
 import type { ToolContext } from '../tools/types';
+import type { AgentToolContext } from '../tools/projected/types';
 import { makeMockPlatform } from './helpers/mock-platform';
 
 /** A real driver; `agentPortAnswers` says whether a browser listens on the agent port. */
@@ -52,7 +53,7 @@ function ctxOf(cdp: CDPDriver): ToolContext {
 }
 
 const pageContext = (ctx: ToolContext) => getCompactTools().find(t => t.name === 'browser')!.handler({ action: 'page_context' }, ctx);
-const projectedRead = (ctx: ToolContext) => buildUnifiedTools().find(t => t.name === 'browser_read')!.execute({}, ctx);
+const projectedRead = (ctx: ToolContext) => buildUnifiedTools().find(t => t.name === 'browser_read')!.execute({}, ctx as unknown as AgentToolContext);
 
 describe('a browser read attaches to the agent\'s own browser', () => {
   it('not connected, agent port answers: page_context returns the page, connect(AGENT_CDP_PORT) only', async () => {
@@ -61,6 +62,8 @@ describe('a browser read attaches to the agent\'s own browser', () => {
     expect(r.isError).toBeFalsy();
     expect(r.text).toContain('INTERACTIVE ELEMENTS (1)');
     expect(connect.mock.calls.map(c => c[0])).toEqual([AGENT_CDP_PORT]);
+    // Quiet, and short: a port held by something else must not stall every read for connect's full 15 s.
+    expect(connect.mock.calls[0][1]).toEqual({ quiet: true, timeoutMs: 3_000 });
     expect(ensureConnected).not.toHaveBeenCalled();
   });
 
