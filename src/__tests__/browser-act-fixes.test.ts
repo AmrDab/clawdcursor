@@ -44,6 +44,7 @@ describe('browser type: a trailing newline presses Enter (#12)', () => {
   const ctxWith = (shown: object | null) => {
     const cdp = {
       isConnected: vi.fn(async () => true),
+      attachOwn: vi.fn(async () => true),
       typeInField: vi.fn(async () => ({ success: true, read: async () => shown })),
       pressKey: vi.fn(async () => ({ success: true })),
     };
@@ -158,7 +159,7 @@ describe('browser click text: exact, then prefix, then substring; visible and en
   });
 
   it('browser_click reports the element it hit', async () => {
-    const cdp = { isConnected: async () => true, clickByText: async () => ({ success: true, method: 'js.clickByText', clicked: '<button> "Search"' }) };
+    const cdp = { isConnected: async () => true, attachOwn: async () => true, clickByText: async () => ({ success: true, method: 'js.clickByText', clicked: '<button> "Search"' }) };
     const r = await agentTool('browser_click').execute({ text: 'search' }, { platform: {}, cdp } as any);
     expect(r.text).toContain(`hit "<button> 'Search'"`);
   });
@@ -167,6 +168,7 @@ describe('browser click text: exact, then prefix, then substring; visible and en
 describe('a selector that matches nothing is an error (#15)', () => {
   const missing = () => ({
     isConnected: async () => true,
+    attachOwn: async () => true,
     readText: async () => { throw new Error('element not found: "#nope" in the page'); },
     getPageContext: async () => '',
   });
@@ -192,6 +194,7 @@ describe('browser connect takes a port (#29)', () => {
       connect: vi.fn(connect),
       disconnect: vi.fn(async () => {}),
       isConnected: vi.fn(async () => connected),
+      attachOwn: vi.fn(async () => connected),
       getUrl: async () => 'https://app.example/', getTitle: async () => 'App',
       getConnectError: () => 'nothing listens on port 9222',
       getConnectionMode: () => 'attached',

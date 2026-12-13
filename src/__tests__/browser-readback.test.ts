@@ -13,7 +13,7 @@ const tool = (n: string) => getCdpTools().find(t => t.name === n)!;
 /** cdp_type, as agents get it: the agent-loop browser_type projected onto the MCP surface. */
 const cdpType = projectToToolDefinition(buildUnifiedTools().find(t => t.name === 'browser_type')!);
 const ctxWith = (cdp: object) => ({
-  cdp: { isConnected: vi.fn(async () => true), ...cdp },
+  cdp: { isConnected: vi.fn(async () => true), attachOwn: vi.fn(async () => true), ...cdp },
   platform: {}, desktop: {}, ensureInitialized: async () => {}, getMouseScaleFactor: () => 1, getScreenshotScaleFactor: () => 1,
 }) as any;
 const outcome = (r: { text: string; isError?: boolean }) => classifyResult(r.text, !!r.isError, true);

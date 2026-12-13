@@ -362,9 +362,10 @@ export class CDPDriver {
    *   only ever used by our own dedicated-profile launcher, so connecting
    *   there means 'dedicated'; any other port means we attached to a browser
    *   someone else put on the wire → 'attached'.
+   * @param opts.quiet Do not log a failed attempt (a probe made on every browser read).
    * @returns true if connected successfully
    */
-  async connect(port?: number): Promise<boolean> {
+  async connect(port?: number, opts: { quiet?: boolean } = {}): Promise<boolean> {
     const targetPort = port ?? this.cdpPort;
     // The test fence (core/fence.ts): only the agent's own port, never a browser the user put on the wire.
     const only = fenceCdpOnly(AGENT_CDP_PORT);
@@ -429,7 +430,7 @@ export class CDPDriver {
       console.log(`   🔌 CDPDriver: connected to "${title}" at ${this.activePage.url()}`);
       return true;
     } catch (err) {
-      console.log(`   ❌ CDPDriver: failed to connect to CDP port ${targetPort}: ${err}`);
+      if (!opts.quiet) console.log(`   ❌ CDPDriver: failed to connect to CDP port ${targetPort}: ${err}`);
       this.connectError = await whyNoCdp(targetPort, err);
       return false;
     }
@@ -618,6 +619,16 @@ export class CDPDriver {
   }
 
   /** Check if we're connected and the page is still alive */
+  /**
+   * A browser read's way in when nothing is attached: one quiet attempt on AGENT_CDP_PORT, the agent's OWN browser (the
+   * startup connect tries the user's port, so a browser already up on ours stays unattached until now). Never the user's
+   * port and never a launch, which is why attaching without being asked is safe.
+   */
+  async attachOwn(): Promise<boolean> {
+    if (await this.isConnected()) return true;
+    return this.connect(AGENT_CDP_PORT, { quiet: true });
+  }
+
   async isConnected(): Promise<boolean> {
     if (!this.connected || !this.activePage) return false;
     try {
