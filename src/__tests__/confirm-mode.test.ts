@@ -226,6 +226,43 @@ describe('confirm mode (#373)', () => {
     expect(sent).toEqual([]);
   });
 
+  it('a browser act by snapshot ref is checked on the ref\'s recorded and live names: a click or check on Pay is held, a fill is not', async () => {
+    process.env.CLAWD_CONFIRM = '1';
+    const sent: string[] = [];
+    const names: Record<string, string[]> = { e7: ['Pay', '', 'Pay now'], e8: ['', 'What is 7 × 6?', ''] };
+    const cdp = guardInputMethods({
+      getPage: () => ({ title: async () => 'Checkout' }),
+      async refName(ref: string) { return names[ref] ?? []; },
+      async refAct(ref: string, act: string, value?: string) { sent.push(`${act} ${ref}${value ? ` ${value}` : ''}`); return { success: true }; },
+    });
+    for (const act of ['click', 'check'] as const) {
+      const p = cdp.refAct('e7', act);
+      await flush();
+      expect(pauseGate.current()?.message).toMatch(/click "Pay" in "Checkout"/);
+      pauseGate.answer('end');
+      await expect(p).rejects.toThrow(/^not confirmed/);
+    }
+    // Enter or Space pressed into the Pay button activates it: held as a click on it.
+    for (const key of ['Enter', 'enter', 'Space', 'shift+Enter']) {
+      const p = cdp.refAct('e7', 'press', key);
+      await flush();
+      expect(pauseGate.current()?.message, key).toMatch(/click "Pay" in "Checkout"/);
+      pauseGate.answer('end');
+      await expect(p).rejects.toThrow(/^not confirmed/);
+    }
+    // A key that closes or submits is held by its keys; Enter into an element with no such name and a fill are not checked.
+    const k = cdp.refAct('e8', 'press', 'Control+Enter');
+    await flush();
+    expect(pauseGate.current()?.message).toMatch(/press "Control\+Enter"/);
+    pauseGate.answer('end');
+    await expect(k).rejects.toThrow(/^not confirmed/);
+    await cdp.refAct('e7', 'press', 'Tab');
+    await cdp.refAct('e8', 'fill', '42');
+    await cdp.refAct('e8', 'press', 'Enter');
+    await cdp.refAct('e8', 'click');
+    expect(sent).toEqual(['press e7 Tab', 'fill e8 42', 'press e8 Enter', 'click e8']);
+  });
+
   it('typed text with a key held is a press with it: key_down ctrl (cmd on macOS), then type "w" or a newline, is held', async () => {
     process.env.CLAWD_CONFIRM = '1';
     const { d, sent } = fakeDesktop();

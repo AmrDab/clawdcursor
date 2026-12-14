@@ -102,7 +102,7 @@ export const CUT_VALUE_NEXT_STEP =
  */
 export function cdpBrowserNextStep(mode: 'dedicated' | 'attached'): string {
   return '→ This is the browser clawdcursor is attached to over CDP: read and act on its page with ' +
-    'browser {"action":"page_context"} (interactive elements) · browser {"action":"read_text"} · browser {"action":"click"} — ' +
+    'browser {"action":"page_context"} (interactive elements) or browser {"action":"snapshot"} (every element with a ref, iframes too) · browser {"action":"read_text"} · browser {"action":"click"} — ' +
     'they see the whole page, whatever the accessibility tree shows.' +
     (mode === 'dedicated'
       ? " It is clawdcursor's own browser: don't restart it — clawdcursor switches its accessibility on itself."

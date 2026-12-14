@@ -2,6 +2,29 @@
 
 All notable changes to Clawd Cursor will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Browser snapshot with element refs.** `browser {"action":"snapshot"}` lists every control and heading of the page and of
+  all its iframes, cross-origin and out-of-process ones included (walked at once, each iframe within 3 s), one line each with
+  a short ref (`e12`), its role, its name, its value or state, and for a field with no name, or a name another field shares
+  ("Answer" once per part), the text around it: the question before it (`ctx:`), the unit after it (`after:`), its table row
+  and column (`row:` / `col:`), its placeholder. Answer options built from plain divs are listed as a group under their
+  question. A password, card or one-time-code field (an input, a `<select>` or an editable element) shows `(filled)` or
+  `(empty)` only: its value never leaves the page. `ref` works on `click`, `type`, `select_option`, `scroll` and `read_text`,
+  and on the new `check` (reads the state back; nothing is clicked when it is already right), `hover` and `press` (a key into
+  an element, or into the focused one: the compact browser tool had no key press; `ctrl+a`, `enter` and `mod+s` are taken as
+  the other tools take them). Refs are numbered across snapshots and resolve only in the latest one: a ref after a navigation
+  of the page or of its iframe (a hash change or pushState too), a new snapshot, or a re-render is refused at once as
+  `STALE_REF`, and nothing is done; the next step is a new snapshot, or for a ref of a replaced snapshot the refs of the
+  latest one. An element whose text the page rewrote since the snapshot is named by its text now in the result. An `offset`
+  above 0 pages through the last snapshot and `ref` scopes it to one element's subtree, both without replacing its refs
+  (without either, a new snapshot is taken); `limit` caps the lines; `frame` lists only the iframes it names. Targeting by
+  text, label and CSS selector is unchanged. Under confirm mode a click or check by ref on Send, Pay, Delete…, or Enter or
+  Space pressed into it, is held like a click by text. The server instructions point a web-page target with no name at the
+  snapshot before a screenshot. New granular tools: `cdp_snapshot`, `cdp_check`, `cdp_hover`, `cdp_press_key` (the
+  telemetry Worker needs a redeploy for their names).
+
 ## [2.4.0] - 2026-12-03
 
 ### Security

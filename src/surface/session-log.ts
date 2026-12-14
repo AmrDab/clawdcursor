@@ -31,7 +31,7 @@ const COORD_ACTIONS = new Set(['click', 'double_click', 'right_click', 'middle_c
   'move_relative', 'scroll', 'scroll_horizontal', 'drag', 'drag_path', 'mouse_down', 'mouse_up']);
 const NAME_ACTIONS = new Set(['invoke', 'smart_click', 'smart_type', 'set_value', 'toggle', 'select', 'expand',
   'collapse', 'focus_element', 'click_element']);
-const BLIND_OTHER = new Set(['ocr', 'clipboard_read', 'copy_all_text', 'page_context', 'read_text', 'list_tabs',
+const BLIND_OTHER = new Set(['ocr', 'clipboard_read', 'copy_all_text', 'page_context', 'snapshot', 'read_text', 'list_tabs',
   'list', 'active', 'screen_size', 'list_displays']);
 
 /** Classify a call on either the compact surface (tool + action) or a granular tool name. */
@@ -45,7 +45,7 @@ export function classifyCall(tool: string, action?: string): CallClass {
   }
   if (/^smart_(click|type)$/.test(t)) return 'act-name';
   if (t === 'computer' ? COORD_ACTIONS.has(a) : /^mouse_/.test(t)) return 'act-coords';
-  if (BLIND_OTHER.has(a) || /^(read_screen|ocr_|read_clipboard|copy_all_text|smart_read|compile_ui|find_|get_screen|cdp_page_context|cdp_read)/.test(t)) return 'blind';
+  if (BLIND_OTHER.has(a) || /^(read_screen|ocr_|read_clipboard|copy_all_text|smart_read|compile_ui|find_|get_screen|cdp_page_context|cdp_snapshot|cdp_read)/.test(t)) return 'blind';
   return 'act-other';
 }
 

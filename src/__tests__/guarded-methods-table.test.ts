@@ -11,8 +11,8 @@ const METHODS = [
   'mouseClick', 'mouseDoubleClick', 'mouseRightClick', 'mouseDown', 'mouseUp', 'mouseDrag', 'mouseScroll', 'mouseMove',
   'mouseMoveRelative', 'typeText', 'keyPress', 'keyDown', 'keyUp',
   'invokeElement', 'scrollIntoView', 'setWindowState', 'setWindowBounds', 'navigate', 'click', 'clickByText', 'typeInField',
-  'typeByLabel', 'focus', 'selectOption', 'pressKey', 'writeClipboard', 'evaluate', 'switchTab', 'launchApp', 'focusWindow',
-  'readClipboard', 'getUiTree',
+  'typeByLabel', 'focus', 'selectOption', 'pressKey', 'refAct', 'writeClipboard', 'evaluate', 'switchTab', 'launchApp', 'focusWindow',
+  'readClipboard', 'getUiTree', 'snapshot', 'readRef', 'refName',
 ];
 
 afterEach(() => setInputGuard(null));
@@ -58,6 +58,7 @@ describe('guarded methods', () => {
       focus             stop | Clicking
       selectOption      stop | Choosing an option
       pressKey          stop | Pressing keys
+      refAct            stop | Using the page
       writeClipboard    stop | -
       evaluate          stop | -
       switchTab         stop | -
@@ -65,6 +66,9 @@ describe('guarded methods', () => {
       focusWindow       stop | -
       readClipboard     - | -
       getUiTree         - | -
+      snapshot          - | -
+      readRef           - | -
+      refName           - | -
       "
     `);
   });

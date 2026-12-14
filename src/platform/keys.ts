@@ -185,3 +185,26 @@ export function modifierOf(token: string, platform: NodeJS.Platform = process.pl
   }
 }
 
+
+/** Playwright's own key names, found whatever their case ("arrowdown", "numpadenter"). */
+const PLAYWRIGHT_KEYS = new Map(['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'Insert', 'Home', 'End', 'PageUp', 'PageDown',
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Control', 'Shift', 'Alt', 'Meta', 'ControlOrMeta', 'NumpadEnter',
+  'CapsLock', 'ContextMenu', 'PrintScreen', 'Pause', 'ScrollLock', 'NumLock'].map(k => [k.toLowerCase(), k]));
+/** The canonical names above that Playwright spells another way. */
+const PLAYWRIGHT_NAME: Record<string, string> = { Return: 'Enter', Up: 'ArrowUp', Down: 'ArrowDown', Left: 'ArrowLeft', Right: 'ArrowRight', Super: 'Meta' };
+
+/**
+ * A key input as Playwright's keyboard.press takes it, one chord per press: the spellings agents are taught (ctrl+a, mod+s,
+ * enter, esc, down, cmd+w) become Playwright's (Control+a, ControlOrMeta+s, Enter, Escape, ArrowDown, Control+w on Windows).
+ * `mod` is ControlOrMeta, which Playwright resolves for the browser's own OS. A sequence ("Down Down Enter") is several chords.
+ */
+export function playwrightChords(input: string, platform: NodeJS.Platform = process.platform): string[] {
+  return comboSequence(input).map(chord => splitCombo(chord).map(k => {
+    const t = k.toLowerCase();
+    if (t === 'mod') return 'ControlOrMeta';
+    const own = PLAYWRIGHT_KEYS.get(t);
+    if (own) return own;
+    const n = normalizeKey(k, platform);
+    return PLAYWRIGHT_NAME[n] ?? n;
+  }).join('+'));
+}

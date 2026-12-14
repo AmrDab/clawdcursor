@@ -175,14 +175,15 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
           '(3) system ocr reads the screen when read_tree is empty. ' +
           'TO ACT: (1) accessibility invoke with name clicks an element, set_value types into a field; ' +
           '(2) if the name is not found, accessibility smart_click with target = the visible label; ' +
-          '(3) only for a target with no name and no text: computer screenshot, then computer click with x,y from that image. '
+          '(3) only for a target with no name and no text: on a web page (iframes too) browser snapshot, then act with its ref; ' +
+          'elsewhere computer screenshot, then computer click with x,y from that image. '
         : 'To minimize tokens, follow the cost-class prefix on each tool — ' +
           '[act] < [inspect] < [perceive-text] < [perceive-image]. ' +
           'For perception always escalate in this order: ' +
           '(1) read the accessibility tree ([perceive-text], cheapest — start here); ' +
           '(2) use OCR ([perceive-text]) when the tree is empty or sparse; ' +
           '(3) capture a screenshot ([perceive-image]) only as a last resort when both fail. ' +
-          'Prefer named-target actions (by a11y name) over pixel coordinates. ') +
+          'Prefer named-target actions (by a11y name) over pixel coordinates; on a web page, a target with no name: cdp_snapshot, then act with its ref. ') +
       // The OS is read once, here, when the server starts: the agent knows from its first message which keys to send.
       osKeysGuide() +
       'A surface with no names and no text (a drawing canvas, whiteboard, CAD viewport or map; read_tree says "Opaque area") ' +
@@ -227,8 +228,8 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
   // A CAD run (2026-11-16) made 73 coordinate clicks, ~58 on labelled buttons, and 7 accessibility calls: after 3 coordinate clicks with no
   // click by name since, say once that a label is pressed by name. A batch is act-other and is not counted.
   const COORD_CLICK_HINT = compact
-    ? '[clawdcursor] 3 clicks by coordinates and none by name. A button, tab, menu or field with a visible label: smart_click {"target":"<label>"} presses it with no screenshot; keep x,y for points with no label, like inside a canvas.'
-    : '[clawdcursor] 3 clicks by coordinates and none by name. A button, tab, menu or field with a visible label: smart_click {"target":"<label>"} presses it with no screenshot; keep x,y for points with no label, like inside a canvas.';
+    ? '[clawdcursor] 3 clicks by coordinates and none by name. A button, tab, menu or field with a visible label: smart_click {"target":"<label>"} presses it with no screenshot; on a web page, one with no label: browser {"action":"snapshot"}, then act with its ref; keep x,y for points with no label, like inside a canvas.'
+    : '[clawdcursor] 3 clicks by coordinates and none by name. A button, tab, menu or field with a visible label: smart_click {"target":"<label>"} presses it with no screenshot; on a web page, one with no label: cdp_snapshot, then act with its ref; keep x,y for points with no label, like inside a canvas.';
   let coordClicks = 0;
   let coordNudged = false;
   let blindFoundNothing = false;

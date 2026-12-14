@@ -46,7 +46,7 @@ export const COST_CLASS_BY_TOOL: Readonly<Record<string, ToolCostClass>> = {
   write_clipboard: 'act',
   // browser actions
   cdp_connect: 'act', cdp_click: 'act', cdp_type: 'act', cdp_select_option: 'act',
-  cdp_switch_tab: 'act', cdp_scroll: 'act',
+  cdp_switch_tab: 'act', cdp_scroll: 'act', cdp_check: 'act', cdp_hover: 'act', cdp_press_key: 'act',
   // orchestration verbs
   open_app: 'act', navigate_browser: 'act', wait: 'act',
   open_file: 'act', open_url: 'act', open_uri: 'act', relaunch_with_cdp: 'act',
@@ -75,7 +75,7 @@ export const COST_CLASS_BY_TOOL: Readonly<Record<string, ToolCostClass>> = {
   copy_all_text: 'perceive-text',
   session_report: 'inspect', telemetry_optout: 'inspect',
   smart_type: 'perceive-text', smart_click: 'perceive-text',
-  cdp_page_context: 'perceive-text', cdp_read_text: 'perceive-text',
+  cdp_page_context: 'perceive-text', cdp_read_text: 'perceive-text', cdp_snapshot: 'perceive-text',
   compile_ui: 'perceive-text',
   find_action_button: 'perceive-text', find_input_field: 'perceive-text',
 

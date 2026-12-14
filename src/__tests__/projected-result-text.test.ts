@@ -81,15 +81,15 @@ describe('projected browser tools name MCP tools in their results', () => {
     expect((await granular('cdp_click').handler({ text: 'OK' }, ctxWith(off))).text).toBe('cdp_click: not connected — call cdp_connect first.');
     expect((await granular('cdp_type').handler({ text: 'x', label: 'City' }, ctxWith(off))).text).toBe('cdp_type: not connected — call cdp_connect first.');
 
-    expect((await granular('cdp_click').handler({}, ctxWith(driver()))).text).toBe('cdp_click: provide text or selector.');
-    expect((await granular('cdp_click').handler({ text: 'OK' }, ctxWith(driver()))).text).toBe('cdp_click failed: no element with that text. Call cdp_page_context to see the actual elements, then retry.');
+    expect((await granular('cdp_click').handler({}, ctxWith(driver()))).text).toBe('cdp_click: provide text, selector or ref.');
+    expect((await granular('cdp_click').handler({ text: 'OK' }, ctxWith(driver()))).text).toBe('cdp_click failed: no element with that text. Call cdp_page_context or cdp_snapshot to see the actual elements, then retry (with ref).');
     expect((await granular('cdp_click').handler({ selector: '#ok' }, ctxWith(driver()))).text).toMatch(/^cdp_click: clicked #ok \(selector\)/);
 
-    expect((await granular('cdp_type').handler({ text: 'x' }, ctxWith(driver()))).text).toBe('cdp_type: provide selector or label.');
+    expect((await granular('cdp_type').handler({ text: 'x' }, ctxWith(driver()))).text).toBe('cdp_type: provide selector, label or ref.');
     expect((await granular('cdp_type').handler({ text: 'x', label: 'City' }, ctxWith(driver()))).text).toBe('cdp_type failed: no field with that label');
 
     const viaCompact = await compact('browser').handler({ action: 'click', text: 'OK' }, ctxWith(driver()));
-    expect(viaCompact.text).toMatchInlineSnapshot(`"browser {"action":"click"} failed: no element with that text. Call browser {"action":"page_context"} to see the actual elements, then retry."`);
+    expect(viaCompact.text).toMatchInlineSnapshot(`"browser {"action":"click"} failed: no element with that text. Call browser {"action":"page_context"} or browser {"action":"snapshot"} to see the actual elements, then retry (with ref)."`);
   });
 
   it('read_screen on the browser clawdcursor drives over CDP points at the browser tools', async () => {
@@ -98,12 +98,12 @@ describe('projected browser tools name MCP tools in their results', () => {
     const r = await granular('read_screen').handler({ processId: 4242 }, ctxWith(driver({ getConnectionMode: () => 'attached' })));
     expect(r.text).toMatchInlineSnapshot(`
       "(empty a11y tree — app may be custom-canvas)
-      → This is the browser clawdcursor is attached to over CDP: read and act on its page with browser {"action":"page_context"} (interactive elements) · browser {"action":"read_text"} · browser {"action":"click"} — they see the whole page, whatever the accessibility tree shows."
+      → This is the browser clawdcursor is attached to over CDP: read and act on its page with browser {"action":"page_context"} (interactive elements) or browser {"action":"snapshot"} (every element with a ref, iframes too) · browser {"action":"read_text"} · browser {"action":"click"} — they see the whole page, whatever the accessibility tree shows."
     `);
     const viaCompact = await compact('accessibility').handler({ action: 'read_tree', processId: 4242 }, ctxWith(driver({ getConnectionMode: () => 'attached' })));
     expect(viaCompact.text).toMatchInlineSnapshot(`
       "(empty a11y tree — app may be custom-canvas)
-      → This is the browser clawdcursor is attached to over CDP: read and act on its page with browser {"action":"page_context"} (interactive elements) · browser {"action":"read_text"} · browser {"action":"click"} — they see the whole page, whatever the accessibility tree shows."
+      → This is the browser clawdcursor is attached to over CDP: read and act on its page with browser {"action":"page_context"} (interactive elements) or browser {"action":"snapshot"} (every element with a ref, iframes too) · browser {"action":"read_text"} · browser {"action":"click"} — they see the whole page, whatever the accessibility tree shows."
     `);
   });
 

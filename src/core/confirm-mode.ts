@@ -13,6 +13,7 @@
  *    them (the bridges match part of a name: "Sen" presses Send). By coordinates: the smallest button, link, menu item,
  *    list item or tab under the point in the window in front (text, a document, a field or the window is not pressed);
  *  - a browser click on such an element: the element the selector picks, or the buttons and links whose text has the text;
+ *    by snapshot ref, a click, a check, or Enter or Space pressed into it;
  *  - the keys alt+f4, mod+w, mod+q, mod+enter, shift+delete, also built from keys held with key_down, and typed text while
  *    a key is held (key_down ctrl, then type "w");
  *  - closing a window.
@@ -156,6 +157,20 @@ async function consequential(method: string, args: unknown[], held: string[], ta
       const page = (target as { getPage?: () => Page | null } | undefined)?.getPage?.() ?? null;
       const label = [a, ...(page ? await pageNames(page, method === 'click', String(a)) : [])].find(labelled);
       return label ? { ...press(label as string), where: page ? await page.title().catch(() => undefined) : undefined } : null;
+    }
+    // A browser act on a snapshot ref (cdp-driver.ts refAct): a key press by its keys; a click or a check by the ref's
+    // recorded name and the element's live text, so a page cannot rename the node after the snapshot. Enter or Space
+    // pressed into a ref activates that element as a click does: checked as a click.
+    case 'refAct': {
+      const act = args[1];
+      if (act === 'press' && consequentialCombo(args[2], held)) return { what: `press ${quote(String(args[2]))}` };
+      const activates = act === 'press' && String(args[2] ?? '').trim().replace(/\s*\+\s*/g, '+').split(/\s+/)
+        .some(chord => /^(?:enter|return|numpadenter|space|spacebar)$/i.test(chord.split('+').filter(Boolean).pop() ?? ''));
+      if (!activates && !['click', 'check', 'uncheck'].includes(String(act))) return null;
+      const cdp = target as { refName?: (ref: string) => Promise<string[]>; getPage?: () => Page | null } | undefined;
+      const label = (await cdp?.refName?.(String(a)).catch(() => [] as string[]) ?? []).find(labelled);
+      const page = cdp?.getPage?.() ?? null;
+      return label ? { ...press(label), where: page ? await page.title().catch(() => undefined) : undefined } : null;
     }
     case 'setWindowState': {
       const q = (args[1] ?? {}) as { title?: string; processName?: string };

@@ -349,6 +349,7 @@ export const FENCE_POLICY: Readonly<Record<string, FenceKind>> = {
   // The browser driver (the fixture's own browser, by port). Script injection is refused: a script can forge anything.
   cdp_connect: 'cdp', cdp_page_context: 'cdp', cdp_read_text: 'cdp', cdp_click: 'cdp', cdp_type: 'cdp', cdp_select_option: 'cdp',
   cdp_wait_for_selector: 'cdp', cdp_list_tabs: 'cdp', cdp_switch_tab: 'cdp', cdp_scroll: 'cdp',
+  cdp_snapshot: 'cdp', cdp_check: 'cdp', cdp_hover: 'cdp', cdp_press_key: 'cdp',
   cdp_evaluate: 'refuse',
 
   // Reads of one window. The window list inside read_screen comes from the platform adapter, which lists fenced windows only.

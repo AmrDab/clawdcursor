@@ -43,6 +43,7 @@ import { effectLine, windowChange, type WindowRead } from '../../core/effect';
 import { missText, structuredMissFields, untrusted, targetOf, targetText } from '../../core/miss-text';
 import { sleep } from '../../sleep';
 import { withGuideHint } from '../../core/guides/hint';
+import { refWho, refConflict, refArg } from '../../platform/cdp-snapshot';
 
 /** a11y_get_value returns a value whole up to this size (a long document, not a whole book). */
 const GET_VALUE_MAX = 20_000;
@@ -93,6 +94,11 @@ const FRAME_ARG = {
     + 'and a match found only in a cross-origin iframe is refused, naming its origin.',
 };
 const frameArg = (args: Record<string, unknown>) => (typeof args.frame === 'string' && args.frame.trim()) || undefined;
+/** The browser tools' `ref` argument: an element from the latest cdp_snapshot. */
+const REF_ARG = {
+  type: 'string',
+  description: 'The element\'s ref from the latest cdp_snapshot (e.g. "e12"), instead of text, selector or label: it reaches a field with no name and one inside any iframe. Refs last until the next snapshot or navigation.',
+};
 
 export function buildUnifiedTools(): UnifiedTool[] {
   const tools: UnifiedTool[] = [
@@ -1492,30 +1498,39 @@ export function buildUnifiedTools(): UnifiedTool[] {
     },
     {
       name: 'browser_click',
-      description: 'Click a page element by visible text or CSS selector (DOM click — no coordinates). Requires cdp_connect first.',
+      description: 'Click a page element by visible text, CSS selector, or its ref from cdp_snapshot (DOM click — no coordinates). Requires cdp_connect first.',
       inputSchema: {
         type: 'object',
         properties: {
           text: { type: 'string', description: 'Visible text of the element to click (preferred).' },
           selector: { type: 'string', description: 'CSS selector (alternative to text).' },
           frame: FRAME_ARG,
+          ref: REF_ARG,
         },
         additionalProperties: false,
       },
       changesScreen: true,
       async execute(args, ctx) {
         if (!ctx.cdp || !(await ctx.cdp.isConnected())) return { success: false, text: 'cdp_click: not connected — call cdp_connect first.' };
+        const ref = refArg(args);
+        if (ref) {
+          const conflict = refConflict(args, ['text', 'selector', 'frame']);
+          if (conflict) return { success: false, isError: true, text: conflict };
+          const r = await ctx.cdp.refAct(ref, 'click');
+          if (!r.success) return { success: false, text: String(r.error) };
+          return { success: true, text: `Clicked ${refWho(r.target, ref)} (browser)${r.frame ? ` in iframe ${quoteScreenText(r.frame)}` : ''}${r.value ? `: now ${r.value}` : ''}` };
+        }
         const text = typeof args.text === 'string' ? args.text.trim() : '';
         const selector = typeof args.selector === 'string' ? args.selector.trim() : '';
-        if (!text && !selector) return { success: false, isError: true, text: 'cdp_click: provide text or selector.' };
+        if (!text && !selector) return { success: false, isError: true, text: 'cdp_click: provide text, selector or ref.' };
         const frame = frameArg(args);
         const r = text ? await ctx.cdp.clickByText(text, Infinity, frame) : await ctx.cdp.click(selector, frame);
-        return r.success ? { success: true, text: `cdp_click: clicked ${text ? `"${text}"` : selector} (${r.method})${r.clicked ? `: hit ${quoteScreenText(r.clicked)}` : ''}${r.frame ? ` in iframe ${quoteScreenText(r.frame)}` : ''}` } : { success: false, text: `cdp_click failed: ${r.error}. Call cdp_page_context to see the actual elements, then retry.` };
+        return r.success ? { success: true, text: `cdp_click: clicked ${text ? `"${text}"` : selector} (${r.method})${r.clicked ? `: hit ${quoteScreenText(r.clicked)}` : ''}${r.frame ? ` in iframe ${quoteScreenText(r.frame)}` : ''}` } : { success: false, text: `cdp_click failed: ${r.error}. Call cdp_page_context or cdp_snapshot to see the actual elements, then retry (with ref).` };
       },
     },
     {
       name: 'browser_type',
-      description: 'Type text into a page input by CSS selector or associated label (DOM input — no coordinates). Requires cdp_connect first.',
+      description: 'Type text into a page input by CSS selector, associated label, or its ref from cdp_snapshot (DOM input — no coordinates). Requires cdp_connect first.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1523,6 +1538,7 @@ export function buildUnifiedTools(): UnifiedTool[] {
           selector: { type: 'string', description: 'CSS selector for the input.' },
           label: { type: 'string', description: 'Label text associated with the input (alternative to selector).' },
           frame: FRAME_ARG,
+          ref: REF_ARG,
         },
         required: ['text'],
         additionalProperties: false,
@@ -1534,9 +1550,24 @@ export function buildUnifiedTools(): UnifiedTool[] {
         const raw = String(args.text ?? '');
         const enter = /\r?\n$/.test(raw);
         const text = enter ? raw.replace(/\r?\n$/, '') : raw;
+        const ref = refArg(args);
+        if (ref) {
+          const conflict = refConflict(args, ['selector', 'label', 'frame']);
+          if (conflict) return { success: false, isError: true, text: conflict };
+          const r = await ctx.cdp.refAct(ref, 'fill', text);
+          if (!r.success) return { success: false, text: String(r.error) };
+          // Read back as every set is (#399); Enter, as below, only after a read-back that did not fail, into the same element.
+          const where = ` (browser ${r.target?.ref ?? ref})${r.frame ? ` in iframe ${quoteScreenText(r.frame)}` : ''}`;
+          const verdict = setVerdict(await readBackTyped(async () => r.read?.() ?? null, text, { whole: true }), text, r.target?.name || r.target?.ref || ref, where);
+          if (!enter) return verdict;
+          if (!verdict.success) return { ...verdict, text: `${verdict.text} Enter was NOT pressed.` };
+          const key = await ctx.cdp.refAct(ref, 'press', 'Enter');
+          if (!key.success) return { success: false, text: `${verdict.text} Enter failed: ${key.error}` };
+          return { ...verdict, text: `${verdict.text} Then pressed Enter.` };
+        }
         const selector = typeof args.selector === 'string' ? args.selector.trim() : '';
         const label = typeof args.label === 'string' ? args.label.trim() : '';
-        if (!selector && !label) return { success: false, isError: true, text: 'cdp_type: provide selector or label.' };
+        if (!selector && !label) return { success: false, isError: true, text: 'cdp_type: provide selector, label or ref.' };
         const frame = frameArg(args);
         const r = label ? await ctx.cdp.typeByLabel(label, text, frame) : await ctx.cdp.typeInField(selector, text, frame);
         if (!r.success) return { success: false, text: `cdp_type failed: ${r.error}` };

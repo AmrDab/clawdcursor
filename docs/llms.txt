@@ -14,7 +14,9 @@ and a screenshot only as a last resort, for a target with no name and no visible
 text. A page already open in the user's own browser is read the same way. For web
 work of your own, `browser navigate` opens clawdcursor's own Chrome/Edge window
 (separate profile, so sites may be signed out) and connects; `browser read_text`,
-`click` and `type` then work on that page through Playwright over CDP. Act on
+`click` and `type` then work on that page through Playwright over CDP. A field with
+no label, or one inside an iframe: `browser snapshot` gives every element a ref
+(e12) to pass to click / type / select_option / check / press. Act on
 elements by name; a coordinate click is the fallback. Pass `expect` on an action
 that matters and the call re-reads the screen and reports a DEVIATION instead of a
 hollow "success"; every result ends with a status line (confirmed | unverified |
@@ -121,11 +123,11 @@ clawdcursor never runs a model.
 - accessibility — drive UI by element name; compile a fused el_NN UI map and act on {element_id, snapshot_id} (survives layout shifts)
 - system — page text (copy_all_text; find for one value in a long page), OCR, clipboard, shortcuts and app guides, webview detection, pause_for_user (hand the desktop to the user at a roadblock)
 - window — list, focus, resize, close windows; open apps, files and URLs
-- browser — Chrome DevTools Protocol for browsers and Electron / WebView2 apps
+- browser — Chrome DevTools Protocol for browsers and Electron / WebView2 apps; snapshot gives every element of the page and its iframes a ref
 - computer — raw keyboard and mouse (type, keys, scroll, drag); click x,y and screenshot are the last resort
 - batch — run a guarded sequence of the above in one call
 
-90 granular tools (one schema per action) are available by omitting `--compact`
+94 granular tools (one schema per action) are available by omitting `--compact`
 (granular is the default surface) — enumerate them with `tools/list` on either
 transport, if your runtime needs every primitive as a top-level tool.
 
