@@ -151,9 +151,10 @@ const RULES: Rule[] = [
     hint: 'fix the arguments; nothing ran' },
   { code: 'TIMEOUT', outcome: 'failed', test: /timed out|PSRunner timeout|ETIMEDOUT/i,
     hint: 'the app may be busy; read the screen again, then retry once', next: REREAD },
-  // MCP's navigate attaches by itself.
+  // A browser read tries the agent's own browser first (attachOwn), so this means there is none to attach to yet. `connect`
+  // attaches to it or launches it; no URL is needed (navigate attaches by itself too, but a caller with no URL gives up).
   { code: 'NOT_CONNECTED', outcome: 'failed', test: /not connected|no browser (?:is )?connected|ECONNREFUSED/i,
-    hint: 'no browser session', next: { mcp: 'browser {"action":"navigate","url":"<url>"}' } },
+    hint: 'no browser session', next: { mcp: 'browser {"action":"connect"}' } },
   // The element WAS found; this verb does not apply to it ("TogglePattern not supported", "element cannot expand or collapse").
   // Before NOT_FOUND: an invoke miss is worded "missed — <reason>", and the reason decides which of the two it is.
   // Found, but the element is switched off: no verb and no click at its bounds will do anything.

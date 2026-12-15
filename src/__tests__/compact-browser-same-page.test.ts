@@ -79,6 +79,7 @@ function fakeDriver(mode: 'dedicated' | 'attached' = 'dedicated') {
   const drv = {
     st,
     isConnected: vi.fn(async () => st.connected),
+    attachOwn: vi.fn(async () => st.connected),
     connect: vi.fn(async () => false),
     disconnect: vi.fn(async () => { st.connected = false; }),
     ensureConnected: vi.fn(async () => {

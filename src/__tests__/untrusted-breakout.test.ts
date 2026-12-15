@@ -139,7 +139,7 @@ describe('tools that return page, document or clipboard text', () => {
     expectContained(r.text);
   });
 
-  const cdpCtx = (cdp: Record<string, unknown>) => ({ ensureInitialized: async () => {}, cdp: { isConnected: async () => true, ...cdp } }) as unknown as ToolContext;
+  const cdpCtx = (cdp: Record<string, unknown>) => ({ ensureInitialized: async () => {}, cdp: { isConnected: async () => true, attachOwn: async () => true, ...cdp } }) as unknown as ToolContext;
 
   it('cdp_read_text', async () => {
     expectContained((await tool(getCdpTools(), 'cdp_read_text').handler({}, cdpCtx({ readText: async () => PAGE }))).text);

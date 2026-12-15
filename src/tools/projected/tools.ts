@@ -1480,7 +1480,7 @@ export function buildUnifiedTools(): UnifiedTool[] {
       },
       changesScreen: false,
       async execute(args, ctx) {
-        if (!ctx.cdp || !(await ctx.cdp.isConnected())) return { success: false, text: 'cdp_page_context: not connected — call cdp_connect first.' };
+        if (!ctx.cdp || !(await ctx.cdp.attachOwn())) return { success: false, text: 'cdp_page_context: not connected — call cdp_connect first.' };
         const selector = typeof args.selector === 'string' ? args.selector.trim() : '';
         const frame = frameArg(args);
         let text: string;
@@ -1507,7 +1507,7 @@ export function buildUnifiedTools(): UnifiedTool[] {
       },
       changesScreen: true,
       async execute(args, ctx) {
-        if (!ctx.cdp || !(await ctx.cdp.isConnected())) return { success: false, text: 'cdp_click: not connected — call cdp_connect first.' };
+        if (!ctx.cdp || !(await ctx.cdp.attachOwn())) return { success: false, text: 'cdp_click: not connected — call cdp_connect first.' };
         const text = typeof args.text === 'string' ? args.text.trim() : '';
         const selector = typeof args.selector === 'string' ? args.selector.trim() : '';
         if (!text && !selector) return { success: false, isError: true, text: 'cdp_click: provide text or selector.' };
@@ -1532,7 +1532,7 @@ export function buildUnifiedTools(): UnifiedTool[] {
       },
       changesScreen: true,
       async execute(args, ctx) {
-        if (!ctx.cdp || !(await ctx.cdp.isConnected())) return { success: false, text: 'cdp_type: not connected — call cdp_connect first.' };
+        if (!ctx.cdp || !(await ctx.cdp.attachOwn())) return { success: false, text: 'cdp_type: not connected — call cdp_connect first.' };
         // A trailing newline means Enter, as in computer type: fill the field, then press it (never type the newline into the field).
         const raw = String(args.text ?? '');
         const enter = /\r?\n$/.test(raw);

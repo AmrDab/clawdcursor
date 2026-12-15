@@ -19,6 +19,7 @@ const AGENT_LOOP_NAMES = /\b(browser_(connect|navigate|read|click|type)|read_tex
 function driver(over: Record<string, unknown> = {}) {
   return {
     isConnected: vi.fn(async () => true),
+    attachOwn: vi.fn(async () => true),
     ensureConnected: vi.fn(async () => true),
     getConnectError: () => 'port 9222 refused',
     getConnectionMode: () => 'dedicated',
@@ -76,7 +77,7 @@ describe('projected browser tools name MCP tools in their results', () => {
   });
 
   it('cdp_page_context, cdp_click, cdp_type', async () => {
-    const off = driver({ isConnected: vi.fn(async () => false) });
+    const off = driver({ isConnected: vi.fn(async () => false), attachOwn: vi.fn(async () => false) });
     expect((await granular('cdp_page_context').handler({}, ctxWith(off))).text).toBe('cdp_page_context: not connected — call cdp_connect first.');
     expect((await granular('cdp_click').handler({ text: 'OK' }, ctxWith(off))).text).toBe('cdp_click: not connected — call cdp_connect first.');
     expect((await granular('cdp_type').handler({ text: 'x', label: 'City' }, ctxWith(off))).text).toBe('cdp_type: not connected — call cdp_connect first.');
@@ -112,7 +113,7 @@ describe('projected browser tools name MCP tools in their results', () => {
       (await granular('cdp_connect').handler({}, ctxWith(null))).text,
       (await granular('cdp_connect').handler({}, ctxWith(driver()))).text,
       (await granular('cdp_click').handler({ text: 'OK' }, ctxWith(driver()))).text,
-      (await granular('cdp_page_context').handler({}, ctxWith(driver({ isConnected: vi.fn(async () => false) })))).text,
+      (await granular('cdp_page_context').handler({}, ctxWith(driver({ isConnected: vi.fn(async () => false), attachOwn: vi.fn(async () => false) })))).text,
     ];
     for (const t of texts) expect(t).not.toMatch(AGENT_LOOP_NAMES);
   });

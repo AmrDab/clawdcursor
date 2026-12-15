@@ -17,6 +17,7 @@ function mockCdp(overrides: Partial<Record<string, any>> = {}) {
   return {
     ensureConnected: vi.fn(async () => true),
     isConnected: vi.fn(async () => true),
+    attachOwn: vi.fn(async () => true),
     getUrl: vi.fn(async () => 'https://www.youtube.com/'),
     getTitle: vi.fn(async () => 'YouTube'),
     navigate: vi.fn(async (url: string) => ({ success: true, method: 'goto', value: url })),
@@ -76,7 +77,7 @@ describe('browser_connect', () => {
 
 describe('browser_read / click / type', () => {
   it('every browser_* action refuses (no throw) when not connected → tells model to connect', async () => {
-    const cdp = mockCdp({ isConnected: vi.fn(async () => false) });
+    const cdp = mockCdp({ isConnected: vi.fn(async () => false), attachOwn: vi.fn(async () => false) });
     for (const name of ['browser_read', 'browser_click', 'browser_type']) {
       const args = name === 'browser_type' ? { text: 'x', selector: '#a' } : name === 'browser_click' ? { text: 'x' } : {};
       const r = await tool(name).execute(args, ctx(cdp));

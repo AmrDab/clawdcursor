@@ -29,7 +29,7 @@ export function getCdpTools(): ToolDefinition[] {
       category: 'browser',
       safetyTier: 0,
       handler: async ({ selector, maxLength, frame }, ctx) => {
-        if (!(await ctx.cdp.isConnected())) return { text: 'Not connected to CDP. Call cdp_connect first.', isError: true };
+        if (!(await ctx.cdp.attachOwn())) return { text: 'Not connected to CDP. Call cdp_connect first.', isError: true };
         let text: string;
         try {
           text = await ctx.cdp.readText(selector ?? 'body', maxLength ?? 3000, frame);
@@ -51,7 +51,7 @@ export function getCdpTools(): ToolDefinition[] {
       category: 'browser',
       safetyTier: 1,
       handler: async ({ selector, value, frame }, ctx) => {
-        if (!(await ctx.cdp.isConnected())) return { text: 'Not connected to CDP. Call cdp_connect first.', isError: true };
+        if (!(await ctx.cdp.attachOwn())) return { text: 'Not connected to CDP. Call cdp_connect first.', isError: true };
         const result = await ctx.cdp.selectOption(selector, value, frame);
         if (!result.success) return { text: `Select failed: ${result.error}`, isError: true };
         const v = shownResult(await result.read?.(), String(value), String(selector));   // the chosen option, read back (#399)
@@ -69,7 +69,7 @@ export function getCdpTools(): ToolDefinition[] {
       safetyTier: 1,
       destructive: true,
       handler: async ({ javascript }, ctx) => {
-        if (!(await ctx.cdp.isConnected())) return { text: 'Not connected to CDP. Call cdp_connect first.', isError: true };
+        if (!(await ctx.cdp.attachOwn())) return { text: 'Not connected to CDP. Call cdp_connect first.', isError: true };
         try {
           const result = await ctx.cdp.evaluate(javascript);
           const text = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
@@ -92,7 +92,7 @@ export function getCdpTools(): ToolDefinition[] {
       category: 'browser',
       safetyTier: 0,
       handler: async ({ selector, timeout, frame }, ctx) => {
-        if (!(await ctx.cdp.isConnected())) return { text: 'Not connected to CDP. Call cdp_connect first.', isError: true };
+        if (!(await ctx.cdp.attachOwn())) return { text: 'Not connected to CDP. Call cdp_connect first.', isError: true };
         const result = await timeWait<any>(() => ctx.cdp.waitForSelector(selector, timeout ?? 10000, frame));
         return { text: result.success ? `Element "${selector}" found${result.frame ? ` in iframe ${quoteScreenText(result.frame)}` : ''}` : `Wait failed: ${result.error}`, isError: !result.success };
       },
@@ -135,7 +135,7 @@ export function getCdpTools(): ToolDefinition[] {
       category: 'browser',
       safetyTier: 1,
       handler: async ({ target }, ctx) => {
-        if (!(await ctx.cdp.isConnected())) return { text: 'Not connected to CDP. Call cdp_connect first.', isError: true };
+        if (!(await ctx.cdp.attachOwn())) return { text: 'Not connected to CDP. Call cdp_connect first.', isError: true };
         const ok = await ctx.cdp.switchTab(target);
         if (ok) {
           const url = await ctx.cdp.getUrl();
@@ -156,7 +156,7 @@ export function getCdpTools(): ToolDefinition[] {
       category: 'browser',
       safetyTier: 1,
       handler: async ({ direction, amount }, ctx) => {
-        if (!(await ctx.cdp.isConnected())) return { text: 'Not connected to CDP. Call cdp_connect first.', isError: true };
+        if (!(await ctx.cdp.attachOwn())) return { text: 'Not connected to CDP. Call cdp_connect first.', isError: true };
         const pixels = (amount ?? 500) * (direction === 'down' ? 1 : -1);
         await ctx.cdp.evaluate(`window.scrollBy(0, ${pixels})`);
         return { text: `Scrolled ${direction} by ${Math.abs(pixels)} pixels` };
