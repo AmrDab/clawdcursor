@@ -585,13 +585,18 @@ export class CDPDriver {
    * apps. Page.bringToFront only selects the tab; the window is raised through
    * the platform adapter by the connected browser's pid, since the user's own
    * Chrome and the agent's can run side by side. Never throws: a failed raise
-   * must not fail the navigation.
+   * must not fail the navigation. Skipped after the user's Stop, or unless they have been quiet for 3 s, as for any window raise.
    */
   private async raiseWindow(pg: Page): Promise<void> {
     try {
       // A pause that came up while the page loaded has the user's keyboard (its reply box): never raise over it.
       const [{ pauseGate }, { foreignOverlayState }] = await Promise.all([import('../core/pause-gate'), import('../core/overlay-state')]);
       if (pauseGate.current() || foreignOverlayState().paused) return;
+      const { isStopped, userQuietForFront } = await import('../core/control');
+      if (isStopped() || !(await userQuietForFront())) {
+        console.warn('   ⚠️ CDPDriver: not raising the browser window (the user pressed Stop or is using the keyboard or mouse)');
+        return;
+      }
       await pg.bringToFront();
       const pid = await this.getBrowserPid();
       if (pid === null) return;

@@ -240,6 +240,11 @@ async function userIsIdle(quietMs = turnTiming.idleMs): Promise<boolean> {
   return last <= ownInputAt() + OWN_SLACK_MS;
 }
 
+/** Has the user been quiet long enough to bring a window to the front (turnTiming.frontQuietMs)? Unreadable: yes, as in userIsIdle. */
+export function userQuietForFront(): Promise<boolean> {
+  return userIsIdle(turnTiming.frontQuietMs);
+}
+
 /** No input from the user since the agent's own last input: the OS's last-input tick is still the one that input left. */
 async function untouchedSinceOwnInput(): Promise<boolean> {
   const [i, base] = await Promise.all([readIdle().catch(() => null), ownBase]);
