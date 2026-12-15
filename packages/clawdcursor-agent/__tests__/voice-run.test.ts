@@ -100,7 +100,7 @@ describe('clawdcursor voice', () => {
   it('without the packages or models and no terminal it prints how to get them and does not load anything', async () => {
     const r = rig({ ready: false });
     expect((await runVoice({}, ctx(r.dataDir), r.deps)).exitCode).toBe(1);
-    expect(r.lines.join('\n')).toMatch(/npm install --prefix/);
+    expect(r.lines.join('\n')).toMatch(/npm ci --prefix/);
     expect(r.load).not.toHaveBeenCalled();
     r.cleanup();
   });

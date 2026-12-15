@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { PARAKEET, PARAKEET_DIR, SILERO, downloadAsset, fetchModels, missingModels, modelPaths, modelsDir, type ModelAsset } from '../src/voice/models';
-import { VOICE_PACKAGES, depsDir, ensureVoiceModels, ensureVoicePackages, installArgs, installCommandText, missingPackages, unsupportedReason, type SetupDeps } from '../src/voice/setup';
+import { LOCK_DIR, VOICE_PACKAGES, depsDir, ensureVoiceModels, ensureVoicePackages, installArgs, installCommandText, missingPackages, unsupportedReason, type SetupDeps } from '../src/voice/setup';
 
 let dataDir: string;
 beforeEach(() => { dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-setup-')); });
@@ -20,7 +20,7 @@ function deps(o: { isTTY: boolean; answer?: boolean; npmExit?: number; installs?
     ask: async q => { asked.push(q); return o.answer ?? false; },
     npm: async args => {
       npmCalls.push(args);
-      if (o.installs !== false) for (const spec of args.filter(a => /^[a-z-]+@\d/.test(a))) plantPkg(spec.slice(0, spec.lastIndexOf('@')), spec.slice(spec.lastIndexOf('@') + 1));
+      if (o.installs !== false) plantAll();
       return o.npmExit ?? 0;
     },
     fetch: fetchSpy as never, extract: o.extract,
@@ -71,8 +71,8 @@ describe('speech packages: ask before installing', () => {
     expect(await ensureVoicePackages(m.d, false)).toBe(1);
     expect(m.npmCalls).toEqual([]);
     expect(m.asked).toEqual([]);
-    const specs = Object.entries(VOICE_PACKAGES).map(([p, v]) => `${p}@${v}`);
-    expect(m.text()).toContain(installCommandText(specs, dataDir));
+    expect(m.text()).toContain(installCommandText(dataDir));
+    expect(m.text()).toMatch(/npm ci --prefix .* --ignore-scripts --no-audit --no-fund/);
     expect(m.text()).toContain(depsDir(dataDir));
   });
   it('in a terminal a no installs nothing', async () => {
@@ -82,14 +82,22 @@ describe('speech packages: ask before installing', () => {
     expect(m.asked[0]).toMatch(/\[y\/N\]/);
     expect(m.npmCalls).toEqual([]);
   });
-  it('a yes installs into the voice folder with install scripts off, pinned', async () => {
+  it('a yes copies the shipped lockfiles into the voice folder and runs npm ci there, install scripts off', async () => {
     const m = deps({ isTTY: true, answer: true });
     expect(await ensureVoicePackages(m.d, false)).toBe('ready');
-    expect(m.npmCalls).toHaveLength(1);
-    expect(m.npmCalls[0]).toEqual(installArgs(Object.entries(VOICE_PACKAGES).map(([p, v]) => `${p}@${v}`), dataDir));
+    expect(m.npmCalls).toEqual([installArgs(dataDir)]);
+    expect(m.npmCalls[0].slice(0, 1)).toEqual(['ci']);
     expect(m.npmCalls[0]).toContain('--ignore-scripts');
-    expect(m.npmCalls[0]).toContain('--save-exact');
     expect(m.npmCalls[0][m.npmCalls[0].indexOf('--prefix') + 1]).toBe(depsDir(dataDir));
+    for (const f of ['package.json', 'package-lock.json']) expect(fs.readFileSync(path.join(depsDir(dataDir), f), 'utf8')).toBe(fs.readFileSync(path.join(LOCK_DIR, f), 'utf8'));
+  });
+  it('the shipped lockfile pins the three packages and every platform package, with integrity hashes', () => {
+    const lock = JSON.parse(fs.readFileSync(path.join(LOCK_DIR, 'package-lock.json'), 'utf8')) as { packages: Record<string, { version: string; integrity?: string }> };
+    const pkg = JSON.parse(fs.readFileSync(path.join(LOCK_DIR, 'package.json'), 'utf8')) as { dependencies: Record<string, string> };
+    expect(pkg.dependencies).toEqual(VOICE_PACKAGES);
+    for (const [p, v] of Object.entries(VOICE_PACKAGES)) expect(lock.packages[`node_modules/${p}`].version).toBe(v);
+    for (const n of ['sherpa-onnx-win-x64', 'sherpa-onnx-darwin-arm64', 'sherpa-onnx-linux-x64', '@decibri/decibri-win32-x64-msvc', '@decibri/decibri-darwin-arm64', '@decibri/decibri-linux-x64-gnu']) expect(lock.packages[`node_modules/${n}`]).toBeDefined();
+    for (const [k, e] of Object.entries(lock.packages)) if (k) expect(e.integrity, k).toMatch(/^sha\d+-/);
   });
   it('--yes installs without asking', async () => {
     const m = deps({ isTTY: false });
@@ -100,7 +108,7 @@ describe('speech packages: ask before installing', () => {
   it('a failing npm prints the command to run by hand', async () => {
     const m = deps({ isTTY: true, answer: true, npmExit: 1, installs: false });
     expect(await ensureVoicePackages(m.d, false)).toBe(1);
-    expect(m.text()).toMatch(/npm install failed.*\n\s+npm install/);
+    expect(m.text()).toMatch(/npm install failed.*\n\s+(copy|cp) [^\n]*\n\s+npm ci/);
   });
 });
 

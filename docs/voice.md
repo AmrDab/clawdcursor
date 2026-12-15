@@ -70,15 +70,17 @@ clawdcursor already needs Accessibility (see [MACOS-SETUP.md](MACOS-SETUP.md)). 
 
 ## Linux and Windows notes
 
-- Linux: the global hotkey uses X11. On a Wayland-only session the system blocks global key listening; use an X11 session.
+- Linux: the global hotkey is read with the X11 libraries (libuiohook). If the hotkey does nothing on your desktop, try an X11 session.
 - Windows: no extra permission. Some security software flags any program that watches the keyboard; the hook here only compares key codes against your hotkey.
 
 ## Where the pieces come from
 
 | Piece | Package | License |
 |---|---|---|
-| Speech recognition and voice detection | `sherpa-onnx-node` 2.0.4 with the NVIDIA Parakeet TDT 0.6b v3 int8 model and Silero VAD | Apache-2.0 (the Parakeet model: CC-BY-4.0; Silero VAD: MIT) |
+| Speech recognition and voice detection | `sherpa-onnx-node` 2.0.4 with the NVIDIA Parakeet TDT 0.6b v3 int8 model and Silero VAD | Apache-2.0 (models below) |
 | Microphone | `decibri` 5.8.0 | Apache-2.0 |
 | Global hotkey | `uiohook-napi` 1.5.5 | MIT |
 
-All three ship prebuilt binaries, are installed at these exact versions and with install scripts turned off.
+All three ship prebuilt binaries. They are installed with `npm ci` from a lockfile shipped with clawdcursor, so every sub-package is pinned and npm checks its integrity hash, with install scripts turned off.
+
+Model attribution: speech recognition uses [NVIDIA Parakeet TDT 0.6b v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) by NVIDIA, licensed [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/) (license as stated on the model card), converted to ONNX int8 by the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) project. Voice detection uses Silero VAD (see its [repository](https://github.com/snakers4/silero-vad) for its license).

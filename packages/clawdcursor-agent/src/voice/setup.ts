@@ -46,28 +46,42 @@ export function missingPackages(dataDir: string): string[] {
   return Object.entries(VOICE_PACKAGES).filter(([p, v]) => installedVersion(dataDir, p) !== v).map(([p, v]) => `${p}@${v}`);
 }
 
-export function installArgs(specs: string[], dataDir: string): string[] {
-  return ['install', '--prefix', depsDir(dataDir), '--ignore-scripts', '--no-audit', '--no-fund', '--save-exact', ...specs];
+/** The shipped package.json + package-lock.json (every dependency and platform package, with integrity hashes). */
+export const LOCK_DIR = path.join(__dirname, '..', '..', 'voice-deps');
+
+/** npm ci reads the lockfile, so every transitive package is the one that was reviewed, and npm checks each integrity hash. */
+export function installArgs(dataDir: string): string[] {
+  return ['ci', '--prefix', depsDir(dataDir), '--ignore-scripts', '--no-audit', '--no-fund'];
 }
-export function installCommandText(specs: string[], dataDir: string): string {
-  return `npm ${installArgs(specs, dataDir).map(a => (/[\s"]/.test(a) ? `"${a}"` : a)).join(' ')}`;
+const quote = (a: string) => (/[\s"]/.test(a) ? `"${a}"` : a);
+/** What to type by hand: copy the two files, then npm ci. */
+export function installCommandText(dataDir: string): string {
+  const target = depsDir(dataDir);
+  const copy = process.platform === 'win32'
+    ? `copy ${quote(path.join(LOCK_DIR, 'package*.json'))} ${quote(target)}`
+    : `cp ${quote(path.join(LOCK_DIR, 'package.json'))} ${quote(path.join(LOCK_DIR, 'package-lock.json'))} ${quote(target)}`;
+  return `${copy}\n  npm ${installArgs(dataDir).map(quote).join(' ')}`;
+}
+function copyLockfiles(dataDir: string): void {
+  fs.mkdirSync(depsDir(dataDir), { recursive: true });
+  for (const f of ['package.json', 'package-lock.json']) fs.copyFileSync(path.join(LOCK_DIR, f), path.join(depsDir(dataDir), f));
 }
 
 /** The speech engine, microphone and keyboard hook are installed, or this says why not (and 1 is the exit code). */
 export async function ensureVoicePackages(d: SetupDeps, preApproved: boolean): Promise<'ready' | number> {
   const missing = missingPackages(d.dataDir);
   if (!missing.length) return 'ready';
-  const cmd = installCommandText(missing, d.dataDir);
+  const cmd = installCommandText(d.dataDir);
   d.out(`\`clawdcursor voice\` needs these npm packages (speech engine, microphone, keyboard hook; prebuilt, Apache-2.0 / MIT):`);
   d.out(`  ${missing.join('\n  ')}`);
-  d.out(`They are installed from npm into ${depsDir(d.dataDir)} (install scripts off).`);
+  d.out(`They are installed from npm into ${depsDir(d.dataDir)} from a lockfile shipped with clawdcursor (every sub-package pinned and hash-checked, install scripts off).`);
   if (!preApproved) {
     if (!d.isTTY) { d.out(`Nothing was downloaded. Install them with:\n  ${cmd}\nor run \`clawdcursor voice --yes\`.`); return 1; }
     if (!(await d.ask('Download and install them now? [y/N] '))) { d.out(`Nothing was downloaded. To install them later:\n  ${cmd}`); return 1; }
   }
-  fs.mkdirSync(depsDir(d.dataDir), { recursive: true });
-  d.out(`> ${cmd}`);
-  const code = await d.npm(installArgs(missing, d.dataDir));
+  copyLockfiles(d.dataDir);
+  d.out(`> npm ${installArgs(d.dataDir).join(' ')}`);
+  const code = await d.npm(installArgs(d.dataDir));
   if (code !== 0) { d.out(`npm install failed (exit code ${code}). Run it yourself:\n  ${cmd}`); return 1; }
   const still = missingPackages(d.dataDir);
   if (still.length) { d.out(`npm finished, but ${still.join(', ')} is not in ${depsDir(d.dataDir)}.`); return 1; }
