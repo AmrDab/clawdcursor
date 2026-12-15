@@ -4,6 +4,8 @@
  */
 import { describe, it, expect } from 'vitest';
 import { classifyResult, renderResultLine, isJsonText } from '../core/result-codes';
+import { appNameRefusal } from '../platform/app-aliases';
+import { untrusted } from '../core/miss-text';
 
 describe('classifyResult — errors get a code from the text the tools already write', () => {
   const cases: Array<[string, string, string]> = [
@@ -35,6 +37,19 @@ describe('classifyResult — errors get a code from the text the tools already w
       expect(c.hint).toBeTruthy();
       if (!['INVALID_ARGS', 'CONSENT_REQUIRED'].includes(code)) expect(c.next).toBeTruthy();
     }
+  });
+
+  // #521: both read UNKNOWN and sent the model to compile_ui, which has nothing to do with either failure.
+  it('open_app given a command line is INVALID_ARGS and points at open_file', () => {
+    const c = classifyResult(appNameRefusal('thunar /home/user/dir')!, true, true)!;
+    expect(c).toMatchObject({ code: 'INVALID_ARGS', outcome: 'failed' });
+    expect(c.next).toContain('open_file');
+  });
+
+  it('accessibility focus that fails on an app name points at the window tool\'s focus', () => {
+    const c = classifyResult(`Could not focus "galculator": ${untrusted('grab_focus failed')}.`, true, true)!;
+    expect(c).toMatchObject({ code: 'ACTION_FAILED', outcome: 'failed' });
+    expect(c.next).toContain('window {"action":"focus"');
   });
 
   it('error words deep inside a long body do not decide the code (only the head is read)', () => {
