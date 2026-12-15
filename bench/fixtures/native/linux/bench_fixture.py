@@ -14,7 +14,16 @@ import time
 
 
 def name_process(name):
-    """Name this process BenchFixture instead of python3: the benchmark's privacy guard allows no generic host name."""
+    """Name this process BenchFixture instead of python3: the benchmark's privacy guard allows no generic host name.
+    clawdcursor names a Linux app by argv[0] (comm is cut at 15 characters), so the script first runs itself again
+    with argv[0] = name: the same process id, before any window exists. Then comm is set too."""
+    try:
+        with open("/proc/self/cmdline", "rb") as f:
+            argv0 = f.read().split(b"\0")[0]
+        if argv0 != name.encode() and sys.executable:
+            os.execv(sys.executable, [name] + sys.argv)
+    except OSError:
+        pass
     try:
         libc = ctypes.CDLL("libc.so.6", use_errno=True)
         libc.prctl(15, name.encode()[:15], 0, 0, 0)  # PR_SET_NAME
