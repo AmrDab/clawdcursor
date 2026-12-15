@@ -937,6 +937,12 @@ func hasKeyboardFocus(_ el: AXUIElement, pid: pid_t) -> Bool {
     return sameElement(f, el)
 }
 
+/// Whether `f` (the app's focused element) is a field that takes text: an AXValue set sent elsewhere can land in it.
+func otherFieldFocused(_ f: AXUIElement) -> Bool {
+    let role = str(copyAttr(f, "AXRole").value) ?? ""
+    return ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role)
+}
+
 /// Whether the focus is on `container` or inside it (the focus of an open list sits on one of its items).
 func focusIsWithin(_ container: AXUIElement, pid: pid_t) -> Bool {
     guard var cur = focusedElement(pid) else { return false }
@@ -1151,6 +1157,18 @@ func perform(_ action: String, _ h: Hit, pid: pid_t, appName: String) -> [String
         guard let v = opts["value"] else { return miss(action, "set-value needs --value") }
         if h.subrole == "AXSecureTextField" { return refuse(action, "refusing to write to a secure text field") }
         if !settable(el, "AXValue") { return miss(action, "the element's value is not settable", element: el) }
+        // WebKit applies an AXValue set to the FOCUSED field, whatever element it is sent to (live, Safari: a set on
+        // "Full name" changed the focused "Email"). So the focus goes to this field first; when another text field keeps
+        // it, nothing is set: the value would land there.
+        if !hasKeyboardFocus(el, pid: pid) {
+            if settable(el, "AXFocused") {
+                _ = AXUIElementSetAttributeValue(el, "AXFocused" as CFString, kCFBooleanTrue)
+                usleep(60_000)
+            }
+            if !hasKeyboardFocus(el, pid: pid), let f = focusedElement(pid), otherFieldFocused(f) {
+                return miss(action, "another text field has the keyboard focus and would take the value, and the focus could not be moved to this one", element: el, reason: "focus")
+            }
+        }
         // A stepper (AXIncrementor) holds a number, not text.
         var newValue: CFTypeRef = v as CFString
         if h.role == "AXIncrementor", let n = Double(v) { newValue = NSNumber(value: n) }
