@@ -275,7 +275,7 @@ export async function ensureHostAppRunning(): Promise<void> {
 export async function stopHostApp(): Promise<void> {
   if (!IS_MACOS) return;
   await new Promise<void>((resolve) => {
-    const proc = spawn('osascript', ['-e', 'tell application id "com.clawdcursor.app" to quit'], { stdio: 'ignore' });
+    const proc = spawn('osascript', ['-e', 'tell application id "com.clawdcursor.helper" to quit'], { stdio: 'ignore' });
     proc.on('close', () => resolve());
     proc.on('error', () => resolve());
   });
