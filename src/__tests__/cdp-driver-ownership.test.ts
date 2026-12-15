@@ -78,6 +78,10 @@ vi.mock('playwright-core', () => ({
 
 import { CDPDriver, agentBrowserArgs } from '../platform/cdp-driver';
 import { AGENT_CDP_PORT, DEFAULT_CDP_PORT } from '../platform/browser-config';
+import { __setControlDirForTests, __setIdleReaderForTests, stopControl } from '../core/control';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
 // /json/version, as the ports in `state` would answer it: no test touches a real port.
 const fetchStub = vi.fn(async (url: string) => {
@@ -220,6 +224,54 @@ describe('navigate raises the browser window; connecting stays quiet (#277)', ()
     state.pause = { message: 'Sign in' };
     expect((await d.navigate('https://example.com')).success).toBe(true);
     expect(state.raises).toEqual([]);
+  });
+
+  describe('only while the user is quiet and has not pressed Stop', () => {
+    let ctlDir = '';
+    const idleFor = (idleMs: number) => __setIdleReaderForTests(async () => ({ tick: 1_000_000, idleMs }));
+    beforeEach(() => {
+      ctlDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cdp-raise-'));
+      __setControlDirForTests(ctlDir);
+    });
+    afterEach(() => {
+      __setIdleReaderForTests(null);
+      __setControlDirForTests(null);
+      fs.rmSync(ctlDir, { recursive: true, force: true });
+    });
+    const navigated = async (duringLoad?: () => void) => {
+      state.livePorts.add(AGENT_CDP_PORT);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const d = new CDPDriver();
+        await d.ensureConnected();
+        if (duringLoad) state.userPage.goto = async function (this: any, u: string) { this._url = u; duringLoad(); };
+        return { r: await d.navigate('https://example.com'), warned: warn.mock.calls.length };
+      } finally { warn.mockRestore(); }
+    };
+
+    it('the user pressed Stop while the page loaded: nothing is raised, the navigation still succeeds', async () => {
+      idleFor(60_000);
+      const { r, warned } = await navigated(() => stopControl('test'));
+      expect(r.success).toBe(true);
+      expect(state.raises).toEqual([]);
+      expect(warned).toBe(1);
+    });
+
+    it('the user typed within the last 3 s: nothing is raised, the navigation still succeeds', async () => {
+      idleFor(500);
+      const { r, warned } = await navigated();
+      expect(r.success).toBe(true);
+      expect(state.raises).toEqual([]);
+      expect(warned).toBe(1);
+    });
+
+    it('the user has been quiet for 3 s: raised as before', async () => {
+      idleFor(3_500);
+      const { r, warned } = await navigated();
+      expect(r.success).toBe(true);
+      expect(state.raises).toEqual(['bringToFront', 'focusWindow:4321']);
+      expect(warned).toBe(0);
+    });
   });
 
   it('a failed raise never fails the navigation', async () => {
