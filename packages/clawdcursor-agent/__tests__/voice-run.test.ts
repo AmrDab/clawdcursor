@@ -1,0 +1,114 @@
+import { describe, it, expect, vi } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import type { CliStatus } from '../src/detect';
+import type { VoiceAgent } from '../src/voice/agent';
+import { runVoice, type VoiceDeps } from '../src/voice/run';
+import { VOICE_PACKAGES, depsDir, type SetupDeps } from '../src/voice/setup';
+import { modelPaths } from '../src/voice/models';
+
+const ctx = (dataDir: string) => ({ coreVersion: '2.5.0', coreEntry: '/c/cli.js', node: 'node', dataDir });
+const cli = (id: 'claude' | 'codex', ok = true): CliStatus => ok
+  ? { id, exe: `/bin/${id}`, version: '1', signedIn: true, detail: null, fix: null }
+  : { id, exe: null, version: null, signedIn: null, detail: null, fix: `${id} missing` };
+
+function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: boolean; ready?: boolean; isTTY?: boolean } = {}) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-run-'));
+  if (o.ready !== false) {
+    for (const [p, v] of Object.entries(VOICE_PACKAGES)) {
+      const dir = path.join(depsDir(dataDir), 'node_modules', p);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: p, version: v }));
+    }
+    const m = modelPaths(dataDir);
+    fs.mkdirSync(path.dirname(m.encoder), { recursive: true });
+    for (const f of [m.encoder, m.decoder, m.joiner, m.tokens, m.vad]) fs.writeFileSync(f, 'x');
+  }
+  const lines: string[] = [];
+  const events: string[] = [];
+  const setup: SetupDeps = {
+    isTTY: o.isTTY ?? false, dataDir, platform: o.platform ?? 'win32', arch: o.arch ?? 'x64', out: l => lines.push(l),
+    ask: async () => false, npm: async () => 1, fetch: (async () => { throw new Error('no network'); }) as never,
+  };
+  const agent: VoiceAgent = { followUps: true, send: async () => ({ ok: true, text: 'ok' }), abort() {}, close: () => events.push('agent closed') };
+  let quit: () => void = () => {};
+  const load = vi.fn((_d: string, hotkey: string) => {
+    events.push(`load ${hotkey}`);
+    return { hook: { start: () => events.push('hook start'), stop: () => events.push('hook stop') }, newMic: () => ({ start() {}, stop() {} }), recognizer: { transcribe: async () => '' } };
+  });
+  const newAgent = vi.fn((which: string) => { events.push(`agent ${which}`); return agent; });
+  const deps: Partial<VoiceDeps> = {
+    setup,
+    detect: { claude: async () => cli('claude', o.claude ?? true), codex: async () => cli('codex', o.codex ?? false) },
+    load: load as never, newAgent: newAgent as never,
+    untilQuit: shutdown => new Promise(resolve => { quit = () => { shutdown(); resolve(); }; setImmediate(() => quit()); }),
+  };
+  return { dataDir, lines, events, deps, load, newAgent, cleanup: () => fs.rmSync(dataDir, { recursive: true, force: true }) };
+}
+
+describe('clawdcursor voice', () => {
+  it('prints one ready line with the hotkey, runs until quit, and releases hook and agent', async () => {
+    const r = rig();
+    const res = await runVoice({}, ctx(r.dataDir), r.deps);
+    expect(res.exitCode).toBe(0);
+    const ready = r.lines.filter(l => l.startsWith('Ready'));
+    expect(ready).toHaveLength(1);
+    expect(ready[0]).toMatch(/hold Ctrl\+Alt\+Space to talk, release to send/);
+    expect(ready[0]).toMatch(/Ctrl\+C to quit/);
+    expect(r.events).toEqual(['load ctrl+alt+Space', 'agent claude', 'hook start', 'hook stop', 'agent closed']);
+    r.cleanup();
+  });
+  it('--hotkey is used; the macOS default is Ctrl+Option+Space', async () => {
+    const a = rig();
+    await runVoice({ hotkey: 'Ctrl+Shift+F9' }, ctx(a.dataDir), a.deps);
+    expect(a.lines.find(l => l.startsWith('Ready'))).toMatch(/hold Ctrl\+Shift\+F9/);
+    const b = rig({ platform: 'darwin', arch: 'arm64' });
+    await runVoice({}, ctx(b.dataDir), b.deps);
+    expect(b.lines.find(l => l.startsWith('Ready'))).toMatch(/hold Ctrl\+Option\+Space/);
+    a.cleanup(); b.cleanup();
+  });
+  it('a bad hotkey fails before anything is detected, installed or loaded', async () => {
+    const r = rig();
+    expect((await runVoice({ hotkey: 'Space' }, ctx(r.dataDir), r.deps)).exitCode).toBe(1);
+    expect(r.lines.join('\n')).toMatch(/no modifier/);
+    expect(r.load).not.toHaveBeenCalled();
+    r.cleanup();
+  });
+  it('uses Codex when it is the only agent; says one run per request', async () => {
+    const r = rig({ claude: false, codex: true });
+    await runVoice({}, ctx(r.dataDir), r.deps);
+    expect(r.newAgent).toHaveBeenCalledWith('codex', expect.anything(), expect.anything());
+    r.cleanup();
+  });
+  it('--agent codex with both installed picks Codex; with neither installed fails before downloading anything', async () => {
+    const a = rig({ codex: true });
+    await runVoice({ agent: 'codex' }, ctx(a.dataDir), a.deps);
+    expect(a.newAgent.mock.calls[0][0]).toBe('codex');
+    const b = rig({ claude: false, codex: false, ready: false });
+    expect((await runVoice({ yes: true }, ctx(b.dataDir), b.deps)).exitCode).toBe(1);
+    expect(b.lines.join('\n')).toMatch(/claude missing.*codex missing/);
+    expect(b.load).not.toHaveBeenCalled();
+    a.cleanup(); b.cleanup();
+  });
+  it('on an unsupported machine it says so first', async () => {
+    const r = rig({ platform: 'darwin', arch: 'x64' });
+    expect((await runVoice({}, ctx(r.dataDir), r.deps)).exitCode).toBe(1);
+    expect(r.lines.join('\n')).toMatch(/darwin-x64/);
+    r.cleanup();
+  });
+  it('without the packages or models and no terminal it prints how to get them and does not load anything', async () => {
+    const r = rig({ ready: false });
+    expect((await runVoice({}, ctx(r.dataDir), r.deps)).exitCode).toBe(1);
+    expect(r.lines.join('\n')).toMatch(/npm install --prefix/);
+    expect(r.load).not.toHaveBeenCalled();
+    r.cleanup();
+  });
+  it('a failure to load the native pieces closes the agent and fails with the reason', async () => {
+    const r = rig({ platform: 'darwin', arch: 'arm64' });
+    r.load.mockImplementationOnce(() => { throw new Error('dlopen failed'); });
+    expect((await runVoice({}, ctx(r.dataDir), r.deps)).exitCode).toBe(1);
+    expect(r.lines.join('\n')).toMatch(/Could not start voice: dlopen failed.*Input Monitoring/);
+    r.cleanup();
+  });
+});

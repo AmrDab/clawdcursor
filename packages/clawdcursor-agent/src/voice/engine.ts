@@ -1,0 +1,102 @@
+/**
+ * The three native pieces behind small interfaces, loaded from ~/.clawdcursor/voice/deps (setup.ts installs them):
+ * the microphone (decibri), the global keyboard hook (uiohook-napi) and the offline recognizer (sherpa-onnx-node:
+ * Silero VAD + Parakeet). Everything above this file sees only the interfaces, so it is tested with fakes.
+ */
+import { createRequire } from 'module';
+import * as path from 'path';
+import { HotkeyTracker, parseHotkey, type HotkeyEvent, type KeyMap } from './hotkey';
+import type { ModelPaths } from './models';
+import { depsDir } from './setup';
+
+export const SAMPLE_RATE = 16000;
+
+/** One recording: start() delivers 16 kHz mono float samples until stop(). */
+export interface Mic { start(onChunk: (samples: Float32Array) => void): void; stop(): void }
+export interface Hook { start(onEvent: (ev: HotkeyEvent) => void): void; stop(): void }
+/** 16 kHz mono samples -> the text spoken in them; '' when the voice detector finds no speech. */
+export interface Recognizer { transcribe(samples: Float32Array): Promise<string> }
+
+/** What is loaded from the packages (only what is used). */
+interface DecibriModule { Microphone: new (o: Record<string, unknown>) => MicStream }
+interface MicStream { on(ev: string, fn: (...a: any[]) => void): unknown; stop(): void }
+interface UiohookModule { uIOhook: { on(ev: string, fn: (e: any) => void): unknown; removeAllListeners(ev?: string): unknown; start(): void; stop(): void }; UiohookKey: KeyMap }
+interface SherpaModule {
+  OfflineRecognizer: new (c: unknown) => { createStream(): { acceptWaveform(w: { sampleRate: number; samples: Float32Array }): void }; decodeAsync(s: unknown): Promise<{ text: string }> };
+  Vad: new (c: unknown, bufferSeconds: number) => { acceptWaveform(s: Float32Array): void; flush(): void; isEmpty(): boolean; front(): { samples: Float32Array }; pop(): void; clear(): void };
+}
+
+export type Requirer = (id: string) => unknown;
+export function depsRequire(dataDir: string): Requirer {
+  return createRequire(path.join(depsDir(dataDir), 'noop.js'));
+}
+
+/** Float32 little-endian bytes (decibri's dtype 'float32') -> samples. Copies: a Buffer may sit at an odd offset in a shared pool. */
+export function floatsOf(chunk: Buffer | Uint8Array): Float32Array {
+  const out = new Float32Array(Math.floor(chunk.length / 4));
+  const view = new DataView(chunk.buffer, chunk.byteOffset, out.length * 4);
+  for (let i = 0; i < out.length; i++) out[i] = view.getFloat32(i * 4, true);
+  return out;
+}
+
+export function createMicFactory(req: Requirer): () => Mic {
+  const { Microphone } = req('decibri') as DecibriModule;
+  return () => {
+    let stream: MicStream | null = null;
+    return {
+      start(onChunk) {
+        stream = new Microphone({ sampleRate: SAMPLE_RATE, channels: 1, dtype: 'float32' });
+        stream.on('data', (b: Buffer) => onChunk(floatsOf(b)));
+        stream.on('error', (e: Error) => process.stderr.write(`microphone: ${e.message}\n`));
+      },
+      stop() { try { stream?.stop(); } catch { /* already stopped */ } stream = null; },
+    };
+  };
+}
+
+export function createHook(req: Requirer, hotkeySpec: string): Hook {
+  const { uIOhook, UiohookKey } = req('uiohook-napi') as UiohookModule;
+  const tracker = new HotkeyTracker(parseHotkey(hotkeySpec), UiohookKey);
+  return {
+    start(onEvent) {
+      uIOhook.on('keydown', e => { const r = tracker.keydown(e); if (r) onEvent(r); });
+      uIOhook.on('keyup', e => { const r = tracker.keyup(e); if (r) onEvent(r); });
+      uIOhook.start();
+    },
+    stop() { try { uIOhook.stop(); } catch { /* not started */ } uIOhook.removeAllListeners(); },
+  };
+}
+
+/** Silero VAD over the whole recording (its speech segments joined), then Parakeet. Both models are loaded once, here. */
+export function createRecognizer(req: Requirer, m: ModelPaths): Recognizer {
+  const sherpa = req('sherpa-onnx-node') as SherpaModule;
+  const recognizer = new sherpa.OfflineRecognizer({
+    featConfig: { sampleRate: SAMPLE_RATE, featureDim: 80 },
+    modelConfig: {
+      transducer: { encoder: m.encoder, decoder: m.decoder, joiner: m.joiner },
+      tokens: m.tokens, numThreads: 2, provider: 'cpu', debug: 0, modelType: 'nemo_transducer',
+    },
+  });
+  const vad = new sherpa.Vad({
+    sileroVad: { model: m.vad, threshold: 0.5, minSilenceDuration: 0.5, minSpeechDuration: 0.25, windowSize: 512 },
+    sampleRate: SAMPLE_RATE, numThreads: 1, debug: false,
+  }, 90);   // a buffer longer than the 60 s recording cap
+  return {
+    async transcribe(samples) {
+      vad.clear();
+      vad.acceptWaveform(samples);
+      vad.flush();
+      const parts: Float32Array[] = [];
+      while (!vad.isEmpty()) { parts.push(vad.front().samples); vad.pop(); }
+      vad.clear();
+      if (!parts.length) return '';
+      const speech = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
+      let at = 0;
+      for (const p of parts) { speech.set(p, at); at += p.length; }
+      const stream = recognizer.createStream();
+      stream.acceptWaveform({ sampleRate: SAMPLE_RATE, samples: speech });
+      const r = await recognizer.decodeAsync(stream);
+      return (r.text ?? '').trim();
+    },
+  };
+}

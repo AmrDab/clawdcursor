@@ -1,0 +1,226 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+// fs with spies that pass through: to see that no file is written unless --save-audio was given.
+vi.mock('fs', async importOriginal => {
+  const real = await importOriginal<typeof import('fs')>();
+  return { ...real, default: real, writeFileSync: vi.fn(real.writeFileSync), mkdirSync: vi.fn(real.mkdirSync), createWriteStream: vi.fn(real.createWriteStream), appendFileSync: vi.fn(real.appendFileSync) };
+});
+import type { AgentReply, VoiceAgent } from '../src/voice/agent';
+import { SAMPLE_RATE, floatsOf, type Hook, type Mic } from '../src/voice/engine';
+import { MAX_SECONDS, MIN_SECONDS, VoiceSession, isStopWord } from '../src/voice/session';
+import { wavBytes } from '../src/voice/wav';
+
+const tick = () => new Promise(r => setImmediate(r));
+const seconds = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE)).fill(0.1);
+
+class FakeMic implements Mic {
+  onChunk: ((s: Float32Array) => void) | null = null;
+  stopped = false;
+  start(cb: (s: Float32Array) => void) { this.onChunk = cb; }
+  stop() { this.stopped = true; }
+}
+
+/** An agent whose requests stay open until the test settles them. */
+class FakeAgent implements VoiceAgent {
+  followUps = true;
+  sent: string[] = [];
+  aborted = 0;
+  closed = false;
+  private open: ((r: AgentReply) => void) | null = null;
+  send(text: string) { this.sent.push(text); return new Promise<AgentReply>(r => { this.open = r; }); }
+  settle(r: AgentReply) { const o = this.open; this.open = null; o?.(r); }
+  abort() { this.aborted++; this.settle({ ok: false, text: 'stopped', stopped: true }); }
+  close() { this.closed = true; }
+}
+
+function rig(opts: { saveAudio?: string; transcripts?: string[] } = {}) {
+  const lines: string[] = [];
+  const mics: FakeMic[] = [];
+  const agent = new FakeAgent();
+  const heard = [...(opts.transcripts ?? [])];
+  const hook: Hook & { stopped: boolean } = { stopped: false, start() { /* the test calls onKey */ }, stop() { this.stopped = true; } };
+  const recognizer = { transcribe: vi.fn(async () => heard.shift() ?? '') };
+  const session = new VoiceSession({
+    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, out: l => lines.push(l),
+    saveAudio: opts.saveAudio, now: () => new Date('2026-12-15T12:00:00Z'),
+  });
+  /** hold, speak `s` seconds, release */
+  const speak = async (s: number) => { session.onKey('down'); mics.at(-1)!.onChunk!(seconds(s)); session.onKey('up'); await tick(); await tick(); };
+  return { session, lines, mics, agent, hook, recognizer, speak };
+}
+
+describe('stop words', () => {
+  it('"stop" or "cancel" alone, any case and punctuation', () => {
+    for (const t of ['stop', 'Stop.', ' CANCEL! ', 'Cancel']) expect(isStopWord(t)).toBe(true);
+  });
+  it('anything more is a request', () => {
+    for (const t of ['stop the music', 'please cancel', 'cancel the meeting', 'stopwatch', 'open stop']) expect(isStopWord(t)).toBe(false);
+  });
+});
+
+describe('recording', () => {
+  it('ignores a recording shorter than 0.3 s, without transcribing it', async () => {
+    const r = rig();
+    await r.speak(MIN_SECONDS - 0.05);
+    expect(r.recognizer.transcribe).not.toHaveBeenCalled();
+    expect(r.agent.sent).toEqual([]);
+    expect(r.lines.join('\n')).toMatch(/too short/);
+    expect(r.mics[0].stopped).toBe(true);
+  });
+  it('ignores a recording the voice detector finds empty', async () => {
+    const r = rig({ transcripts: [''] });
+    await r.speak(1);
+    expect(r.recognizer.transcribe).toHaveBeenCalledTimes(1);
+    expect(r.agent.sent).toEqual([]);
+    expect(r.lines.join('\n')).toMatch(/no speech/);
+  });
+  it('caps a recording at 60 s: sends what was said, drops the rest', async () => {
+    const r = rig({ transcripts: ['open notepad'] });
+    r.session.onKey('down');
+    const mic = r.mics[0];
+    for (let i = 0; i < 7; i++) mic.onChunk!(seconds(10));   // 70 s of audio, held the whole time
+    await tick(); await tick();
+    expect(mic.stopped).toBe(true);
+    const [audio] = r.recognizer.transcribe.mock.calls[0] as unknown as [Float32Array];
+    expect(audio.length).toBe(MAX_SECONDS * SAMPLE_RATE);
+    expect(r.lines.join('\n')).toMatch(/60 s limit/);
+    r.session.onKey('up');   // releasing afterwards must not send a second request
+    await tick();
+    expect(r.recognizer.transcribe).toHaveBeenCalledTimes(1);
+    expect(r.agent.sent).toEqual(['open notepad']);
+  });
+  it('prints the transcript and sends it to the agent; prints the agent\'s last line', async () => {
+    const r = rig({ transcripts: ['open the calculator'] });
+    await r.speak(1);
+    expect(r.agent.sent).toEqual(['open the calculator']);
+    expect(r.lines).toContain('You: open the calculator');
+    r.agent.settle({ ok: true, text: 'Working on it.\nOpened the Calculator.' });
+    await tick();
+    expect(r.lines).toContain('Done: Opened the Calculator.');
+  });
+  it('a failed request is reported as such', async () => {
+    const r = rig({ transcripts: ['x y'] });
+    await r.speak(1);
+    r.agent.settle({ ok: false, text: 'claude exited (code 1)' });
+    await tick();
+    expect(r.lines).toContain('Failed: claude exited (code 1)');
+  });
+});
+
+describe('queueing', () => {
+  it('a request spoken while one runs is queued, and runs after it', async () => {
+    const r = rig({ transcripts: ['first thing', 'second thing', 'third thing'] });
+    await r.speak(1);
+    await r.speak(1);
+    await r.speak(1);
+    expect(r.agent.sent).toEqual(['first thing']);
+    expect(r.lines.filter(l => l === 'queued')).toHaveLength(2);
+    r.agent.settle({ ok: true, text: 'one' }); await tick(); await tick();
+    expect(r.agent.sent).toEqual(['first thing', 'second thing']);
+    r.agent.settle({ ok: true, text: 'two' }); await tick(); await tick();
+    expect(r.agent.sent).toEqual(['first thing', 'second thing', 'third thing']);
+  });
+  it('two recordings finishing close together are transcribed in order', async () => {
+    const r = rig({ transcripts: ['a b', 'c d'] });
+    r.session.onKey('down'); r.mics[0].onChunk!(seconds(1)); r.session.onKey('up');
+    r.session.onKey('down'); r.mics[1].onChunk!(seconds(1)); r.session.onKey('up');
+    await tick(); await tick(); await tick();
+    expect(r.agent.sent).toEqual(['a b']);
+    expect(r.lines.indexOf('You: a b')).toBeLessThan(r.lines.indexOf('You: c d'));
+  });
+});
+
+describe('stopping', () => {
+  it('saying only "stop" kills the running request, drops the queue and is not sent to the agent', async () => {
+    const r = rig({ transcripts: ['long job', 'queued job', 'Stop.'] });
+    await r.speak(1);
+    await r.speak(1);
+    await r.speak(1);
+    expect(r.agent.aborted).toBe(1);
+    expect(r.agent.sent).toEqual(['long job']);   // neither "queued job" nor "Stop." reached the agent
+    expect(r.lines).toContain('Stopped.');
+    await tick(); await tick();
+    expect(r.agent.sent).toEqual(['long job']);
+    expect(r.lines.some(l => l.startsWith('Failed:'))).toBe(false);
+  });
+  it('"cancel" with nothing running says so and starts nothing', async () => {
+    const r = rig({ transcripts: ['cancel'] });
+    await r.speak(1);
+    expect(r.agent.aborted).toBe(0);
+    expect(r.agent.sent).toEqual([]);
+    expect(r.lines).toContain('Nothing is running.');
+  });
+  it('Escape while the hotkey is held aborts the running request and drops what is being recorded', async () => {
+    const r = rig({ transcripts: ['long job', 'never sent'] });
+    await r.speak(1);
+    r.session.onKey('down');
+    r.mics[1].onChunk!(seconds(1));
+    r.session.onKey('escape');
+    expect(r.agent.aborted).toBe(1);
+    expect(r.mics[1].stopped).toBe(true);
+    r.session.onKey('up');
+    await tick(); await tick();
+    expect(r.recognizer.transcribe).toHaveBeenCalledTimes(1);
+    expect(r.agent.sent).toEqual(['long job']);
+  });
+  it('a new request after a stop goes to the agent again', async () => {
+    const r = rig({ transcripts: ['job', 'stop', 'next job'] });
+    await r.speak(1); await r.speak(1); await r.speak(1);
+    expect(r.agent.sent).toEqual(['job', 'next job']);
+  });
+});
+
+describe('shutdown', () => {
+  it('releases the hook and the microphone and kills the agent; later keys do nothing', async () => {
+    const r = rig();
+    r.session.onKey('down');
+    r.session.shutdown();
+    expect(r.hook.stopped).toBe(true);
+    expect(r.mics[0].stopped).toBe(true);
+    expect(r.agent.closed).toBe(true);
+    r.session.onKey('down');
+    expect(r.mics).toHaveLength(1);
+  });
+});
+
+describe('audio on disk', () => {
+  let dir: string;
+  beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-audio-')); });
+  afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+  it('by default nothing is written anywhere', async () => {
+    const watched = [fs.writeFileSync, fs.mkdirSync, fs.createWriteStream, fs.appendFileSync].map(f => vi.mocked(f));
+    watched.forEach(f => f.mockClear());
+    const r = rig({ transcripts: ['hello there'] });
+    await r.speak(1);
+    r.agent.settle({ ok: true, text: 'ok' });
+    await tick();
+    r.session.shutdown();
+    for (const f of watched) expect(f).not.toHaveBeenCalled();
+  });
+  it('--save-audio writes one WAV per recording into that folder, and only then', async () => {
+    const r = rig({ saveAudio: dir, transcripts: ['hello there'] });
+    await r.speak(1);
+    const files = fs.readdirSync(dir);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(/\.wav$/);
+    const wav = fs.readFileSync(path.join(dir, files[0]));
+    expect(wav.subarray(0, 4).toString()).toBe('RIFF');
+    expect(wav.length).toBe(44 + SAMPLE_RATE * 2);
+  });
+});
+
+describe('audio helpers', () => {
+  it('floatsOf reads little-endian float32 from a Buffer at any offset', () => {
+    const src = Buffer.alloc(9);
+    src.writeFloatLE(0.5, 1); src.writeFloatLE(-0.25, 5);
+    expect(Array.from(floatsOf(src.subarray(1)))).toEqual([0.5, -0.25]);
+  });
+  it('wavBytes clamps and encodes 16-bit mono', () => {
+    const w = wavBytes(new Float32Array([0, 1, -1, 2]), 16000);
+    expect(w.readUInt32LE(24)).toBe(16000);
+    expect([4, 5, 6, 7].map(i => w.readInt16LE(44 + i * 2 - 8))).toEqual([0, 32767, -32767, 32767]);
+  });
+});

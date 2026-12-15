@@ -1,0 +1,163 @@
+/**
+ * The push-to-talk loop: hold the hotkey to record, release to transcribe, and the text goes to the agent as the next
+ * message. One request runs at a time; a recording made meanwhile is queued. Escape while the hotkey is held, or saying
+ * only "stop" or "cancel", aborts the running request. Nothing here touches a microphone, keyboard hook, model or agent
+ * directly: they are handed in (engine.ts, agent.ts), which is what the tests replace.
+ *
+ * Audio stays in memory. It is written to disk only when `saveAudio` is given (--save-audio, for debugging).
+ */
+import * as fs from 'fs';
+import * as path from 'path';
+import type { VoiceAgent } from './agent';
+import { SAMPLE_RATE, type Hook, type Mic, type Recognizer } from './engine';
+import { wavBytes } from './wav';
+
+export const MIN_SECONDS = 0.3;
+export const MAX_SECONDS = 60;
+
+/** "Stop." / "cancel" / "Cancel!" and nothing else: said alone, it aborts instead of being sent to the agent. */
+export function isStopWord(text: string): boolean {
+  return /^(stop|cancel)$/.test(text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').trim());
+}
+
+export interface SessionDeps {
+  hook: Hook;
+  newMic(): Mic;
+  recognizer: Recognizer;
+  agent: VoiceAgent;
+  out(line: string): void;
+  /** A directory to write each recording to as a WAV (debugging only); unset = no audio is ever written. */
+  saveAudio?: string;
+  now?(): Date;
+}
+
+export class VoiceSession {
+  private mic: Mic | null = null;
+  private chunks: Float32Array[] = [];
+  private samples = 0;
+  private recording = false;
+  private chain: Promise<void> = Promise.resolve();   // transcriptions, one after another
+  private queue: string[] = [];
+  private running = false;
+  private closed = false;
+  private saved = 0;
+
+  constructor(private readonly d: SessionDeps) {}
+
+  start(): void { this.d.hook.start(ev => this.onKey(ev)); }
+
+  onKey(ev: 'down' | 'up' | 'escape'): void {
+    if (this.closed) return;
+    if (ev === 'down') this.beginRecording();
+    else if (ev === 'up') this.endRecording();
+    else this.cancelByKey();
+  }
+
+  private beginRecording(): void {
+    if (this.recording) return;
+    this.recording = true;
+    this.chunks = []; this.samples = 0;
+    this.mic = this.d.newMic();
+    try {
+      this.mic.start(c => {
+        if (!this.recording) return;
+        const room = MAX_SECONDS * SAMPLE_RATE - this.samples;
+        if (room <= 0) return;
+        const part = c.length > room ? c.subarray(0, room) : c;
+        this.chunks.push(part); this.samples += part.length;
+        if (this.samples >= MAX_SECONDS * SAMPLE_RATE) {
+          this.d.out(`(${MAX_SECONDS} s limit reached: sending what was said)`);
+          this.endRecording();
+        }
+      });
+    } catch (e) {
+      this.recording = false; this.mic = null;
+      this.d.out(`Cannot open the microphone: ${(e as Error).message}`);
+    }
+  }
+
+  /** Stop the microphone; the recording, if there is one, is returned. */
+  private takeRecording(): Float32Array | null {
+    if (!this.recording) return null;
+    this.recording = false;
+    this.mic?.stop(); this.mic = null;
+    const all = new Float32Array(this.samples);
+    let at = 0;
+    for (const c of this.chunks) { all.set(c, at); at += c.length; }
+    this.chunks = []; this.samples = 0;
+    return all;
+  }
+
+  private endRecording(): void {
+    const audio = this.takeRecording();
+    if (!audio) return;
+    if (audio.length < MIN_SECONDS * SAMPLE_RATE) { this.d.out('(too short, ignored)'); return; }
+    this.save(audio);
+    this.chain = this.chain.then(() => this.transcribe(audio));
+  }
+
+  private async transcribe(audio: Float32Array): Promise<void> {
+    if (this.closed) return;
+    let text = '';
+    try { text = await this.d.recognizer.transcribe(audio); } catch (e) { this.d.out(`Could not transcribe: ${(e as Error).message}`); return; }
+    if (this.closed) return;
+    if (!text) { this.d.out('(no speech heard, ignored)'); return; }
+    this.d.out(`You: ${text}`);
+    if (isStopWord(text)) { this.abortAll('Stopped.'); return; }
+    this.submit(text);
+  }
+
+  private submit(text: string): void {
+    if (this.running) { this.queue.push(text); this.d.out('queued'); return; }
+    void this.run(text);
+  }
+
+  private async run(first: string): Promise<void> {
+    this.running = true;
+    let next: string | undefined = first;
+    while (next !== undefined && !this.closed) {
+      const reply = await this.d.agent.send(next);
+      if (this.closed) break;
+      if (!reply.stopped) this.d.out(reply.ok ? `Done: ${lastLine(reply.text)}` : `Failed: ${lastLine(reply.text)}`);
+      next = this.queue.shift();
+    }
+    this.running = false;
+  }
+
+  private cancelByKey(): void {
+    this.takeRecording();   // what was being recorded is dropped, not sent
+    this.abortAll('Cancelled (Escape).');
+  }
+
+  /** Kill the running request and drop what is queued: the next request starts a fresh agent. */
+  private abortAll(message: string): void {
+    const had = this.running || this.queue.length > 0;
+    this.queue = [];
+    if (this.running) this.d.agent.abort();
+    this.d.out(had ? message : 'Nothing is running.');
+  }
+
+  private save(audio: Float32Array): void {
+    if (!this.d.saveAudio) return;
+    try {
+      fs.mkdirSync(this.d.saveAudio, { recursive: true });
+      const stamp = (this.d.now?.() ?? new Date()).toISOString().replace(/[:.]/g, '-');
+      fs.writeFileSync(path.join(this.d.saveAudio, `voice-${stamp}-${++this.saved}.wav`), wavBytes(audio, SAMPLE_RATE));
+    } catch (e) { this.d.out(`Could not save the audio: ${(e as Error).message}`); }
+  }
+
+  /** Release the keyboard hook and the microphone, and kill the agent process. */
+  shutdown(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.recording = false;
+    this.mic?.stop(); this.mic = null;
+    this.d.hook.stop();
+    this.queue = [];
+    this.d.agent.close();
+  }
+}
+
+function lastLine(t: string): string {
+  return t.split('\n').map(l => l.trim()).filter(Boolean).pop() ?? '(no reply)';
+}

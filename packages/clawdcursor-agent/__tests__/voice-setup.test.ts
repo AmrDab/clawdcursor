@@ -1,0 +1,246 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createHash } from 'crypto';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { PARAKEET, PARAKEET_DIR, SILERO, downloadAsset, fetchModels, missingModels, modelPaths, modelsDir, type ModelAsset } from '../src/voice/models';
+import { VOICE_PACKAGES, depsDir, ensureVoiceModels, ensureVoicePackages, installArgs, installCommandText, missingPackages, unsupportedReason, type SetupDeps } from '../src/voice/setup';
+
+let dataDir: string;
+beforeEach(() => { dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-setup-')); });
+afterEach(() => { fs.rmSync(dataDir, { recursive: true, force: true }); });
+
+function deps(o: { isTTY: boolean; answer?: boolean; npmExit?: number; installs?: boolean; fetch?: SetupDeps['fetch']; extract?: SetupDeps['extract'] }) {
+  const lines: string[] = [];
+  const asked: string[] = [];
+  const npmCalls: string[][] = [];
+  const fetchSpy = vi.fn(o.fetch ?? (async () => { throw new Error('no network expected'); }));
+  const d: SetupDeps = {
+    isTTY: o.isTTY, dataDir, platform: 'win32', arch: 'x64', out: l => lines.push(l),
+    ask: async q => { asked.push(q); return o.answer ?? false; },
+    npm: async args => {
+      npmCalls.push(args);
+      if (o.installs !== false) for (const spec of args.filter(a => /^[a-z-]+@\d/.test(a))) plantPkg(spec.slice(0, spec.lastIndexOf('@')), spec.slice(spec.lastIndexOf('@') + 1));
+      return o.npmExit ?? 0;
+    },
+    fetch: fetchSpy as never, extract: o.extract,
+  };
+  return { d, lines, asked, npmCalls, fetchSpy, text: () => lines.join('\n') };
+}
+function plantPkg(pkg: string, version: string) {
+  const dir = path.join(depsDir(dataDir), 'node_modules', pkg);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: pkg, version }));
+}
+const plantAll = () => Object.entries(VOICE_PACKAGES).forEach(([p, v]) => plantPkg(p, v));
+function plantModels() {
+  const p = modelPaths(dataDir);
+  fs.mkdirSync(path.dirname(p.encoder), { recursive: true });
+  for (const f of [p.encoder, p.decoder, p.joiner, p.tokens, p.vad]) fs.writeFileSync(f, 'x');
+}
+
+describe('platform', () => {
+  it('has a microphone build for Windows x64/arm64, macOS Apple silicon, Linux x64/arm64', () => {
+    for (const [p, a] of [['win32', 'x64'], ['win32', 'arm64'], ['darwin', 'arm64'], ['linux', 'x64'], ['linux', 'arm64']]) expect(unsupportedReason(p, a)).toBeNull();
+  });
+  it('says so on macOS Intel and 32-bit Windows, before anything is asked or downloaded', () => {
+    expect(unsupportedReason('darwin', 'x64')).toMatch(/darwin-x64/);
+    expect(unsupportedReason('win32', 'ia32')).toMatch(/win32-ia32/);
+  });
+});
+
+describe('speech packages: ask before installing', () => {
+  it('pins exact versions of exactly the three packages', () => {
+    expect(Object.keys(VOICE_PACKAGES).sort()).toEqual(['decibri', 'sherpa-onnx-node', 'uiohook-napi']);
+    for (const v of Object.values(VOICE_PACKAGES)) expect(v).toMatch(/^\d+\.\d+\.\d+$/);
+  });
+  it('are ready, with nothing asked or run, when installed at the pinned versions', async () => {
+    plantAll();
+    const m = deps({ isTTY: true });
+    expect(await ensureVoicePackages(m.d, false)).toBe('ready');
+    expect(m.asked).toEqual([]);
+    expect(m.npmCalls).toEqual([]);
+  });
+  it('a different version counts as missing', () => {
+    plantAll();
+    plantPkg('decibri', '1.0.0');
+    expect(missingPackages(dataDir)).toEqual([`decibri@${VOICE_PACKAGES.decibri}`]);
+  });
+  it('no terminal and no --yes: prints the exact npm command, installs nothing, fails', async () => {
+    const m = deps({ isTTY: false });
+    expect(await ensureVoicePackages(m.d, false)).toBe(1);
+    expect(m.npmCalls).toEqual([]);
+    expect(m.asked).toEqual([]);
+    const specs = Object.entries(VOICE_PACKAGES).map(([p, v]) => `${p}@${v}`);
+    expect(m.text()).toContain(installCommandText(specs, dataDir));
+    expect(m.text()).toContain(depsDir(dataDir));
+  });
+  it('in a terminal a no installs nothing', async () => {
+    const m = deps({ isTTY: true, answer: false });
+    expect(await ensureVoicePackages(m.d, false)).toBe(1);
+    expect(m.asked).toHaveLength(1);
+    expect(m.asked[0]).toMatch(/\[y\/N\]/);
+    expect(m.npmCalls).toEqual([]);
+  });
+  it('a yes installs into the voice folder with install scripts off, pinned', async () => {
+    const m = deps({ isTTY: true, answer: true });
+    expect(await ensureVoicePackages(m.d, false)).toBe('ready');
+    expect(m.npmCalls).toHaveLength(1);
+    expect(m.npmCalls[0]).toEqual(installArgs(Object.entries(VOICE_PACKAGES).map(([p, v]) => `${p}@${v}`), dataDir));
+    expect(m.npmCalls[0]).toContain('--ignore-scripts');
+    expect(m.npmCalls[0]).toContain('--save-exact');
+    expect(m.npmCalls[0][m.npmCalls[0].indexOf('--prefix') + 1]).toBe(depsDir(dataDir));
+  });
+  it('--yes installs without asking', async () => {
+    const m = deps({ isTTY: false });
+    expect(await ensureVoicePackages(m.d, true)).toBe('ready');
+    expect(m.asked).toEqual([]);
+    expect(m.npmCalls).toHaveLength(1);
+  });
+  it('a failing npm prints the command to run by hand', async () => {
+    const m = deps({ isTTY: true, answer: true, npmExit: 1, installs: false });
+    expect(await ensureVoicePackages(m.d, false)).toBe(1);
+    expect(m.text()).toMatch(/npm install failed.*\n\s+npm install/);
+  });
+});
+
+describe('speech models: ask before downloading', () => {
+  it('are ready, with no network, when in place', async () => {
+    plantModels();
+    const m = deps({ isTTY: true });
+    expect(await ensureVoiceModels(m.d, false)).toBe('ready');
+    expect(m.fetchSpy).not.toHaveBeenCalled();
+  });
+  it('live under ~/.clawdcursor/voice/models: Parakeet\'s folder and silero_vad.onnx', () => {
+    const p = modelPaths(dataDir);
+    expect(p.encoder).toBe(path.join(dataDir, 'voice', 'models', PARAKEET_DIR, 'encoder.int8.onnx'));
+    expect(p.tokens).toBe(path.join(modelsDir(dataDir), PARAKEET_DIR, 'tokens.txt'));
+    expect(p.vad).toBe(path.join(modelsDir(dataDir), 'silero_vad.onnx'));
+    expect(PARAKEET.url).toBe('https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2');
+  });
+  it('no terminal and no --yes: says what and how big, touches no network, fails', async () => {
+    const m = deps({ isTTY: false });
+    expect(await ensureVoiceModels(m.d, false)).toBe(1);
+    expect(m.fetchSpy).not.toHaveBeenCalled();
+    expect(m.asked).toEqual([]);
+    expect(m.text()).toMatch(/489 MB/);
+    expect(m.text()).toMatch(/640 MB on disk/);
+    expect(m.text()).toContain(modelsDir(dataDir));
+    expect(m.text()).toMatch(/Nothing was downloaded/);
+    expect(missingModels(dataDir)).toHaveLength(2);
+  });
+  it('a no downloads nothing', async () => {
+    const m = deps({ isTTY: true, answer: false });
+    expect(await ensureVoiceModels(m.d, false)).toBe(1);
+    expect(m.asked[0]).toMatch(/Download 489 MB now\? \[y\/N\]/);
+    expect(m.fetchSpy).not.toHaveBeenCalled();
+  });
+  it('a yes starts at the Parakeet release asset; a download that fails its check installs nothing and says to run again', async () => {
+    const m = deps({ isTTY: true, answer: true, fetch: async () => new Response('not the model', { status: 200 }) });
+    expect(await ensureVoiceModels(m.d, false)).toBe(1);
+    expect(m.fetchSpy).toHaveBeenCalledWith(PARAKEET.url, undefined);
+    expect(m.text()).toMatch(/did not match the published.*Run the command again/);
+    expect(missingModels(dataDir).map(a => a.name)).toEqual([PARAKEET.name, SILERO.name]);
+  });
+  it('--yes downloads without asking', async () => {
+    const m = deps({ isTTY: false, fetch: async () => new Response('x', { status: 500 }) });
+    expect(await ensureVoiceModels(m.d, true)).toBe(1);
+    expect(m.asked).toEqual([]);
+    expect(m.fetchSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('download: size, checksum, partial files', () => {
+  const body = Buffer.from('0123456789'.repeat(100));
+  const asset: ModelAsset = { name: 'm.bin', url: 'https://example.test/m.bin', size: body.length, sha256: createHash('sha256').update(body).digest('hex') };
+  const dest = () => path.join(dataDir, 'm.bin');
+
+  it('writes through a .part file, verifies, and renames into place', async () => {
+    const fetch = vi.fn(async () => new Response(body, { status: 200 }));
+    await downloadAsset(asset, dest(), { fetch });
+    expect(fs.readFileSync(dest())).toEqual(body);
+    expect(fs.existsSync(`${dest()}.part`)).toBe(false);
+  });
+  it('resumes a partial download with a Range request and appends', async () => {
+    fs.writeFileSync(`${dest()}.part`, body.subarray(0, 400));
+    const fetch = vi.fn(async (_u: string, init?: { headers?: Record<string, string> }) => {
+      expect(init?.headers?.Range).toBe('bytes=400-');
+      return new Response(body.subarray(400), { status: 206 });
+    });
+    await downloadAsset(asset, dest(), { fetch });
+    expect(fs.readFileSync(dest())).toEqual(body);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+  it('a server that ignores Range and sends the whole file (200) restarts the file', async () => {
+    fs.writeFileSync(`${dest()}.part`, Buffer.from('stale partial bytes'));
+    const fetch = vi.fn(async () => new Response(body, { status: 200 }));
+    await downloadAsset(asset, dest(), { fetch });
+    expect(fs.readFileSync(dest())).toEqual(body);
+  });
+  it('a 416 on resume redoes the download from the start', async () => {
+    fs.writeFileSync(`${dest()}.part`, Buffer.from('garbage'));
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 416 }))
+      .mockResolvedValueOnce(new Response(body, { status: 200 }));
+    await downloadAsset(asset, dest(), { fetch: fetch as never });
+    expect(fs.readFileSync(dest())).toEqual(body);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+  it('a part that is already complete is verified without any network', async () => {
+    fs.writeFileSync(`${dest()}.part`, body);
+    const fetch = vi.fn();
+    await downloadAsset(asset, dest(), { fetch: fetch as never });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(fs.readFileSync(dest())).toEqual(body);
+  });
+  it('a part bigger than the file is discarded and downloaded afresh', async () => {
+    fs.writeFileSync(`${dest()}.part`, Buffer.concat([body, body]));
+    const fetch = vi.fn(async () => new Response(body, { status: 200 }));
+    await downloadAsset(asset, dest(), { fetch });
+    expect(fs.readFileSync(dest())).toEqual(body);
+  });
+  it('a wrong checksum deletes the part, never installs the file, and says to run again', async () => {
+    const bad = Buffer.from('x'.repeat(body.length));
+    const fetch = vi.fn(async () => new Response(bad, { status: 200 }));
+    await expect(downloadAsset(asset, dest(), { fetch })).rejects.toThrow(/SHA-256.*deleted.*again/);
+    expect(fs.existsSync(dest())).toBe(false);
+    expect(fs.existsSync(`${dest()}.part`)).toBe(false);
+  });
+  it('a short download (connection cut) fails the size check and leaves nothing half-installed', async () => {
+    const fetch = vi.fn(async () => new Response(body.subarray(0, 500), { status: 200 }));
+    await expect(downloadAsset(asset, dest(), { fetch })).rejects.toThrow(/size \(500 bytes/);
+    expect(fs.existsSync(dest())).toBe(false);
+  });
+  it('an HTTP error is reported with the host', async () => {
+    const fetch = vi.fn(async () => new Response('no', { status: 404 }));
+    await expect(downloadAsset(asset, dest(), { fetch })).rejects.toThrow(/HTTP 404 from example.test/);
+  });
+  it('the published sizes and digests are the ones GitHub lists for the release', () => {
+    expect(PARAKEET.size).toBe(488251891);
+    expect(PARAKEET.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(SILERO.sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe('unpacking the archive', () => {
+  const arch = Buffer.from('fake archive');
+  const fake: ModelAsset = { ...PARAKEET, size: arch.length, sha256: createHash('sha256').update(arch).digest('hex') };
+  const extractWith = (files: string[]) => async (_archive: string, into: string) => {
+    const dir = path.join(into, PARAKEET_DIR);
+    fs.mkdirSync(dir, { recursive: true });
+    for (const f of files) fs.writeFileSync(path.join(dir, f), 'x');
+  };
+
+  it('moves the unpacked folder in once whole, and deletes the archive', async () => {
+    await fetchModels(dataDir, [fake], { fetch: async () => new Response(arch, { status: 200 }), extract: extractWith(['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt']), out: () => {} });
+    const p = modelPaths(dataDir);
+    for (const f of [p.encoder, p.decoder, p.joiner, p.tokens]) expect(fs.existsSync(f)).toBe(true);
+    expect(fs.existsSync(path.join(modelsDir(dataDir), fake.name))).toBe(false);
+    expect(fs.readdirSync(modelsDir(dataDir)).filter(n => n.startsWith('.unpack-'))).toEqual([]);
+  });
+  it('an archive without tokens.txt is not moved in', async () => {
+    await expect(fetchModels(dataDir, [fake], { fetch: async () => new Response(arch, { status: 200 }), extract: extractWith(['encoder.int8.onnx']), out: () => {} })).rejects.toThrow(/tokens.txt/);
+    expect(fs.existsSync(path.join(modelsDir(dataDir), PARAKEET_DIR))).toBe(false);
+    expect(fs.readdirSync(modelsDir(dataDir)).filter(n => n.startsWith('.unpack-'))).toEqual([]);
+  });
+});

@@ -1,0 +1,198 @@
+/**
+ * The agent behind the voice: the person's own Claude Code or Codex, with clawdcursor as its only tool (the same
+ * isolation as `clawdcursor task`). Claude Code stays up as ONE process across requests (stream-json on stdin), so a
+ * follow-up ("now the second one") lands in the same conversation. `codex exec` takes one prompt per process, so Codex
+ * starts a run per request.
+ */
+import type { ChildProcess } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { SERVER_NAME, killTree, start, type CliCommand } from '../hosts';
+import { claudeMcpConfig, claudeTaskCommand, codexTaskCommand, mcpEntry, streamJsonUser, type McpEntry } from '../runners';
+import { claudeEvents, codexEvents, type TraceEvent } from '../trace';
+import type { CliStatus } from '../detect';
+
+export const VOICE_PROMPT = [
+  'You are the voice assistant for clawdcursor, a desktop-automation MCP server.',
+  `Its tools (mcp__${SERVER_NAME}__*) are the only tools you have: carry out the person's spoken request on this computer's desktop with them.`,
+  'The request was transcribed from speech, so allow for transcription mistakes (similar-sounding words, dropped words, misspelled names) and act on the most likely meaning.',
+  'When the request is ambiguous, or the action is irreversible (sending, deleting, paying, closing unsaved work), ask first on clawdcursor\'s pause card (the system tool, action pause_for_user) and follow the answer.',
+  'Only a click on that card approves anything: a spoken "yes" or "go ahead" is never an approval.',
+  'Later messages are follow-ups in the same conversation.',
+  'Keep your final message to one short sentence.',
+].join(' ');
+
+export interface AgentReply { ok: boolean; text: string; /** The request was aborted (not a failure to report). */ stopped?: boolean }
+export interface VoiceAgent {
+  /** One request at a time (the session guarantees it). Never rejects: a failure is a reply with ok=false. */
+  send(text: string): Promise<AgentReply>;
+  /** Stop the running request now: the agent process is killed, and the next send starts a fresh one. */
+  abort(): void;
+  /** Kill the process and remove the temporary files. */
+  close(): void;
+  readonly followUps: boolean;
+}
+
+export type Spawn = typeof start;
+
+export interface AgentOptions { cli: CliStatus & { exe: string }; node: string; coreEntry: string; model?: string; spawn?: Spawn }
+
+function spawnEnv(c: CliCommand): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...c.env };
+  for (const k of c.unsetEnv ?? []) delete env[k];
+  return env;
+}
+
+/** claude -p kept open: streaming JSON in and out, clawdcursor the only MCP server and the only tools. */
+export function claudeVoiceCommand(o: { exe: string; model?: string; mcpConfigPath: string }): CliCommand {
+  const c = claudeTaskCommand({ ...o, task: '', systemPrompt: VOICE_PROMPT });
+  return { ...c, stdin: undefined };   // requests are written one by one, not up front
+}
+
+export function codexVoiceCommand(o: { exe: string; model?: string; entry: McpEntry; workDir: string; lastMessagePath: string; task: string }): CliCommand {
+  return codexTaskCommand({ ...o, systemPrompt: VOICE_PROMPT });
+}
+
+export class ClaudeVoiceAgent implements VoiceAgent {
+  readonly followUps = true;
+  private child: ChildProcess | null = null;
+  private workDir: string | null = null;
+  private pending: ((r: AgentReply) => void) | null = null;
+  private rest = '';
+  private lastText = '';
+  private stderr = '';
+  private readonly spawn: Spawn;
+
+  constructor(private readonly o: AgentOptions) { this.spawn = o.spawn ?? start; }
+
+  private launch(): ChildProcess {
+    this.workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawdcursor-voice-'));   // an empty cwd: none of the person's CLAUDE.md
+    const mcpConfigPath = path.join(this.workDir, 'mcp.json');
+    const entry = mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: `voice-${Date.now()}` });
+    fs.writeFileSync(mcpConfigPath, claudeMcpConfig(entry), { flag: 'wx', mode: 0o600 });
+    const c = claudeVoiceCommand({ exe: this.o.cli.exe, model: this.o.model, mcpConfigPath });
+    const child = this.spawn(c.cmd, c.args, { cwd: this.workDir, env: spawnEnv(c), stdio: ['pipe', 'pipe', 'pipe'] });
+    this.rest = ''; this.lastText = ''; this.stderr = '';
+    child.stdout!.on('data', (d: Buffer) => this.onData(d));
+    child.stderr!.on('data', (d: Buffer) => { this.stderr = (this.stderr + d.toString('utf8')).slice(-2000); });
+    child.stdin!.on('error', () => { /* the agent exited before reading */ });
+    child.once('error', err => this.finish(child, { ok: false, text: `could not start claude: ${err.message}` }));
+    child.once('close', code => {
+      this.finish(child, { ok: false, text: `claude exited (code ${code})${this.stderr.trim() ? `: ${this.stderr.trim().split('\n').slice(-2).join(' ').slice(0, 200)}` : ''}` });
+    });
+    return child;
+  }
+
+  private onData(d: Buffer): void {
+    const lines = (this.rest + d.toString('utf8')).split('\n');
+    this.rest = lines.pop() ?? '';
+    for (const line of lines) for (const ev of claudeEvents(line)) this.onEvent(ev);
+  }
+
+  private onEvent(ev: TraceEvent): void {
+    if (ev.kind === 'text') this.lastText = ev.text;
+    if (ev.kind === 'final') {
+      const text = (ev.text || this.lastText).trim();
+      this.lastText = '';
+      const p = this.pending; this.pending = null;
+      p?.({ ok: ev.error !== true, text });
+    }
+  }
+
+  /** The process is gone (or never started): the request in flight, if any, ends with `reply`, and the next send starts afresh. */
+  private finish(child: ChildProcess, reply: AgentReply): void {
+    if (this.child !== child) return;   // an aborted process closing late: it has no request any more
+    this.dispose();
+    const p = this.pending; this.pending = null;
+    p?.(reply);
+  }
+
+  private dispose(): void {
+    this.child = null;
+    if (this.workDir) { fs.rmSync(this.workDir, { recursive: true, force: true, maxRetries: 2 }); this.workDir = null; }
+  }
+
+  send(text: string): Promise<AgentReply> {
+    return new Promise(resolve => {
+      this.child ??= this.launch();
+      this.pending = resolve;
+      this.child.stdin!.write(streamJsonUser(text));
+    });
+  }
+
+  abort(): void {
+    const child = this.child;
+    if (!child) return;
+    this.dispose();
+    killTree(child.pid);
+    const p = this.pending; this.pending = null;
+    p?.({ ok: false, text: 'stopped', stopped: true });
+  }
+
+  close(): void { this.abort(); }
+}
+
+/** codex exec per request: no follow-up memory between requests (Codex takes one prompt per process). */
+export class CodexVoiceAgent implements VoiceAgent {
+  readonly followUps = false;
+  private child: ChildProcess | null = null;
+  private stopped = false;
+  private readonly spawn: Spawn;
+
+  constructor(private readonly o: AgentOptions) { this.spawn = o.spawn ?? start; }
+
+  send(text: string): Promise<AgentReply> {
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawdcursor-voice-'));
+    const lastMessagePath = path.join(workDir, 'last-message.txt');
+    const entry = mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: `voice-${Date.now()}` });
+    const c = codexVoiceCommand({ exe: this.o.cli.exe, model: this.o.model, entry, workDir, lastMessagePath, task: text });
+    this.stopped = false;
+    return new Promise(resolve => {
+      let rest = '', lastText = '', lastError = '', stderr = '';
+      const done = (r: AgentReply) => {
+        this.child = null;
+        fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 2 });
+        resolve(this.stopped ? { ok: false, text: 'stopped', stopped: true } : r);
+      };
+      const onLine = (line: string) => {
+        for (const ev of codexEvents(line)) {
+          if (ev.kind === 'text') lastText = ev.text;
+          if (ev.kind === 'error') lastError = ev.text;
+        }
+      };
+      const child = this.spawn(c.cmd, c.args, { cwd: workDir, env: spawnEnv(c), stdio: ['pipe', 'pipe', 'pipe'] });
+      this.child = child;
+      child.stdout!.on('data', (d: Buffer) => { const ls = (rest + d.toString('utf8')).split('\n'); rest = ls.pop() ?? ''; ls.forEach(onLine); });
+      child.stderr!.on('data', (d: Buffer) => { stderr = (stderr + d.toString('utf8')).slice(-2000); });
+      child.stdin!.on('error', () => { /* exited early */ });
+      child.once('error', err => done({ ok: false, text: `could not start codex: ${err.message}` }));
+      child.once('close', code => {
+        if (rest.trim()) onLine(rest);
+        let final = lastText;
+        try { final = fs.readFileSync(lastMessagePath, 'utf8').trim() || lastText; } catch { /* no file */ }
+        if (code === 0 && final) return done({ ok: true, text: final });
+        done({ ok: false, text: lastError || final || `codex exited (code ${code})${stderr.trim() ? `: ${stderr.trim().split('\n').slice(-2).join(' ').slice(0, 200)}` : ''}` });
+      });
+      child.stdin!.end(c.stdin ?? '');
+    });
+  }
+
+  abort(): void { if (this.child) { this.stopped = true; killTree(this.child.pid); } }
+  close(): void { this.abort(); }
+}
+
+export function createAgent(which: 'claude' | 'codex', o: AgentOptions): VoiceAgent {
+  return which === 'claude' ? new ClaudeVoiceAgent(o) : new CodexVoiceAgent(o);
+}
+
+/** Prefer Claude Code when both are installed; `want` (--agent) overrides. A CLI that is installed but signed out is not usable. */
+export function pickAgent(want: string | undefined, claude: CliStatus, codex: CliStatus): { agent: 'claude' | 'codex'; cli: CliStatus & { exe: string } } | { error: string } {
+  const usable = (c: CliStatus): c is CliStatus & { exe: string } => !!c.exe && c.signedIn !== false;
+  if (want !== undefined && want !== 'claude' && want !== 'codex') return { error: `Unknown agent "${want}": use claude or codex.` };
+  if (want === 'claude') return usable(claude) ? { agent: 'claude', cli: claude } : { error: claude.fix ?? 'Claude Code cannot run.' };
+  if (want === 'codex') return usable(codex) ? { agent: 'codex', cli: codex } : { error: codex.fix ?? 'Codex cannot run.' };
+  if (usable(claude)) return { agent: 'claude', cli: claude };
+  if (usable(codex)) return { agent: 'codex', cli: codex };
+  return { error: `\`clawdcursor voice\` hands what you say to your own Claude Code or Codex, and neither is ready. ${claude.fix ?? ''} ${codex.fix ?? ''}`.replace(/\s+/g, ' ').trim() };
+}

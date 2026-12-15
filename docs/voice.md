@@ -1,0 +1,84 @@
+# clawdcursor voice
+
+Hold a key, say what you want done, let go. Your own AI agent (Claude Code or Codex) does it on your desktop through clawdcursor.
+
+```
+clawdcursor voice
+```
+
+The speech is turned into text on your computer by an open-source model (NVIDIA Parakeet, run with sherpa-onnx). The text is handed to your agent, which carries it out with clawdcursor, and clawdcursor's on-screen pill shows the work as it happens. There is no spoken reply, no cloud speech service, no API key and no cost beyond your agent's own subscription.
+
+## What you need
+
+- **Claude Code or Codex**, installed and signed in. When both are installed, Claude Code is used; `--agent codex` picks Codex.
+- **A microphone.**
+- **A one-time download of about 640 MB** for the speech model (it is 489 MB to download and about 640 MB once unpacked), plus three small npm packages for the speech engine, microphone and keyboard hook. `clawdcursor voice` asks before downloading anything, and prints the exact command when there is no terminal to ask in. Pass `--yes` to skip the questions.
+- Windows (x64 or ARM64), macOS on Apple silicon, or Linux (x64 or ARM64, an X11 session). macOS on Intel is not supported: the microphone package has no build for it.
+- `clawdcursor consent` done once, as for any agent that drives the desktop.
+
+Nothing is installed globally. The packages go into `~/.clawdcursor/voice/deps` and the models into `~/.clawdcursor/voice/models`; delete `~/.clawdcursor/voice` to remove them.
+
+## Use it
+
+```
+clawdcursor voice
+Ready (claude): hold Ctrl+Alt+Space to talk, release to send. Escape while held, or saying "stop", cancels. Ctrl+C to quit.
+```
+
+Hold the hotkey, speak, release. The transcript is printed in the terminal (`You: ...`), the request goes to the agent, and the agent's one-line result is printed when it finishes (`Done: ...`).
+
+- **Follow-ups work.** With Claude Code every request goes to one long-running conversation, so "now the second one" refers to what you just did. Codex takes one prompt per run, so with Codex each request starts a new run and has no memory of the last one; the ready line says so.
+- **One request at a time.** If you hold the hotkey while a request is running, your next request is recorded and queued (`queued`), then runs when the first one finishes.
+- **Short or silent recordings are ignored** (under 0.3 seconds, or no speech found). A recording stops at 60 seconds.
+
+### Options
+
+| Option | |
+|---|---|
+| `--hotkey <keys>` | The hold-to-talk keys, for example `Ctrl+Shift+F9`. Needs at least one modifier (Ctrl, Alt/Option, Shift, Cmd/Win) and one key (Space, F1-F24, A-Z, 0-9 and so on). Default: `Ctrl+Alt+Space`, and `Ctrl+Option+Space` on macOS. |
+| `--agent claude\|codex` | Which agent to use. |
+| `--save-audio <dir>` | Debugging only: also write each recording to `<dir>` as a WAV file. By default no audio is saved. |
+| `--yes` | Download the add-on, packages and model without asking. |
+
+The hotkey is only observed, not swallowed: the key press also reaches the program that has focus. Ctrl+Alt+Space is not bound by default on Windows or most Linux desktops. On macOS, Ctrl+Option+Space switches input source when more than one is enabled; if you use that, pick another with `--hotkey`.
+
+## How to stop
+
+- **Quit voice:** Ctrl+C in the terminal. This kills the agent process it started and releases the microphone and keyboard hook.
+- **Stop what the agent is doing:** hold the hotkey and press **Escape**, or say just "stop" or "cancel". The running request is killed and anything queued is dropped; the next request starts a fresh agent conversation.
+- **Stop clawdcursor itself:** `clawdcursor stop`, as always.
+
+## Safety
+
+Speech never approves anything. Anything ambiguous or irreversible (sending, deleting, paying, closing unsaved work) goes to clawdcursor's pause card on screen, and only a click on that card approves it. Saying "yes" or "go ahead" does nothing; to the agent it is just another message. The agent is also told that the request came from speech and may contain transcription mistakes, so it asks on the pause card when it is unsure. Read a transcript that looks wrong before you let a request run on something that matters.
+
+The agent has clawdcursor as its only tool, as with `clawdcursor task`: none of your other MCP servers, plugins, skills or settings are loaded, and it starts in an empty temporary folder.
+
+## Privacy
+
+- Speech recognition runs entirely on your computer. Audio never leaves it, and nothing in `clawdcursor voice` listens on the network.
+- Audio is held in memory only while you hold the key and is not saved (unless you pass `--save-audio`). The microphone is open only while the hotkey is held.
+- The only network use is the one-time download of the packages (npm) and the model (GitHub), after you say yes. The model is checked against its published size and SHA-256.
+- The **text** of your request goes to your own agent (Claude Code or Codex), under that product's own terms, like anything you type to it.
+
+## macOS permissions
+
+clawdcursor already needs Accessibility (see [MACOS-SETUP.md](MACOS-SETUP.md)). `clawdcursor voice` also needs, for the app you run it from (Terminal, iTerm, VS Code and so on):
+
+- **Microphone.** macOS asks the first time the microphone opens (first time you hold the hotkey). Allow it under System Settings → Privacy & Security → Microphone.
+- **Input Monitoring**, so the global hotkey works while another app has focus. Add your terminal under System Settings → Privacy & Security → Input Monitoring, then restart the terminal. Without it the hotkey does nothing and no error appears.
+
+## Linux and Windows notes
+
+- Linux: the global hotkey uses X11. On a Wayland-only session the system blocks global key listening; use an X11 session.
+- Windows: no extra permission. Some security software flags any program that watches the keyboard; the hook here only compares key codes against your hotkey.
+
+## Where the pieces come from
+
+| Piece | Package | License |
+|---|---|---|
+| Speech recognition and voice detection | `sherpa-onnx-node` 2.0.4 with the NVIDIA Parakeet TDT 0.6b v3 int8 model and Silero VAD | Apache-2.0 (the Parakeet model: CC-BY-4.0; Silero VAD: MIT) |
+| Microphone | `decibri` 5.8.0 | Apache-2.0 |
+| Global hotkey | `uiohook-napi` 1.5.5 | MIT |
+
+All three ship prebuilt binaries, are installed at these exact versions and with install scripts turned off.

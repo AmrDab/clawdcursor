@@ -33,7 +33,7 @@ export function streamJsonUser(text: string): string {
  * claude -p, streaming JSON both ways, with clawdcursor as its only MCP server and only tools, none of the owner's
  * settings, and the task on stdin. `model` unset = the owner's default model.
  */
-export function claudeTaskCommand(o: { exe: string; model?: string; mcpConfigPath: string; task: string }): CliCommand {
+export function claudeTaskCommand(o: { exe: string; model?: string; mcpConfigPath: string; task: string; systemPrompt?: string }): CliCommand {
   return {
     unsetEnv: hostSessionEnv(),
     // claude -p starts the model without waiting for a server slower than its connect window: init says "pending",
@@ -47,7 +47,7 @@ export function claudeTaskCommand(o: { exe: string; model?: string; mcpConfigPat
       '--setting-sources', '',                   // none of the owner's settings files: no hooks, plugins, permissions or CLAUDE.md
       '--allowedTools', `mcp__${SERVER_NAME}__*`,
       '--permission-mode', 'dontAsk',            // nobody is there to approve: anything not allowed above is denied, not asked
-      '--append-system-prompt', SYSTEM_PROMPT,
+      '--append-system-prompt', o.systemPrompt ?? SYSTEM_PROMPT,
       ...(o.model ? ['--model', o.model] : []),
     ],
     stdin: streamJsonUser(o.task),
@@ -58,7 +58,7 @@ export function claudeTaskCommand(o: { exe: string; model?: string; mcpConfigPat
  * codex exec --json with clawdcursor as its only MCP server: none of the owner's config.toml, plugins, shell tool or
  * AGENTS.md. Codex has no system prompt flag here, so the instructions lead the prompt on stdin. `model` unset = Codex's default.
  */
-export function codexTaskCommand(o: { exe: string; model?: string; entry: McpEntry; workDir: string; lastMessagePath: string; task: string }): CliCommand {
+export function codexTaskCommand(o: { exe: string; model?: string; entry: McpEntry; workDir: string; lastMessagePath: string; task: string; systemPrompt?: string }): CliCommand {
   const s = `mcp_servers.${SERVER_NAME}`;
   return {
     cmd: o.exe,
@@ -77,7 +77,7 @@ export function codexTaskCommand(o: { exe: string; model?: string; entry: McpEnt
       '--output-last-message', o.lastMessagePath,
       '-',                                       // the prompt comes on stdin
     ],
-    stdin: `${SYSTEM_PROMPT}\n\nTask: ${o.task}\n`,
+    stdin: `${o.systemPrompt ?? SYSTEM_PROMPT}\n\nTask: ${o.task}\n`,
   };
 }
 

@@ -1,0 +1,169 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { EventEmitter } from 'events';
+import { PassThrough } from 'stream';
+import * as fs from 'fs';
+
+vi.mock('../src/hosts', async importOriginal => ({ ...(await importOriginal<typeof import('../src/hosts')>()), killTree: vi.fn() }));
+import { killTree } from '../src/hosts';
+import { SYSTEM_PROMPT, mcpEntry } from '../src/runners';
+import { ClaudeVoiceAgent, CodexVoiceAgent, VOICE_PROMPT, claudeVoiceCommand, codexVoiceCommand, pickAgent } from '../src/voice/agent';
+import type { CliStatus } from '../src/detect';
+
+const status = (id: 'claude' | 'codex', o: Partial<CliStatus> = {}): CliStatus =>
+  ({ id, exe: `/bin/${id}`, version: '1', signedIn: true, detail: null, fix: null, ...o });
+const missing = (id: 'claude' | 'codex'): CliStatus => status(id, { exe: null, signedIn: null, fix: `${id} is not installed: install it.` });
+const flag = (args: string[], name: string) => args[args.indexOf(name) + 1];
+
+describe('which agent', () => {
+  it('claude only, codex only', () => {
+    expect(pickAgent(undefined, status('claude'), missing('codex'))).toMatchObject({ agent: 'claude' });
+    expect(pickAgent(undefined, missing('claude'), status('codex'))).toMatchObject({ agent: 'codex' });
+  });
+  it('both installed: Claude Code first; --agent overrides', () => {
+    expect(pickAgent(undefined, status('claude'), status('codex'))).toMatchObject({ agent: 'claude' });
+    expect(pickAgent('codex', status('claude'), status('codex'))).toMatchObject({ agent: 'codex' });
+    expect(pickAgent('claude', status('claude'), status('codex'))).toMatchObject({ agent: 'claude' });
+  });
+  it('a signed-out Claude Code is skipped for Codex', () => {
+    expect(pickAgent(undefined, status('claude', { signedIn: false, fix: 'sign in' }), status('codex'))).toMatchObject({ agent: 'codex' });
+  });
+  it('neither: says what to install; --agent names the one that cannot run', () => {
+    const r = pickAgent(undefined, missing('claude'), missing('codex'));
+    expect(r).toHaveProperty('error');
+    expect((r as { error: string }).error).toMatch(/claude is not installed.*codex is not installed/);
+    expect(pickAgent('codex', status('claude'), missing('codex'))).toEqual({ error: 'codex is not installed: install it.' });
+    expect(pickAgent('gpt', status('claude'), status('codex'))).toHaveProperty('error');
+  });
+});
+
+describe('the agent command line', () => {
+  const c = claudeVoiceCommand({ exe: '/bin/claude', mcpConfigPath: '/tmp/v/mcp.json' });
+
+  it('claude: one long-running process, streaming JSON both ways, nothing written to stdin up front', () => {
+    expect(c.args[0]).toBe('-p');
+    expect(flag(c.args, '--input-format')).toBe('stream-json');
+    expect(flag(c.args, '--output-format')).toBe('stream-json');
+    expect(c.stdin).toBeUndefined();
+  });
+  it('claude: clawdcursor is the only MCP server and the only tool', () => {
+    expect(c.args).toContain('--strict-mcp-config');
+    expect(flag(c.args, '--mcp-config')).toBe('/tmp/v/mcp.json');
+    expect(flag(c.args, '--tools')).toBe('');
+    expect(flag(c.args, '--allowedTools')).toBe('mcp__clawdcursor__*');
+    expect(flag(c.args, '--permission-mode')).toBe('dontAsk');
+    expect(flag(c.args, '--setting-sources')).toBe('');
+    expect(c.args).toContain('--no-session-persistence');
+  });
+  it('claude: the voice prompt, not the test agent\'s', () => {
+    expect(flag(c.args, '--append-system-prompt')).toBe(VOICE_PROMPT);
+    expect(c.args.join(' ')).not.toContain('PASS');
+    expect(VOICE_PROMPT).not.toBe(SYSTEM_PROMPT);
+  });
+  it('the voice prompt covers transcription mistakes, the pause card, no spoken approval and one short sentence', () => {
+    expect(VOICE_PROMPT).toMatch(/transcribed from speech/);
+    expect(VOICE_PROMPT).toMatch(/pause_for_user/);
+    expect(VOICE_PROMPT).toMatch(/irreversible/);
+    expect(VOICE_PROMPT).toMatch(/spoken "yes".*never an approval/);
+    expect(VOICE_PROMPT).toMatch(/one short sentence/);
+  });
+  it('codex: its own prompt and request on stdin, clawdcursor the only MCP server, read-only, nothing from the owner\'s config', () => {
+    const entry = mcpEntry({ node: 'node', coreEntry: '/c/cli.js', runId: 'voice-1' });
+    const x = codexVoiceCommand({ exe: '/bin/codex', entry, workDir: '/tmp/w', lastMessagePath: '/tmp/w/l.txt', task: 'open notepad' });
+    expect(x.stdin).toBe(`${VOICE_PROMPT}\n\nTask: open notepad\n`);
+    const servers = new Set(x.args.filter(a => a.startsWith('mcp_servers.')).map(a => a.split('.')[1]));
+    expect([...servers]).toEqual(['clawdcursor']);
+    expect(x.args).toContain('--ignore-user-config');
+    expect(flag(x.args, '--sandbox')).toBe('read-only');
+    expect(x.args).toContain('shell_tool');
+  });
+});
+
+/** A child process that is only pipes and events. */
+function fakeChild() {
+  const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), pid: 4242 });
+  const written: string[] = [];
+  child.stdin.on('data', d => written.push(String(d)));
+  return { child, written };
+}
+const resultLine = (text: string) => `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: text })}\n`;
+const tick = () => new Promise(r => setImmediate(r));
+
+describe('Claude Code as one long-running process', () => {
+  const made: ReturnType<typeof fakeChild>[] = [];
+  const spawn = vi.fn((..._a: unknown[]) => { const f = fakeChild(); made.push(f); return f.child as never; });
+  const agent = () => new ClaudeVoiceAgent({ cli: { ...status('claude'), exe: '/bin/claude' }, node: 'node', coreEntry: '/c/cli.js', spawn: spawn as never });
+  afterEach(() => { made.length = 0; spawn.mockClear(); vi.mocked(killTree).mockClear(); });
+
+  it('a follow-up goes to the same process as the first request', async () => {
+    const a = agent();
+    const p1 = a.send('open the first email');
+    await tick();
+    made[0].child.stdout.write(resultLine('Opened it.'));
+    expect(await p1).toEqual({ ok: true, text: 'Opened it.' });
+    const p2 = a.send('now the second one');
+    await tick();
+    made[0].child.stdout.write(resultLine('Opened the second.'));
+    expect(await p2).toEqual({ ok: true, text: 'Opened the second.' });
+    expect(spawn).toHaveBeenCalledTimes(1);
+    const msgs = made[0].written.join('').trim().split('\n').map(l => JSON.parse(l));
+    expect(msgs.map(m => m.message.content[0].text)).toEqual(['open the first email', 'now the second one']);
+    a.close();
+  });
+  it('abort kills the process and the next request starts a fresh one', async () => {
+    const a = agent();
+    const p1 = a.send('do a long thing');
+    await tick();
+    a.abort();
+    expect(await p1).toEqual({ ok: false, text: 'stopped', stopped: true });
+    expect(killTree).toHaveBeenCalledWith(4242);
+    const p2 = a.send('something else');
+    await tick();
+    expect(spawn).toHaveBeenCalledTimes(2);
+    made[0].child.emit('close', 1);   // the killed process closing late must not touch the new request
+    made[1].child.stdout.write(resultLine('Done.'));
+    expect(await p2).toEqual({ ok: true, text: 'Done.' });
+    a.close();
+  });
+  it('a process that dies mid-request ends it with a failure, and the next request starts afresh', async () => {
+    const a = agent();
+    const p1 = a.send('x');
+    await tick();
+    made[0].child.emit('close', 3);
+    const r = await p1;
+    expect(r.ok).toBe(false);
+    expect(r.text).toMatch(/claude exited \(code 3\)/);
+    void a.send('y');
+    await tick();
+    expect(spawn).toHaveBeenCalledTimes(2);
+    a.close();
+  });
+  it('starts claude in an empty temporary folder with only clawdcursor in --mcp-config, and removes it on close', async () => {
+    const a = agent();
+    void a.send('x');
+    await tick();
+    const [, args, opts] = spawn.mock.calls[0] as [string, string[], { cwd: string }];
+    const cfg = JSON.parse(fs.readFileSync(flag(args, '--mcp-config'), 'utf8'));
+    expect(Object.keys(cfg.mcpServers)).toEqual(['clawdcursor']);
+    expect(fs.existsSync(opts.cwd)).toBe(true);
+    a.close();
+    expect(fs.existsSync(opts.cwd)).toBe(false);
+  });
+});
+
+describe('Codex: a run per request', () => {
+  it('says it has no follow-ups, runs the request on stdin and returns the last message', async () => {
+    const made: ReturnType<typeof fakeChild>[] = [];
+    const spawn = vi.fn((..._a: unknown[]) => { const f = fakeChild(); made.push(f); return f.child as never; });
+    const a = new CodexVoiceAgent({ cli: { ...status('codex'), exe: '/bin/codex' }, node: 'node', coreEntry: '/c/cli.js', spawn: spawn as never });
+    expect(a.followUps).toBe(false);
+    const p = a.send('open notepad');
+    await tick();
+    made[0].child.stdout.write(`${JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Opened Notepad.' } })}\n`);
+    made[0].child.emit('close', 0);
+    expect(await p).toEqual({ ok: true, text: 'Opened Notepad.' });
+    expect(made[0].written.join('')).toContain('Task: open notepad');
+    a.send('again'); await tick();
+    expect(spawn).toHaveBeenCalledTimes(2);
+    a.abort();
+  });
+});
