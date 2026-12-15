@@ -13,6 +13,7 @@ import * as path from 'path';
 import { ADAPTERS, detectModels, parseModels, preflightAll, type ModelRun } from './lib/adapters';
 import { setAgentBin } from './lib/adapters/common';
 import { findBrowser } from './lib/browser';
+import { webTasksBlocked } from './lib/linux-preflight';
 import { Cleanup } from './lib/cleanup';
 import { signInFixture, startFixtureServer, type FixtureServer } from './lib/fixture-server';
 import { probeMcp, resolveCli, startIsolated } from './lib/isolated';
@@ -164,14 +165,14 @@ export function agentRoot(platform: string = process.platform, env: NodeJS.Proce
 
 interface Env {
   cli: string; server: FixtureServer; native: NativeBuild | { missing: string }; outDir: string; tempRoot: string; agentRoot: string;
-  cleanup: Cleanup;
+  cleanup: Cleanup; webBlocked: string | null;
 }
 
 /** One task with one model: fixture, fenced isolated server, agent under the watchdog, then the score. */
 async function runOne(task: TaskSpec, m: ModelRun, env: Env, n: number, repeat: number): Promise<Score | { skip: string }> {
   const workDir = path.join(env.outDir, m.label.replace(/[^A-Za-z0-9._-]/g, '_'), repeat ? `${task.id}.${repeat + 1}` : task.id);
   fs.mkdirSync(workDir, { recursive: true, mode: 0o700 });
-  const ctx: FixtureContext = { server: env.server, browser: findBrowser(), native: env.native, workDir, runId: `r${n}-${task.id}`.slice(0, 64) };
+  const ctx: FixtureContext = { server: env.server, browser: findBrowser(), native: env.native, webBlocked: env.webBlocked, workDir, runId: `r${n}-${task.id}`.slice(0, 64) };
   const fixture = await openFixture(task, ctx);
   if ('skip' in fixture) return fixture;
   const fixtureClosed = env.cleanup.add(() => fixture.close());
@@ -323,7 +324,10 @@ async function live(o: Options): Promise<void> {
   const scores: Score[] = [];
   try {
     const native = run.some(t => t.fixture.kind === 'native') ? await buildNative(path.join(tempRoot, 'native')) : { missing: 'not needed' };
-    const env: Env = { cli, server, native, outDir, tempRoot, agentRoot: agents, cleanup };
+    // Linux: Chrome builds no web accessibility tree unless the AT-SPI bus says an assistive tool runs. Read once; the web tasks are skipped with the reason.
+    const webBlocked = run.some(t => t.fixture.kind === 'web') ? await webTasksBlocked() : null;
+    if (webBlocked) console.log(`Web tasks will be skipped: ${webBlocked}`);
+    const env: Env = { cli, server, native, outDir, tempRoot, agentRoot: agents, cleanup, webBlocked };
     let n = 0;
     for (const m of models) {
       for (const task of run) {

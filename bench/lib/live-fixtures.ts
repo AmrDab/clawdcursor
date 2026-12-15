@@ -36,6 +36,8 @@ export interface LiveFixture {
 export interface FixtureContext {
   server: FixtureServer;
   browser: BrowserExe | null;
+  /** Why no web task can run on this machine (Linux: web accessibility is off), or null. */
+  webBlocked?: string | null;
   /** The built native fixture, or why there is none. */
   native: NativeBuild | { missing: string };
   /** A fresh directory for this run. */
@@ -231,6 +233,7 @@ export async function openFixture(task: TaskSpec, ctx: FixtureContext): Promise<
   const f = task.fixture;
   if (f.kind === 'native') return openNative(f.mode, ctx);
   if (f.kind === 'app') return openApp(f.app, ctx);
+  if (ctx.webBlocked) return { skip: ctx.webBlocked };
   if (!ctx.browser) return { skip: 'no Chromium browser (Edge, Chrome or Chromium) is installed' };
   const profileDir = path.join(ctx.workDir, 'browser-profile');
   const browser = await openBrowser(ctx.browser, { profileDir, url: ctx.server.url(f.page, ctx.runId, f.query) });

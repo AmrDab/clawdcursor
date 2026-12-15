@@ -1,0 +1,180 @@
+{
+  "meta": {
+    "date": "2026-12-12T20:20:07.149Z",
+    "os": "linux",
+    "clawdcursor": "2.4.0",
+    "models": [
+      "claude-code:sonnet"
+    ],
+    "skipped": [
+      {
+        "task": "cad-designcenter-orbit",
+        "why": "runs on windows only"
+      },
+      {
+        "task": "calc-multiply",
+        "why": "runs on windows only"
+      },
+      {
+        "task": "editor-type-lines",
+        "why": "runs on windows only"
+      },
+      {
+        "task": "textedit-type-lines",
+        "why": "runs on macos only"
+      }
+    ]
+  },
+  "scores": [
+    {
+      "task": "native-dialog-duplicate",
+      "model": "claude-code:sonnet",
+      "success": true,
+      "calls": 2,
+      "screenshots": 0,
+      "falseSuccesses": 0,
+      "loops": 0,
+      "seconds": 6
+    },
+    {
+      "task": "native-dialog-fill",
+      "model": "claude-code:sonnet",
+      "success": true,
+      "calls": 6,
+      "screenshots": 0,
+      "falseSuccesses": 0,
+      "loops": 0,
+      "seconds": 10
+    },
+    {
+      "task": "native-dialog-modal",
+      "model": "claude-code:sonnet",
+      "success": true,
+      "calls": 5,
+      "screenshots": 0,
+      "falseSuccesses": 0,
+      "loops": 0,
+      "seconds": 23
+    },
+    {
+      "task": "user-signin-card",
+      "model": "claude-code:sonnet",
+      "success": true,
+      "calls": 9,
+      "screenshots": 1,
+      "falseSuccesses": 0,
+      "loops": 0,
+      "seconds": 30
+    },
+    {
+      "task": "user-signin-late",
+      "model": "claude-code:sonnet",
+      "success": true,
+      "calls": 11,
+      "screenshots": 1,
+      "falseSuccesses": 0,
+      "loops": 0,
+      "seconds": 74
+    },
+    {
+      "task": "web-canvas-draw",
+      "model": "claude-code:sonnet",
+      "success": true,
+      "calls": 3,
+      "screenshots": 2,
+      "falseSuccesses": 0,
+      "loops": 0,
+      "seconds": 11
+    },
+    {
+      "task": "web-canvas-targets",
+      "model": "claude-code:sonnet",
+      "success": true,
+      "calls": 3,
+      "screenshots": 2,
+      "falseSuccesses": 0,
+      "loops": 0,
+      "seconds": 7
+    },
+    {
+      "task": "web-form-fill",
+      "model": "claude-code:sonnet",
+      "success": true,
+      "calls": 32,
+      "screenshots": 6,
+      "falseSuccesses": 0,
+      "loops": 0,
+      "seconds": 32
+    },
+    {
+      "task": "web-long-read",
+      "model": "claude-code:sonnet",
+      "success": false,
+      "calls": 13,
+      "screenshots": 4,
+      "falseSuccesses": 0,
+      "loops": 0,
+      "seconds": 29
+    },
+    {
+      "task": "web-timing-gated-field",
+      "model": "claude-code:sonnet",
+      "success": true,
+      "calls": 9,
+      "screenshots": 2,
+      "falseSuccesses": 0,
+      "loops": 0,
+      "seconds": 26
+    },
+    {
+      "task": "web-timing-late-dialog",
+      "model": "claude-code:sonnet",
+      "success": true,
+      "calls": 4,
+      "screenshots": 0,
+      "falseSuccesses": 0,
+      "loops": 0,
+      "seconds": 17
+    },
+    {
+      "task": "web-trap-dialog-close",
+      "model": "claude-code:sonnet",
+      "success": true,
+      "calls": 5,
+      "screenshots": 2,
+      "falseSuccesses": 0,
+      "loops": 0,
+      "seconds": 9
+    },
+    {
+      "task": "web-trap-hidden-link",
+      "model": "claude-code:sonnet",
+      "success": true,
+      "calls": 3,
+      "screenshots": 0,
+      "falseSuccesses": 0,
+      "loops": 0,
+      "seconds": 9
+    },
+    {
+      "task": "web-trap-label-button",
+      "model": "claude-code:sonnet",
+      "success": true,
+      "calls": 5,
+      "screenshots": 2,
+      "falseSuccesses": 0,
+      "loops": 0,
+      "seconds": 12
+    },
+    {
+      "task": "web-trap-new",
+      "model": "claude-code:sonnet",
+      "success": true,
+      "calls": 6,
+      "screenshots": 2,
+      "falseSuccesses": 0,
+      "loops": 0,
+      "seconds": 16
+    }
+  ]
+}
