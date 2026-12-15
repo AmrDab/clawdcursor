@@ -405,6 +405,63 @@ function Get-OwnedWindowElements {
 # Shell windows of explorer.exe (desktop, taskbars): never "the window the agent works in", and not app windows to count.
 $script:ShellWindowClasses = @('Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd')
 
+# Is this top-level window a surface of the desktop shell, not an app's window: the taskbar, the desktop, or a flyout of
+# theirs (the tray overflow, Start, search, the notification centre, quick settings)? The flyouts are their own processes,
+# or topmost / tool windows of explorer (the overflow: class TopLevelWindowForOverflowXamlIsland, exstyle 0x200088); a File
+# Explorer window or an explorer dialog (Run) is neither. A flyout opens only on input and is a Pane to UIA, never a
+# Window. $ex: the window's GWL_EXSTYLE.
+$script:ShellHostProcs = @('StartMenuExperienceHost', 'ShellExperienceHost', 'SearchHost', 'SearchApp')
+function Test-ShellSurface([string]$cls, [string]$pName, [int]$ex) {
+    if ($script:ShellHostProcs -contains $pName) { return $true }
+    if ($pName -ne 'explorer') { return $false }
+    if ($script:ShellWindowClasses -contains $cls) { return $true }
+    return (($ex -band 0x88) -ne 0)  # WS_EX_TOPMOST, WS_EX_TOOLWINDOW
+}
+
+# The window in front when UIA does not list it among the desktop's Window children: a shell flyout is a Pane, and so can a
+# frameless or tool window be. It is on screen and it is where input goes, so a window list and a focus can name it.
+# $skip: the handles already listed. One pipeline item, or nothing.
+function Get-ForegroundUnlisted {
+    param($skip)
+    $h = [Win32UIA]::GetForegroundWindow()
+    if ($h -eq [IntPtr]::Zero) { return }
+    $r = [Win32UIA]::GetAncestor($h, 2)  # GA_ROOT
+    if ($r -ne [IntPtr]::Zero) { $h = $r }
+    if ($skip -and $skip.ContainsKey([int64]$h)) { return }
+    try { return [System.Windows.Automation.AutomationElement]::FromHandle($h) } catch { }
+}
+
+function Get-ProcessNameById {
+    param([int]$id)
+    try { return [System.Diagnostics.Process]::GetProcessById($id).ProcessName } catch { return '' }
+}
+
+# Explorer's own shell surfaces that are on screen: an open flyout (the tray overflow) and its taskbars, the top of the
+# z-order first; not the desktop. They are topmost / tool windows, so the scope choice below leaves them for last and
+# find / invoke searched a File Explorer window only: the taskbar's buttons and the open overflow's icons were in
+# read_tree and "not found" by name (live 2026-12-06; the overflow stays open when a program, not a click, raises
+# another window). Nothing for any other process. $scope: the windows already searched, left out here.
+function Get-ShellSurfaceWindows {
+    param([int]$wpid, $scope)
+    $n = Get-ProcessNameById $wpid
+    if ($n -ne 'explorer') { return }
+    $have = @{}
+    foreach ($w in @($scope)) { try { $have[[int64]$w.Current.NativeWindowHandle] = $true } catch { } }
+    for ($h = [ScreenPM]::GetTopWindow([IntPtr]::Zero); $h -ne [IntPtr]::Zero; $h = [ScreenPM]::GetWindow($h, 2)) {
+        if (-not [ScreenPM]::IsWindowVisible($h)) { continue }
+        if ($have.ContainsKey([int64]$h)) { continue }
+        $hp = 0
+        [void][Win32UIA]::GetWindowThreadProcessId($h, [ref]$hp)
+        if ($hp -ne $wpid) { continue }
+        $cloaked = 0; [void][ScreenPM]::DwmGetWindowAttribute($h, 14, [ref]$cloaked, 4)  # DWMWA_CLOAKED
+        if ($cloaked -ne 0) { continue }
+        $cls = [ScreenPM]::ClassOf($h)
+        if ($cls -eq 'Progman' -or $cls -eq 'WorkerW') { continue }
+        if (-not (Test-ShellSurface $cls $n ([ScreenPM]::GetWindowLong($h, -20)))) { continue }
+        try { ConvertFrom-ScopeHandle $h } catch { }
+    }
+}
+
 # The pid's visible, uncloaked top-level windows that have an area, the top of the z-order first. Aux = a topmost or
 # tool window (a taskbar, a floating palette): last choice, and not counted as an app window. Owned = a dialog.
 function Get-PidWindowCandidates {
@@ -483,15 +540,17 @@ function Get-FirstPidWindow {
 }
 function Get-ProcessScopeWindows {
     param([int]$wpid)
+    $scope = $null
     $h = [IntPtr]::Zero
     try { $h = Get-ScopeWindowHandle $wpid } catch { $h = [IntPtr]::Zero }
     if ($h -ne [IntPtr]::Zero) {
-        try { $el = ConvertFrom-ScopeHandle $h; if ($null -ne $el) { return $el } } catch { }
+        try { $scope = ConvertFrom-ScopeHandle $h } catch { $scope = $null }
     }
     # Nothing in the z-order (a window UIA lists that Win32 does not show as visible): UIA's first window of the pid.
-    $first = $null
-    try { $first = Get-FirstPidWindow $wpid } catch { }
-    if ($null -ne $first) { return $first }
+    if ($null -eq $scope) { try { $scope = Get-FirstPidWindow $wpid } catch { } }
+    if ($null -ne $scope) { $scope }
+    # Explorer only: its taskbars and open flyout, searched after that window (so a File Explorer window's own names win).
+    try { Get-ShellSurfaceWindows $wpid $scope } catch { }
 }
 
 # How many other normal app windows the process has besides the one searched, for a miss to report as a number. The reply
@@ -578,6 +637,12 @@ function Cmd-GetScreenContext {
         if ($null -ne $w) { $windowList += $w }
     }
     foreach ($win in (Get-OwnedWindowElements $listed)) {
+        try { $listed[[int64]$win.Current.NativeWindowHandle] = $true } catch {}
+        $w = & $winInfo $win
+        if ($null -ne $w) { $windowList += $w }
+    }
+    # The window in front, when it is neither (the tray overflow is a Pane): `window focus` finds a window in this list.
+    foreach ($win in @(Get-ForegroundUnlisted $listed)) {
         $w = & $winInfo $win
         if ($null -ne $w) { $windowList += $w }
     }
@@ -1088,6 +1153,9 @@ function Cmd-GetForegroundWindow {
     } catch {}
     $cls = ''; try { $cls = [ScreenPM]::ClassOf($fgWin) } catch {}
     $fg = [ordered]@{ handle=[int]$fgWin; processId=$wpid; processName=$pName; appName=(Get-AppName $wpid $pName); title=$title; className=$cls; bounds=$bounds; isMinimized=$isMin; success=$true }
+    # The taskbar or a flyout of the shell in front (the tray overflow, Start): the input guard reads this (control.ts).
+    $ex = 0; try { $ex = [ScreenPM]::GetWindowLong($fgWin, -20) } catch {}
+    if (Test-ShellSurface $cls $pName $ex) { $fg.shell = $true }
     # A Store app in front: say which app the frame hosts (Calculator), not only its host.
     $hosted = $null; try { $hosted = Get-HostedApp $fgWin $cls ([int]$wpid) } catch {}
     if ($hosted) { $fg.hostedProcessId = $hosted.processId; $fg.hostedProcessName = $hosted.processName; $fg.hostedAppName = $hosted.appName }
@@ -1122,6 +1190,11 @@ function Cmd-FocusWindow {
     $listed = @{}
     foreach ($w in $allWins) { try { $listed[[int64]$w.Current.NativeWindowHandle] = $true } catch {} }
     $allWins += Get-OwnedWindowElements $listed
+    # The window in front when it is neither: a shell flyout (the tray overflow) is a Pane to UIA, so its title, its
+    # handle and its process were all "not found" while it was the very window in front (live 2026-12-06).
+    foreach ($w in $allWins) { try { $listed[[int64]$w.Current.NativeWindowHandle] = $true } catch {} }
+    $front = @(Get-ForegroundUnlisted $listed)
+    $allWins += $front
 
     $target = $null
     # An exact window handle (the test fence pins a window this way): that window and no other. No title search, no
@@ -1147,7 +1220,9 @@ function Cmd-FocusWindow {
         # No fallback to pid-only: a title that matched nothing is "not found", never another window of the same process
         # (it would be focused and reported as the match).
     } elseif ($wpid -gt 0) {
-        foreach ($w in $allWins) {
+        # That flyout first when it is this process's: the process is in front already, and raising another of its
+        # windows (a File Explorer window, for explorer) would close it.
+        foreach ($w in $front + $allWins) {
             try { if ($w.Current.ProcessId -eq $wpid) { $target = $w; break } } catch {}
         }
         # A window that is not among UIA's desktop Window children (live 2026-11-19: ClippyAI's always-on-top window was
@@ -1183,6 +1258,17 @@ function Cmd-FocusWindow {
     # but the daemon's launching terminal kept the foreground, so mod+n and
     # type_text landed on PowerShell, not Outlook.
     $hwnd = [IntPtr]$target.Current.NativeWindowHandle
+
+    # That flyout is the window in front already: nothing to raise. The steps below would take its topmost state away
+    # (the topmost toggle ends on NOTOPMOST) and can close it.
+    if ($front -contains $target) {
+        $c = $target.Current
+        return [ordered]@{
+            success = $true; foreground = $true; title = $c.Name; processId = $c.ProcessId; handle = $c.NativeWindowHandle
+            owned  = ([ScreenPM]::GetWindow($hwnd, 4) -ne [IntPtr]::Zero)
+            bounds = $(if ($c.BoundingRectangle.IsEmpty) { $null } else { @{ x = [int]$c.BoundingRectangle.X; y = [int]$c.BoundingRectangle.Y; width = [int]$c.BoundingRectangle.Width; height = [int]$c.BoundingRectangle.Height } })
+        }
+    }
 
     # Try UIA SetFocus too (cheap, helps with some custom apps); ignore result.
     try { $target.SetFocus() } catch {}

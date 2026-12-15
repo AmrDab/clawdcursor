@@ -9,7 +9,7 @@ import { describe, it, expect, vi, beforeAll } from 'vitest';
 import { join } from 'path';
 import { execFileSync } from 'child_process';
 import { psOpts } from '../platform/ps-spawn';
-import { runPs, runPsCases, INVOKE_FUNCTIONS, INVOKE_SETUP } from './helpers/ps-bridge-harness';
+import { runPs, runPsCases, topLevel, INVOKE_FUNCTIONS, INVOKE_SETUP } from './helpers/ps-bridge-harness';
 
 vi.mock('@nut-tree-fork/nut-js', () => ({
   mouse: { config: {} }, keyboard: { config: {} }, screen: {},
@@ -124,6 +124,54 @@ $c = @((& $fake 10 $true $false), (& $fake 20 $false $false), (& $fake 21 $false
 "owned dialog searched: $(Get-OtherWindowCount $c ([IntPtr]30))"  # both main windows are other windows (was undercounted by one)
 "none: $(Get-OtherWindowCount @() ([IntPtr]1))"`);
     expect(out).toEqual(['front window: 1', 'owned dialog searched: 2', 'none: 0']);
+  });
+
+  // Live 2026-12-06 (Windows 11): the tray overflow is a top-level window of explorer (a Pane, topmost tool window). The
+  // taskbar's "Show Hidden Icons" was in read_tree and "not found" by name while a File Explorer window was open.
+  const SHELL_LISTS = `${topLevel('$script:ShellWindowClasses')}\n${topLevel('$script:ShellHostProcs')}`;
+
+  it('a shell surface is the taskbar, the desktop, a topmost / tool window of explorer, or a shell host; never a File Explorer window, a dialog or an app', () => {
+    const out = runPs(['Test-ShellSurface'], `${SHELL_LISTS}
+"overflow: $(Test-ShellSurface 'TopLevelWindowForOverflowXamlIsland' 'explorer' 0x200088)"
+"taskbar: $(Test-ShellSurface 'Shell_TrayWnd' 'Explorer' 0x88)"
+"desktop: $(Test-ShellSurface 'Progman' 'explorer' 0)"
+"start: $(Test-ShellSurface 'Windows.UI.Core.CoreWindow' 'StartMenuExperienceHost' 0)"
+"file explorer: $(Test-ShellSurface 'CabinetWClass' 'explorer' 0x100)"
+"run dialog: $(Test-ShellSurface '#32770' 'explorer' 0x101)"
+"topmost app: $(Test-ShellSurface 'Chrome_WidgetWin_1' 'ClippyAI' 0x88)"`);
+    expect(out).toEqual(['overflow: True', 'taskbar: True', 'desktop: True', 'start: True',
+      'file explorer: False', 'run dialog: False', 'topmost app: False']);
+  });
+
+  // z-order: the tray overflow, the taskbar, a File Explorer window, the desktop (explorer, pid 1), a topmost window of pid 2.
+  const SHELL_DESKTOP = `${SHELL_LISTS}
+function Get-ProcessNameById { param($id) if ($id -eq 1) { return 'explorer' } return 'ClippyAI' }
+[ScreenPM]::ZOrder.AddRange([long[]]@(30, 10, 20, 40, 50))
+foreach ($h in 30, 10, 20, 40) { [Win32UIA]::Pids[$h] = 1 }; [Win32UIA]::Pids[50] = 2
+[ScreenPM]::Classes[30] = 'TopLevelWindowForOverflowXamlIsland'; [ScreenPM]::ExStyles[30] = 0x200088
+[ScreenPM]::Classes[10] = 'Shell_TrayWnd'; [ScreenPM]::ExStyles[10] = 0x88
+[ScreenPM]::Classes[20] = 'CabinetWClass'; [ScreenPM]::ExStyles[20] = 0x100
+[ScreenPM]::Classes[40] = 'Progman'; [ScreenPM]::ExStyles[40] = 0x200080
+[ScreenPM]::ExStyles[50] = 0x88`;
+
+  it('explorer: its open flyout and taskbar are searched after the window the agent works in, once each; no other process gets them', () => {
+    const out = runPs(['Get-ProcessScopeWindows', 'Get-ShellSurfaceWindows', 'Test-ShellSurface'], `${SHELL_DESKTOP}
+function Get-FirstPidWindow { param($wpid) return $null }
+function ConvertFrom-ScopeHandle { param($h) return [pscustomobject]@{ Name = "w$h"; Current = [pscustomobject]@{ NativeWindowHandle = [int]"$h" } } }
+function Get-ScopeWindowHandle { param($wpid) if ($wpid -eq 1) { return [IntPtr]20 }; return [IntPtr]50 }
+"file explorer: $((@(Get-ProcessScopeWindows 1) | ForEach-Object { $_.Name }) -join ',')"
+function Get-ScopeWindowHandle { param($wpid) return [IntPtr]30 }
+"flyout in front: $((@(Get-ProcessScopeWindows 1) | ForEach-Object { $_.Name }) -join ',')"
+function Get-ScopeWindowHandle { param($wpid) return [IntPtr]10 }
+"taskbar itself: $((@(Get-ProcessScopeWindows 1) | ForEach-Object { $_.Name }) -join ',')"
+function Get-ScopeWindowHandle { param($wpid) return [IntPtr]50 }
+"another process: $((@(Get-ProcessScopeWindows 2) | ForEach-Object { $_.Name }) -join ',')"`);
+    expect(out).toEqual([
+      'file explorer: w20,w30,w10',   // its own window first, then the open flyout and the taskbar; never the desktop
+      'flyout in front: w30,w10',     // not searched twice
+      'taskbar itself: w10,w30',
+      'another process: w50',
+    ]);
   });
 
   it('ps-bridge.ps1 parses', () => {

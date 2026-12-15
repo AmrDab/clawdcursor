@@ -4,10 +4,12 @@
  * user's window back.
  */
 import type { WindowInfo } from './types';
+import { userIsIdleNow } from './foreground-burst';
 
 interface Front { getActiveWindow(): Promise<WindowInfo | null>; restoreForeground(handle: number): Promise<boolean> }
 
 const isTarget = (w: WindowInfo, pid: number) => w.processId === pid || w.hostedProcessId === pid;
+const TASKBAR = /^Shell_(Secondary)?TrayWnd$/;
 
 /**
  * Runs `act`. `focus`: what happened to the user's window, when it could be told (the target was not in front before):
@@ -22,6 +24,10 @@ export async function withGiveBack<T>(front: Front, pid: number | undefined, act
   const after = await front.getActiveWindow().catch(() => null);
   if (!after) return { result, gaveBack: false };
   if (!isTarget(after, pid!)) return { result, gaveBack: false, focus: 'kept' };
+  // A shell flyout the act opened (the tray overflow, after "Show Hidden Icons") stays in front while the user is idle: its keys
+  // go there, and behind another window it would stay open with nothing to close it. While they work it is given back, like the
+  // taskbar itself and any other window: their next keys must not land in it.
+  if (after.shell && !TASKBAR.test(after.className ?? '') && await userIsIdleNow()) return { result, gaveBack: false };
   const gaveBack = await front.restoreForeground(userHandle).catch(() => false);
   return { result, gaveBack, focus: gaveBack ? 'gave-back' : 'lost' };
 }

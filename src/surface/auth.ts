@@ -6,7 +6,7 @@
  * send it as `Authorization: Bearer <token>`; the dashboard gets it as an httpOnly cookie when it loads `/`.
  */
 import type express from 'express';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs';
 import { randomBytes, timingSafeEqual } from 'crypto';
 import { DATA_DIR, TOKEN_PATH } from '../paths';
 import { e } from './format';
@@ -49,6 +49,20 @@ export function authHeaders(): Record<string, string> {
 // import this module.
 
 let SERVER_TOKEN = '';
+// 2026-12 audit (F-b62d6bf97e): GET / used to set the token cookie for ANY local connection, so another local user or
+// process got full desktop control without reading the owner-only token file. The dashboard now sets the cookie only
+// for a request that carries this key, which the daemon prints to its own terminal and saves owner-only.
+let DASHBOARD_KEY = '';
+
+/** The key in the dashboard link, '' before initServerToken. */
+export function dashboardKey(): string {
+  return DASHBOARD_KEY;
+}
+
+/** True when `received` is this daemon's dashboard key (constant time). */
+export function dashboardKeyOk(received: unknown): boolean {
+  return typeof received === 'string' && timingSafeTokenEqual(received, DASHBOARD_KEY);
+}
 
 /** The daemon's token, '' before initServerToken. */
 export function serverToken(): string {
@@ -58,9 +72,13 @@ export function serverToken(): string {
 /** Initialize the auth token. Called once from the daemon's listen callback. */
 export function initServerToken(): string {
   SERVER_TOKEN = randomBytes(32).toString('hex');
+  DASHBOARD_KEY = randomBytes(24).toString('hex');
   try {
-    if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true });
+    if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
     writeFileSync(TOKEN_PATH, SERVER_TOKEN, { encoding: 'utf-8', mode: 0o600 });
+    // `mode` only applies when the file is created. A token file left by an older version (or created
+    // under a loose umask) keeps its old permissions, so tighten it explicitly. No-op on Windows.
+    if (process.platform !== 'win32') chmodSync(TOKEN_PATH, 0o600);
   } catch (tokenErr) {
     console.warn(`${e('⚠', '[WARN]')} Could not write auth token file:`, (tokenErr as Error).message);
   }

@@ -33,8 +33,12 @@ const PAGES: Record<string, string> = {
 let browser: Browser | null = null;
 // The test setup points USERPROFILE at a scratch folder; Edge needs the real one to start.
 const env = { ...process.env, USERPROFILE: process.env.CLAWD_TEST_REAL_HOME ?? process.env.USERPROFILE };
+// Each launch gives up in 12 s (Playwright's own limit is 180 s), so a browser that hangs on start (Edge on the Linux CI
+// runners) skips the tests instead of failing this 30 s hook.
+const LAUNCH_MS = 12000;
 beforeAll(async () => {
-  browser = await chromium.launch({ channel: 'msedge', headless: true, env }).catch(() => chromium.launch({ headless: true, env }).catch(() => null));
+  browser = await chromium.launch({ channel: 'msedge', headless: true, env, timeout: LAUNCH_MS })
+    .catch(() => chromium.launch({ headless: true, env, timeout: LAUNCH_MS }).catch(() => null));
 }, 30000);
 afterAll(async () => { await browser?.close(); });
 

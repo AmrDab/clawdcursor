@@ -263,12 +263,24 @@ export async function setResult(
   platform: Pick<PlatformAdapter, 'getFocusedElement' | 'invokeElement'>, value: string, label: string, how: string,
   named?: { name: string; controlType?: string; processId?: number },
   retry?: { before?: string; type: () => Promise<Retyped> },
+  focusBefore?: FieldRead | null,
 ): Promise<{ success: boolean; text: string; targetLabel: string }> {
   const read = () => readBackTyped(async () => {
     if (!named) return platform.getFocusedElement();
     return fieldRead(await platform.invokeElement({ ...named, action: 'get-value' }));
   }, value, { whole: true });
   let rb = await read();
+  // The set changed the field that had the focus, not the named one (WebKit sets the focused field): a failure that
+  // says so, never ✓ (the named field may show the value too, typed after), and no typing on top of it.
+  const other = named && rb.result !== 'match' ? await tookValue(platform, named.name, focusBefore, value) : undefined;
+  if (other) {
+    const cut = (s: string) => quoteScreenText(s.length > 80 ? `${s.slice(0, 79)}…` : s);
+    return {
+      success: false,
+      text: `Set ${quoteScreenText(label)} failed: the value went into ${quoteScreenText(other.name)} (the field that had the keyboard focus), not ${quoteScreenText(label)} — ${quoteScreenText(other.name)} now shows ${cut(other.value)}, ${quoteScreenText(label)} shows ${cut(rb.value ?? '')}. Put ${quoteScreenText(other.name)} back if it should not hold this, then click ${quoteScreenText(label)} and set it again.`,
+      targetLabel: label,
+    };
+  }
   let retyped: Retyped | undefined;
   const noEffect = rb.result === 'mismatch' && (!rb.value || (retry?.before !== undefined && flat(retry.before) === rb.value));
   if (named && retry && noEffect) {
@@ -276,6 +288,22 @@ export async function setResult(
     if (retyped === 'typed') rb = await read();
   }
   return { ...setVerdict(rb, value, label, how, retyped), targetLabel: label };
+}
+
+/**
+ * The field that had the keyboard focus before a set on `name` — another field — and now holds the value, which it did
+ * not before: the set went there. Undefined when the focus was on the named field, on nothing with a name, or the
+ * focused field did not change.
+ */
+async function tookValue(
+  platform: Pick<PlatformAdapter, 'getFocusedElement'>, name: string, before: FieldRead | null | undefined, value: string,
+): Promise<{ name: string; value: string } | undefined> {
+  const was = before?.name?.trim();
+  if (!was || before?.secure || flat(was).toLowerCase() === flat(name).toLowerCase() || !flat(value)) return undefined;
+  const now = await (async () => platform.getFocusedElement())().catch(() => null);
+  if (!now || flat(String(now.name ?? '')).toLowerCase() !== flat(was).toLowerCase() || typeof now.value !== 'string') return undefined;
+  const shown = flat(now.value);
+  return shown !== flat(before?.value ?? '') && shown.includes(flat(value)) ? { name: was, value: now.value } : undefined;
 }
 
 /**

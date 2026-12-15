@@ -14,7 +14,7 @@ import { createToolContext } from './tool-context';
 import { captureConsole } from './log-buffer';
 import { createMcpServer, servedTools, startMcpStdio, startMcpHttp, type McpServerHandle } from './mcp-server';
 import { createUtilityServer, describeRoutes } from './http-utility';
-import { initServerToken } from './auth';
+import { dashboardKey, initServerToken } from './auth';
 import { endAllSessions, reportUncleanExits } from './session-log';
 import { startAgentLiveLog, type LiveLog } from './live-log';
 import { claimPidFile, releasePidFile, recordLockPort, isProcessAlive, DAEMON_LOCK } from './pidfile';
@@ -24,7 +24,9 @@ import { controlBanner } from '../core/banner';
 import { stopControl, resumeControl, isStopped } from '../core/control';
 import { ensureHostAppRunning } from '../platform/native-helper';
 import { closeStaleAgentBrowser } from '../platform/agent-browser-life';
-import { TOKEN_PATH } from '../paths';
+import { DATA_DIR, TOKEN_PATH } from '../paths';
+import { writeFileSync } from 'fs';
+import { join } from 'path';
 
 export type Transport = 'stdio' | 'http';
 
@@ -277,6 +279,10 @@ async function serveHttp(opts: ServeOptions): Promise<void> {
     console.log(`\n${pc.green(`${e('🌐', '[NET]')} API server:`)} http://${BIND_HOST}:${resolved.port}`);
     console.log(`${pc.yellow(`${e('🔑', '[KEY]')} Auth token:`)} ${serverToken.slice(0, 8)}...`);
     console.log(pc.gray(`   (full token saved to ${TOKEN_PATH})`));
+    // The dashboard sets its token cookie only for this link (dashboard.ts). Saved owner-only for a daemon with no terminal.
+    const dashboardUrl = `http://${BIND_HOST}:${resolved.port}/?key=${dashboardKey()}`;
+    try { writeFileSync(join(DATA_DIR, 'dashboard-url'), dashboardUrl + '\n', { encoding: 'utf-8', mode: 0o600 }); } catch { /* the print below still has it */ }
+    console.log(`${pc.green(`${e('📊', '[WEB]')} Dashboard:`)} ${dashboardUrl}`);
     console.log(`\nHTTP routes (agents use MCP at /mcp: the ${compact ? 'compact' : 'granular'} surface, ${toolCount} tools):`);
     for (const line of describeRoutes()) console.log(`  ${line}`);
     if (!compact) {
