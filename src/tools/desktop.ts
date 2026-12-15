@@ -58,6 +58,47 @@ function displayRefusal(displays: Display[], explicit: number | undefined, targe
 }
 
 /**
+ * Keep an image-space zoom region inside the latest screenshot's image. Returns a refusal text when it misses the image,
+ * else the region clipped to it and a note when it was clipped. Screen-space regions pass unchanged: screen coordinates
+ * reach every monitor (a position on a second monitor lies outside the main one), so no single area bounds them.
+ * The image size unknown (no screen size) → the region passes unchanged.
+ */
+async function clipRegion(
+  r: { x: number; y: number; width: number; height: number },
+  screenSpace: boolean,
+  mapping: ReturnType<typeof getLastFrame>,
+  sf: number,
+  display: unknown,
+  ctx: ToolContext,
+): Promise<string | { region: typeof r; note: string }> {
+  if (screenSpace) return { region: r, note: '' };
+  let w = 0;
+  let h = 0;
+  if (!mapping) {
+    const size = typeof ctx.desktop?.getScreenSize === 'function' ? ctx.desktop.getScreenSize() : null;
+    if (size && sf > 0) { w = Math.round(size.width / sf); h = Math.round(size.height / sf); }
+  } else if (mapping.scale > 0) {
+    const displays = ctx.platform ? await ctx.platform.listDisplays().catch(() => []) : [];
+    const b = displays.find(d => d.index === (typeof display === 'number' ? display : mapping.display))?.bounds;
+    if (b) { w = Math.round(b.width / mapping.scale); h = Math.round(b.height / mapping.scale); }
+  }
+  if (!(w > 0 && h > 0)) return { region: r, note: '' };
+  const x0 = Math.max(0, r.x);
+  const y0 = Math.max(0, r.y);
+  const x1 = Math.min(w, r.x + r.width);
+  const y1 = Math.min(h, r.y + r.height);
+  if (x1 <= x0 || y1 <= y0) {
+    return `Invalid arguments: the region (${r.x},${r.y}) ${r.width}x${r.height} does not intersect the image (${w}x${h}). `
+      + `Regions are image-space (0..${w} by 0..${h}, from the latest screenshot) unless space:"screen", which takes screen pixels.`;
+  }
+  const clipped = x0 !== r.x || y0 !== r.y || x1 - x0 !== r.width || y1 - y0 !== r.height;
+  return {
+    region: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 },
+    note: clipped ? ` The region reached past the image (${w}x${h}), so it was clipped to (${x0},${y0}) ${x1 - x0}x${y1 - y0}.` : '',
+  };
+}
+
+/**
  * Coordinate space for pointer/region tools. Mirrors COORD_SPACE_SCHEMA on the
  * System B tools so the `computer` compound means the same thing on every
  * action that takes coordinates.
@@ -160,6 +201,11 @@ export function getDesktopTools(): ToolDefinition[] {
         }
         const multi = !!mapping;
         const sf = space === 'screen' ? screenToPhysical(ctx) : ctx.getScreenshotScaleFactor();
+        // A region that misses the image came back as a 1x1 capture and no error (#520): a model that passed screen pixels for
+        // image-space values took the blank for "nothing there". Refuse it; clip one that sticks out, and say so.
+        const clip = await clipRegion({ x, y, width, height }, space === 'screen', mapping, sf, display, ctx);
+        if (typeof clip === 'string') return { text: clip, isError: true };
+        ({ x, y, width, height } = clip.region);
         const p0 = space === 'screen' || !multi ? { x: Math.round(x * sf), y: Math.round(y * sf) } : mapImagePoint(x, y, sf, mapping);
         const w = space === 'screen' || !multi ? Math.round(width * sf) : mapImageLength(width, sf, mapping);
         const h = space === 'screen' || !multi ? Math.round(height * sf) : mapImageLength(height, sf, mapping);
@@ -169,7 +215,7 @@ export function getDesktopTools(): ToolDefinition[] {
           const shot = await ctx.platform.screenshot({ maxWidth: maxEdgeOf(max_edge), region: { x: p0.x, y: p0.y, width: w, height: h } }).catch(() => null);
           if (shot) {
             return {
-              text: `Region: (${x},${y}) ${width}x${height} ${space === 'screen' ? 'screen-space' : 'image-space'} → zoomed to ${imageCost(shot.width, shot.height)}.${zoomNote({ x, y, width, height, space, display }, shot.width, shot.height)}`,
+              text: `Region: (${x},${y}) ${width}x${height} ${space === 'screen' ? 'screen-space' : 'image-space'} → zoomed to ${imageCost(shot.width, shot.height)}.${clip.note}${zoomNote({ x, y, width, height, space, display }, shot.width, shot.height)}`,
               // The captured rectangle is (p0, w x h) on screen: the same capture path as a full screenshot (core/fence.ts).
               image: await fenceImage(shot.buffer, 'image/png', { originX: p0.x, originY: p0.y, screenWidth: w, boundsScale: fenceBoundsScale(ctx) }),
             };
@@ -178,7 +224,7 @@ export function getDesktopTools(): ToolDefinition[] {
         const frame = await ctx.desktop.captureRegionForLLM(p0.x, p0.y, w, h, maxEdgeOf(max_edge));
         const image = await fenceImage(frame.buffer, 'image/jpeg', { originX: p0.x, originY: p0.y, screenWidth: w, boundsScale: fenceBoundsScale(ctx) });
         return {
-          text: `Region: (${x},${y}) ${width}x${height} ${space === 'screen' ? 'screen-space' : 'image-space'} → zoomed to ${imageCost(frame.llmWidth, frame.llmHeight)}.${zoomNote({ x, y, width, height, space, display }, frame.llmWidth, frame.llmHeight)}${uncheckedNote()}`,
+          text: `Region: (${x},${y}) ${width}x${height} ${space === 'screen' ? 'screen-space' : 'image-space'} → zoomed to ${imageCost(frame.llmWidth, frame.llmHeight)}.${clip.note}${zoomNote({ x, y, width, height, space, display }, frame.llmWidth, frame.llmHeight)}${uncheckedNote()}`,
           image,
         };
       },
