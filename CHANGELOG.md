@@ -2,10 +2,50 @@
 
 All notable changes to Clawd Cursor will be documented in this file.
 
-## [Unreleased]
+## [2.5.0] - 2026-12-15
+
+### Security
+- The daemon token file `~/.clawdcursor/token` is made owner-only (0600) after every write, also when an older version
+  or a loose umask left it readable, and `~/.clawdcursor` is created owner-only (0700). macOS and Linux.
+- The dashboard sets its session-token cookie only for the link with the key printed at startup (`?key=`, also saved
+  owner-only to `~/.clawdcursor/dashboard-url`). A bare `GET /` no longer hands the token to any local page.
+
+### Changed
+- **Bringing a window to the front waits for 3 seconds of quiet, not 1.** `window focus`, launching an app and the
+  browser raise after `navigate` wait until the user has had no input for 3 s, so the user's next keys do not land in
+  the agent's window during a short pause in their typing. After Stop, `navigate` no longer raises the browser. Linux,
+  where idle time cannot be read, is unchanged.
+- The skill says outright that with clawdcursor the agent can do anything the user asks on the computer, from start to
+  finish; the user is needed only for a CAPTCHA, a 2FA code, a sign-in or a decision that is theirs.
 
 ### Fixed
-- **The system tray, Start and other taskbar flyouts can be driven on Windows.** After the agent opened the tray
+- **A window the user brings forward is no longer taken as the agent's (#519).** For 5 s after an agent click, Return,
+  shortcut, window focus or launch, any window in front was adopted as the agent's own, so a window the user clicked
+  into could receive the agent's next keys. Another app's window is now adopted only when the agent's input brought it
+  up: on Windows and macOS only with no input from the user since the agent's, on Linux only when the window is new.
+  Otherwise the input is refused as "foreground changed" and nothing is sent.
+- **`set_value` in Safari writes the named field (macOS).** WebKit applies a value set to the focused field, whatever
+  element it is sent to, so a set could fill the wrong field and still report ✓. The named field now gets the focus
+  first; when another text field keeps it, nothing is written, and a value that landed in another field is reported as
+  a failure that names it.
+- **The first `browser` read attaches to the agent's own browser (#532).** It answered NOT_CONNECTED while the agent's
+  browser was already listening on its port. A read now makes one quiet attempt (3 s at most) on the agent's own port,
+  never the user's, and NOT_CONNECTED's next step is `browser connect`, which needs no URL.
+- **`browser navigate` waits for the page to settle and says where it landed (#514, #515).** It waits up to 3 s for the
+  network to go quiet, so a single-page app has rendered before the next find or click. The title comes from the tab
+  that was navigated, and a different final host is reported as "landed on …".
+- **`browser read_text` reads what is shown (#512, #513).** With a selector it reads the first rendered match (a hidden
+  one is reported as hidden); without one it never returns script, style or template text.
+- **`computer zoom` refuses a region off the screenshot (#520).** It returned a blank 1x1 image and no error. An
+  image-space region that misses the image is now refused with the image size, and one that sticks out is clipped.
+  Screen-space regions are unchanged, since they can be on a second monitor.
+- **Linux: a server started without `DISPLAY` stays up (#522).** It exited on the first screen call, which happened with
+  the MCP SDK's default environment. It now picks the running X display owned by the user (or root), and with none the
+  screen tools say how to set `DISPLAY`.
+- **Two failures point to the right next step (#521).** `open_app` given a command line or a path is `INVALID_ARGS`
+  with next `window open_file`, and a failed `accessibility focus` on an app is `ACTION_FAILED` with next
+  `window focus`.
+- **The system tray, Start and other taskbar flyouts can be driven on Windows (#489).** After the agent opened the tray
   overflow (the taskbar's "Show Hidden Icons"), every click and key was refused as "foreground changed", and
   `window focus` could not find the flyout by title, handle or process. A flyout of the desktop shell that came up with
   no input from the user since the agent's own is now the agent's window, and so is what an act in it opens (a tray
@@ -14,11 +54,14 @@ All notable changes to Clawd Cursor will be documented in this file.
   is the way back.
 - **Taskbar buttons are found by name while a File Explorer window is open.** `find` and `invoke` with explorer's
   `processId` searched only the File Explorer window, so "Show Hidden Icons" was listed by `read_tree` and not found by
-  name. The taskbar and an open flyout are now searched after that window, and a flyout opened by name stays open.
+  name. The taskbar and an open flyout are now searched after that window, and a flyout opened by name stays
+  open while the user is idle; while they type or click, their window is given back.
 - **The macOS helper app quits when idle.** `ClawdCursorHost` (the 🐾 in the menu bar), started by `clawdcursor agent`,
   kept running after the agent exited, until `clawdcursor stop`. It now quits after 10 minutes with no request and
   starts again the next time it is needed. `clawdcursor stop` now quits it by its own bundle id
   (`com.clawdcursor.helper`); the old id never matched, so stop waited 3 s and then killed it.
+  A helper started by 2.4.0 or earlier keeps running until it is quit or the Mac restarts; the idle quit applies from
+  then on.
 
 ## [2.4.0] - 2026-12-03
 

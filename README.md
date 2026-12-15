@@ -375,6 +375,12 @@ Restart the host afterwards so it starts the new server. `clawdcursor versions` 
 
 ## What's new
 
+**2.5.0** &mdash; **Your keyboard stays yours, and the browser tool attaches by itself.** ([full changelog](CHANGELOG.md))
+- A window you click into is never taken as the agent's, so its keys are not sent there. Bringing a window to the front waits until you have been quiet for 3 seconds, and stops after you press Stop.
+- The browser tool attaches to the agent's own browser on its first read. `navigate` waits for the page to settle and says when it landed somewhere else, and `read_text` reads only what is shown.
+- Windows: the system tray, Start and other taskbar flyouts can be driven. macOS: `set_value` in Safari writes the field it names, and the helper app quits when idle. Linux: a server started without `DISPLAY` stays up and picks the running X display.
+- Security: the token file and the dashboard link are owner-only.
+
 **2.4.0** &mdash; **The agent finishes the steps it used to leave for you.** ([full changelog](CHANGELOG.md))
 - The agent reads its final reply before sending it: a step it left for you on this computer (open, click, install, restart, check) is done with clawdcursor. You keep what only you can do: a password, a 2FA code, a CAPTCHA, a decision.
 - When a step needs you (macOS secure input, a dialog holding the keyboard, a locked screen), the pause card opens by itself and your answer comes back in the same result.
