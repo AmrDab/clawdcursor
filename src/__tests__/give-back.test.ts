@@ -30,6 +30,7 @@ vi.mock('../platform/ps-runner', () => ({
 }));
 
 import { WindowsAdapter } from '../platform/windows';
+import { setUserTurns } from '../platform/foreground-burst';
 
 const USER = { processId: 10, handle: 500 };
 const TARGET = { processId: 42, handle: 900 };
@@ -43,6 +44,7 @@ describe('by-name act gives the user\'s window back', () => {
     deliver = { success: false, reason: 'no-control' };
     adapter = new WindowsAdapter();
     fgReads = [];
+    setUserTurns({ idle: async () => true, takeover: async () => undefined });
     vi.spyOn(adapter, 'getActiveWindow').mockImplementation(async () => (fgReads.shift() ?? null) as never);
   });
   const restores = () => runCalls.filter(c => c.cmd === 'restore-foreground');
@@ -101,6 +103,14 @@ describe('by-name act gives the user\'s window back', () => {
     expect(restores()).toEqual([]);
     expect(res.data?.gaveBack).toBeUndefined();
     expect(adapter.takeRouteNote()).toBeNull();
+  });
+
+  it('the act opened a shell flyout while the user is typing or clicking: their window is given back', async () => {
+    setUserTurns({ idle: async () => false, takeover: async () => undefined });
+    fgReads = [USER, { ...TARGET, shell: true, className: 'TopLevelWindowForOverflowXamlIsland' } as never];
+    const res = await adapter.invokeElement({ name: 'Show Hidden Icons', processId: 42, action: 'click' });
+    expect(restores()).toEqual([{ cmd: 'restore-foreground', handle: 500 }]);
+    expect(res.data?.gaveBack).toBe(true);
   });
 
   // Live 2026-12-07: the same button closing the flyout left the taskbar in front of the user's window.

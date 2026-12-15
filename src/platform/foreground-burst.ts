@@ -28,6 +28,8 @@ export type BurstTarget = { processId?: number; handle?: number; processName?: s
 export interface UserTurns { idle(): Promise<boolean>; takeover(): Promise<void> }
 let turns: UserTurns = { idle: async () => true, takeover: async () => undefined };
 export function setUserTurns(t: UserTurns): void { turns = t; }
+/** Is the user idle now, by the guard's rule (idle when none is registered). */
+export const userIsIdleNow = (): Promise<boolean> => turns.idle();
 
 const inBurst = new AsyncLocalStorage<true>();
 /**
