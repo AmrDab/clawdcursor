@@ -45,3 +45,14 @@ describe('logs_recent on a served server (the stdio path builds it the same way)
     expect(text).toContain('serve-context: a line the agent can read');
   });
 });
+
+describe('a Linux server started without a display (#522)', () => {
+  it('answers a clear error from ensureInitialized instead of opening the screen', async () => {
+    vi.resetModules();
+    vi.doMock('../platform/x-display', async (orig) => ({ ...(await orig<typeof import('../platform/x-display')>()), lacksDisplay: () => true }));
+    const { createToolContext: create } = await import('../surface/tool-context');
+    const ctx = await create({ disableVision: false });
+    await expect(ctx.ensureInitialized()).rejects.toThrow('no X display: set DISPLAY');
+    vi.doUnmock('../platform/x-display');
+  });
+});
