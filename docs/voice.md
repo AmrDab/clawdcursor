@@ -40,7 +40,7 @@ Hold the hotkey, speak, release. The transcript is printed in the terminal (`You
 | `--save-audio <dir>` | Debugging only: also write each recording to `<dir>` as a WAV file. By default no audio is saved. |
 | `--yes` | Download the add-on, packages and model without asking. |
 
-The hotkey is only observed, not swallowed: the key press also reaches the program that has focus. That is why the default is held modifiers alone: a chord such as Ctrl+Win types nothing, and some apps already own combinations like Ctrl+Alt+Space (the Claude desktop app does). While you hold a modifier-only chord, pressing any other key (for example Windows' own Ctrl+Win+D) abandons the recording without sending it, and Shift or Alt held as well are ignored. On Windows and Linux, `clawdcursor voice` also taps an unused key (F24) right after the chord goes down, so letting go of Win or Super does not open the Start menu or Activities.
+The hotkey is only observed, not swallowed: the key press also reaches the program that has focus. That is why the default is held modifiers alone: a chord such as Ctrl+Win types nothing, and some apps already own combinations like Ctrl+Alt+Space (the Claude desktop app does). While you hold a modifier-only chord, pressing any other key (for example Windows' own Ctrl+Win+D) abandons the recording without sending it, and Shift or Alt held as well are ignored. `clawdcursor voice` sends no keys of its own while you hold the chord.
 
 ## How to stop
 

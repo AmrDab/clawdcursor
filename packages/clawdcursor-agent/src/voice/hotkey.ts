@@ -91,8 +91,7 @@ const FLAG: Record<Modifier, keyof KeyEvent> = { ctrl: 'ctrlKey', alt: 'altKey',
  * A modifier-only chord (key null) tracks the keys physically down: it starts when every required modifier is down (either
  * side), ends when any is released, and while held reports Escape, and 'abandon' for any other non-modifier key (Windows'
  * own Ctrl+Win+D and so on). Extra modifiers are ignored. After an abandon, or when a key was already down as the chord
- * was formed, nothing fires until every required modifier has been released. F24 is the tap injected to keep the Start
- * menu closed (engine.ts): it is never seen here.
+ * was formed, nothing fires until every required modifier has been released. F24 events are ignored.
  */
 export class HotkeyTracker {
   private held = false;

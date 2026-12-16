@@ -78,36 +78,20 @@ describe('keyboard hook (uiohook-napi faked)', () => {
     expect(u.listenerCount('keydown')).toBe(0);
   });
 
-  describe('Start-menu mask for a Ctrl+Win chord', () => {
+  describe('a Ctrl+Win chord injects no key', () => {
+    // Ctrl+Win+F24 is the Windows 11 touchpad on/off shortcut: a masking tap turned the touchpad off with every press.
     const KEYS = { Escape: 1, Ctrl: 29, Meta: 3675, F24: 107 };
-    const run = (platform: string, spec = 'Ctrl+Win') => {
-      const u = Object.assign(new EventEmitter(), { start: vi.fn(), stop: vi.fn(), keyTap: vi.fn() });
-      const hook = createHook(() => ({ uIOhook: u, UiohookKey: KEYS }), spec, platform);
-      const seen: string[] = [];
-      hook.start(e => seen.push(e));
-      const ev = (keycode: number) => ({ keycode, ctrlKey: true, altKey: false, shiftKey: false, metaKey: true });
-      return { u, seen, press: () => { u.emit('keydown', ev(29)); u.emit('keydown', ev(3675)); u.emit('keydown', ev(3675)); }, release: () => { u.emit('keyup', ev(3675)); u.emit('keyup', ev(29)); } };
-    };
-    it('taps F24 once per down on win32 and linux, which the tracker ignores', () => {
-      for (const platform of ['win32', 'linux']) {
-        const h = run(platform);
-        h.press();
-        expect(h.u.keyTap).toHaveBeenCalledTimes(1);
-        expect(h.u.keyTap).toHaveBeenCalledWith(107);
-        h.u.emit('keydown', { keycode: 107, ctrlKey: true, altKey: false, shiftKey: false, metaKey: true });   // our own tap arriving
-        h.release();
-        expect(h.seen).toEqual(['down', 'up']);
-        h.press();
-        expect(h.u.keyTap).toHaveBeenCalledTimes(2);
+    it('never calls keyTap, on any platform', () => {
+      for (const platform of ['win32', 'linux', 'darwin']) {
+        const u = Object.assign(new EventEmitter(), { start: vi.fn(), stop: vi.fn(), keyTap: vi.fn() });
+        const hook = createHook(() => ({ uIOhook: u, UiohookKey: KEYS }), platform === 'darwin' ? 'Ctrl+Cmd' : 'Ctrl+Win', platform);
+        const seen: string[] = [];
+        hook.start(e => seen.push(e));
+        const ev = (keycode: number) => ({ keycode, ctrlKey: true, altKey: false, shiftKey: false, metaKey: true });
+        u.emit('keydown', ev(29)); u.emit('keydown', ev(3675)); u.emit('keyup', ev(3675)); u.emit('keyup', ev(29));
+        expect(seen).toEqual(['down', 'up']);
+        expect(u.keyTap).not.toHaveBeenCalled();
       }
-    });
-    it('does nothing on macOS, or when the chord has no Win/Cmd/Super', () => {
-      const mac = run('darwin', 'Ctrl+Cmd');
-      mac.press();
-      expect(mac.seen).toEqual(['down']);
-      expect(mac.u.keyTap).not.toHaveBeenCalled();
-      const other = run('win32', 'Ctrl+Shift');
-      expect(other.u.keyTap).not.toHaveBeenCalled();
     });
   });
 });

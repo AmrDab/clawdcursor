@@ -58,15 +58,11 @@ export function createHook(req: Requirer, hotkeySpec: string, platform: string =
   const { uIOhook, UiohookKey } = req('uiohook-napi') as UiohookModule;
   const hotkey = parseHotkey(hotkeySpec);
   const tracker = new HotkeyTracker(hotkey, UiohookKey);
-  // Releasing a lone Win (Windows) or Super (GNOME) opens the Start menu / Activities; a tap of F24 while it is held, which the
-  // tracker ignores, makes the release part of a key combination instead.
-  const maskStart = hotkey.key === null && hotkey.mods.includes('meta') && (platform === 'win32' || platform === 'linux');
+  // Nothing is injected while the chord is held: Ctrl+Win+F24 is Windows 11's touchpad on/off shortcut, so a masking tap
+  // of F24 turned the touchpad off and on with every press.
   return {
     start(onEvent) {
-      uIOhook.on('keydown', e => { const r = tracker.keydown(e);
-        if (r) onEvent(r);
-        if (r === 'down' && maskStart) { try { uIOhook.keyTap(UiohookKey.F24); } catch { /* the chord still works */ } }
-      });
+      uIOhook.on('keydown', e => { const r = tracker.keydown(e); if (r) onEvent(r); });
       uIOhook.on('keyup', e => { const r = tracker.keyup(e); if (r) onEvent(r); });
       uIOhook.start();
     },
