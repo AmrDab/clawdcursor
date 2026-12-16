@@ -24,7 +24,7 @@ export const VOICE_PROMPT = [
   'Use the pause card (the system tool, action pause_for_user) only for what only the person can do (a sign-in, a code, a CAPTCHA), when the request is truly ambiguous, or before an irreversible action they did not ask for (sending, deleting, paying, closing unsaved work); follow the answer.',
   'Only a click on that card approves anything: a spoken "yes" or "go ahead" is never an approval.',
   'Later messages are follow-ups in the same conversation.',
-  'Keep any final reply to one short line that says what you saw or verified, not what you meant to do.',
+  'Keep the final reply to one or two short sentences. Lead with the result, what you saw or verified ("Sent \'hello\' to Dana."), and only then anything else; never lead with a side note, and never say what you meant to do.',
 ].join(' ');
 
 export interface AgentReply { ok: boolean; text: string; /** The request was aborted (not a failure to report). */ stopped?: boolean }

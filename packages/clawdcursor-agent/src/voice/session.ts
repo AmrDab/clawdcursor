@@ -265,7 +265,7 @@ export class VoiceSession {
       this.d.certainty?.reset();
       const reply = await this.d.agent.send(this.withInstantContext(direct ?? next));
       if (this.closed) break;
-      if (!reply.stopped) this.d.out(`${reply.ok ? 'Done' : 'Failed'} in ${seconds(this.clock() - submitted)}${reply.ok && this.sure() ? ` (${this.sure()})` : ''}: ${lastLine(reply.text)}`);
+      if (!reply.stopped) this.d.out(`${reply.ok ? 'Done' : 'Failed'} in ${seconds(this.clock() - submitted)}${reply.ok && this.sure() ? ` (${this.sure()})` : ''}: ${wholeReply(reply.text)}`);
       next = this.queue.shift();
     }
     this.running = false;
@@ -347,6 +347,14 @@ export class VoiceSession {
 const TRIED_DIRECTLY = "(Tried directly first; it didn't go through. Do it yourself.)";
 
 const seconds = (ms: number) => `${(Math.max(0, ms) / 1000).toFixed(1)} s`;
+
+/** The whole final reply on one line (newlines become spaces), cut at MAX_REPLY_CHARS: the result is usually the first sentence, not the last line. */
+export const MAX_REPLY_CHARS = 300;
+export function wholeReply(t: string): string {
+  const one = t.split('\n').map(l => l.trim()).filter(Boolean).join(' ');
+  if (!one) return '(no reply)';
+  return one.length > MAX_REPLY_CHARS ? `${one.slice(0, MAX_REPLY_CHARS - 1).trimEnd()}…` : one;
+}
 
 function lastLine(t: string): string {
   return t.split('\n').map(l => l.trim()).filter(Boolean).pop() ?? '(no reply)';
