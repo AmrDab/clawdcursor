@@ -243,6 +243,30 @@ public static class LaunchWin {
   public static IntPtr CoreOf(IntPtr h) { return FindWindowEx(h, IntPtr.Zero, "Windows.UI.Core.CoreWindow", null); }
 }
 
+    // A process's name and path without System.Diagnostics.Process: GetProcessById().ProcessName snapshots the process table
+    // (~25 ms a call, a list of 8 windows paid 200 ms); OpenProcess + QueryFullProcessImageName takes ~0.4 ms. null when the
+    // process cannot be opened (a protected one, or gone): the caller falls back to the slow lookup.
+    public static class ClawdProc {
+        [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, uint flags, StringBuilder s, ref uint n);
+        public static string Path(uint pid) {
+            IntPtr h = OpenProcess(0x1000, false, pid);   // PROCESS_QUERY_LIMITED_INFORMATION
+            if (h == IntPtr.Zero) return null;
+            try {
+                StringBuilder sb = new StringBuilder(1024); uint n = 1024;
+                return QueryFullProcessImageName(h, 0, sb, ref n) ? sb.ToString() : null;
+            } finally { CloseHandle(h); }
+        }
+        // Process.ProcessName: the image's file name without ".exe".
+        public static string Name(uint pid) {
+            string p = Path(pid);
+            if (p == null) return null;
+            int s = p.LastIndexOf('\\');
+            string f = s >= 0 ? p.Substring(s + 1) : p;
+            return f.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? f.Substring(0, f.Length - 4) : f;
+        }
+    }
 "@
 
 try {
@@ -513,9 +537,17 @@ function Get-ForegroundUnlisted {
     try { return [System.Windows.Automation.AutomationElement]::FromHandle($h) } catch { }
 }
 
+# A process's name by id: the fast native lookup (ClawdProc), else Process.GetProcessById like before (which throws when the process is gone).
+function Get-ProcName([int]$id) {
+    $n = $null
+    try { $n = [ClawdProc]::Name([uint32]$id) } catch { }
+    if ($n) { return $n }
+    return [System.Diagnostics.Process]::GetProcessById($id).ProcessName
+}
+
 function Get-ProcessNameById {
     param([int]$id)
-    try { return [System.Diagnostics.Process]::GetProcessById($id).ProcessName } catch { return '' }
+    try { return (Get-ProcName $id) } catch { return '' }
 }
 
 # Explorer's own shell surfaces that are on screen: an open flyout (the tray overflow) and its taskbars, the top of the
@@ -698,7 +730,7 @@ function Cmd-GetScreenContext {
             $c = $win.Current
             if (-not $c.Name -or $c.Name.Trim().Length -eq 0) { return }
             $pName = "unknown"
-            try { $pName = [System.Diagnostics.Process]::GetProcessById($c.ProcessId).ProcessName } catch {}
+            try { $pName = (Get-ProcName $c.ProcessId) } catch {}
             $rect = $c.BoundingRectangle
             $bounds = if ([double]::IsInfinity($rect.X)) { @{ x=0;y=0;width=0;height=0 } }
                 else { @{ x=[Math]::Round($rect.X); y=[Math]::Round($rect.Y); width=[Math]::Round($rect.Width); height=[Math]::Round($rect.Height) } }
@@ -915,7 +947,7 @@ function Cmd-ActivateAtPoint {
     $rootPidEarly = 0
     [void][Win32UIA]::GetWindowThreadProcessId($root, [ref]$rootPidEarly)
     $rootNameEarly = "unknown"; $rootTitleEarly = ""
-    try { $rootNameEarly = [System.Diagnostics.Process]::GetProcessById($rootPidEarly).ProcessName } catch {}
+    try { $rootNameEarly = (Get-ProcName $rootPidEarly) } catch {}
     try {
         $elEarly = [System.Windows.Automation.AutomationElement]::FromHandle($root)
         if ($elEarly) { $rootTitleEarly = $elEarly.Current.Name }
@@ -979,7 +1011,7 @@ function Cmd-WindowAtPoint {
     $procId = 0
     [void][Win32UIA]::GetWindowThreadProcessId($root, [ref]$procId)
     $name = "unknown"; $title = ""
-    try { $name = [System.Diagnostics.Process]::GetProcessById($procId).ProcessName } catch {}
+    try { $name = (Get-ProcName $procId) } catch {}
     # A Store app's frame belongs to ApplicationFrameHost, one process for every Store app. Window lists keep that as
     # the window's processId and name the app by its CoreWindow child (Get-HostedApp: hostedProcessId), so a caller may
     # target either: report both, and the click check accepts a match on either.
@@ -1054,7 +1086,7 @@ function Get-HostedApp([IntPtr]$h, [string]$cls, [int]$wpid) {
     [void][Win32UIA]::GetWindowThreadProcessId($core, [ref]$cp)
     if ($cp -eq 0 -or $cp -eq $wpid) { return $null }
     $n = ''
-    try { $n = [System.Diagnostics.Process]::GetProcessById([int]$cp).ProcessName } catch {}
+    try { $n = (Get-ProcName ([int]$cp)) } catch {}
     return @{ processId = [int]$cp; processName = $n; appName = (Get-AppName ([int]$cp) $n) }
 }
 
@@ -1065,7 +1097,7 @@ function Cmd-ListWindows {
         param([int]$id)
         if (-not $names.ContainsKey($id)) {
             $n = 'unknown'
-            try { $n = [System.Diagnostics.Process]::GetProcessById($id).ProcessName } catch {}
+            try { $n = (Get-ProcName $id) } catch {}
             $names[$id] = $n
         }
         $names[$id]
@@ -1100,6 +1132,28 @@ function Cmd-ListWindows {
     return @{ windows = @($list); shellProcessId = [int]$shellPid }
 }
 
+# -- Command: wait-window-change ----------------------------------------------
+# A launch waits for its window to surface. Reading the list from node every 300 ms was a bridge round trip (and a queue slot)
+# per poll; this reads it HERE, every 40 ms, and answers the moment it differs from what the caller has already seen, or when
+# timeoutMs (at most 5 s: the bridge answers nothing else meanwhile) is up: the list as it then is, so the caller judges it
+# exactly as it would a read of its own. `known`: the windows already seen, as "handle|title|1 or 0 for minimized".
+function Cmd-WaitWindowChange {
+    param($cmd)
+    $known = @{}
+    foreach ($k in @($cmd.known)) { if ($null -ne $k) { $known["$k"] = $true } }
+    $ms = 1000; try { if ($cmd.timeoutMs) { $ms = [int]$cmd.timeoutMs } } catch { }
+    $deadline = [DateTime]::UtcNow.AddMilliseconds([Math]::Max(0, [Math]::Min($ms, 5000)))
+    while ($true) {
+        $r = Cmd-ListWindows
+        $changed = $false
+        foreach ($w in $r.windows) {
+            if (-not $known.ContainsKey("$([int64]$w.handle)|$($w.title)|$(if ($w.isMinimized) { 1 } else { 0 })")) { $changed = $true; break }
+        }
+        if ($changed -or [DateTime]::UtcNow -ge $deadline) { $r.changed = $changed; return $r }
+        [System.Threading.Thread]::Sleep(40)
+    }
+}
+
 # The app's own display name: its exe's file description, else product name ("Designcenter NX" for ugraf.exe).
 # Read once per process; '' when the exe has none or the process may not be opened.
 $script:AppNames = @{}
@@ -1108,7 +1162,8 @@ function Get-AppName([int]$wpid, [string]$pName) {
     if (-not $script:AppNames.ContainsKey($key)) {
         $n = ''
         try {
-            $v = [System.Diagnostics.Process]::GetProcessById($wpid).MainModule.FileVersionInfo
+            $exe = $null; try { $exe = [ClawdProc]::Path([uint32]$wpid) } catch { }
+            $v = if ($exe) { [System.Diagnostics.FileVersionInfo]::GetVersionInfo($exe) } else { [System.Diagnostics.Process]::GetProcessById($wpid).MainModule.FileVersionInfo }
             $n = "$($v.FileDescription)".Trim()
             if (-not $n) { $n = "$($v.ProductName)".Trim() }
         } catch {}
@@ -1124,7 +1179,7 @@ function Cmd-GetForegroundWindow {
     $wpid = 0
     [void][Win32UIA]::GetWindowThreadProcessId($fgWin, [ref]$wpid)
     $pName = "unknown"
-    try { $pName = [System.Diagnostics.Process]::GetProcessById($wpid).ProcessName } catch {}
+    try { $pName = (Get-ProcName $wpid) } catch {}
     $title = ""
     # Bounds + minimized state from the same UIA element listWindows reads, so the
     # caller need not enumerate every window just to look this one up (200+ ms).
@@ -2506,6 +2561,7 @@ while ($true) {
             "get-foreground-window" { Cmd-GetForegroundWindow }
             "get-process-paths"     { Cmd-GetProcessPaths $cmd }
             "list-windows"          { Cmd-ListWindows }
+            "wait-window-change"    { Cmd-WaitWindowChange $cmd }
             "focus-window"          { Cmd-FocusWindow $cmd }
             "restore-foreground"    { Cmd-RestoreForeground $cmd }
             "deliver-to-window"     { Cmd-DeliverToWindow $cmd }

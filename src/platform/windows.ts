@@ -1661,7 +1661,24 @@ export class WindowsAdapter implements PlatformAdapter {
         return windows;
       },
       app.owns,
-      timeoutMs ? { timeoutMs } : undefined,
+      {
+        ...(timeoutMs ? { timeoutMs } : {}),
+        // The wait runs in the bridge, which reads the window list every 40 ms and answers when it changes (launch-poll.ts).
+        // A bridge that does not know the command, or fails, is read the old way for this tick (after a pause: no hot loop).
+        waitForChange: async (known, maxMs) => {
+          let windows: WindowInfo[];
+          try {
+            const reply = await psRunner.run({ cmd: 'wait-window-change', known, timeoutMs: Math.round(maxMs) }) as { windows?: unknown } | null;
+            if (!Array.isArray(reply?.windows)) throw new Error('no window list');
+            windows = this.launchWindowsFrom(reply as { windows: unknown[] });
+          } catch {
+            await sleep(300);
+            windows = await this.launchWindows();
+          }
+          await app.learn(windows);
+          return windows;
+        },
+      },
     );
     if (win) return { pid: win.processId, title: win.title, handle: win.handle };
     const started = await launch?.started;
@@ -1722,6 +1739,11 @@ export class WindowsAdapter implements PlatformAdapter {
       return [];
     }
     if (!Array.isArray(reply?.windows)) return this.listWindows();
+    return this.launchWindowsFrom(reply as { windows: unknown[] });
+  }
+
+  /** The windows of a bridge `list-windows` / `wait-window-change` reply. */
+  private launchWindowsFrom(reply: { windows: unknown[] }): WindowInfo[] {
     const shell = (reply as { shellProcessId?: unknown }).shellProcessId;
     if (Number.isInteger(shell) && (shell as number) > 0) this.shellPid = shell as number;
     return reply.windows
