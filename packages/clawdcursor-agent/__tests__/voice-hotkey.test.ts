@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { HotkeyTracker, defaultHotkey, describeHotkey, parseHotkey, type KeyEvent } from '../src/voice/hotkey';
 
-const KEYS = { Space: 57, Escape: 1, F9: 67, A: 30, Ctrl: 29, CtrlRight: 3613, Alt: 56, AltRight: 3640, Shift: 42, ShiftRight: 54, Meta: 3675, MetaRight: 3676 };
+const KEYS = { Space: 57, Escape: 1, F9: 67, A: 30, Ctrl: 29, CtrlRight: 3613, Alt: 56, AltRight: 3640, Shift: 42, ShiftRight: 54, Meta: 3675, MetaRight: 3676, F24: 107, D: 32 };
 const ev = (keycode: number, mods: Partial<Record<'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey', boolean>> = {}): KeyEvent =>
   ({ keycode, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods });
 
@@ -18,20 +18,29 @@ describe('--hotkey parser', () => {
     expect(() => parseHotkey('F9')).toThrow(/no modifier/);
   });
   it('refuses a hotkey with no key, two keys, an unknown key, an empty one, and Escape', () => {
-    expect(() => parseHotkey('Ctrl+Alt')).toThrow(/no main key/);
+    expect(() => parseHotkey('Ctrl')).toThrow(/one modifier alone/);
     expect(() => parseHotkey('Ctrl+A+B')).toThrow(/two main keys/);
     expect(() => parseHotkey('Ctrl+Banana')).toThrow(/Unknown key/);
     expect(() => parseHotkey('')).toThrow(/empty/);
     expect(() => parseHotkey('Ctrl+Escape')).toThrow(/Escape/);
   });
-  it('defaults to Ctrl+Alt+Space, and Ctrl+Option+Space on macOS (both parse)', () => {
-    expect(defaultHotkey('win32')).toBe('Ctrl+Alt+Space');
-    expect(defaultHotkey('linux')).toBe('Ctrl+Alt+Space');
-    expect(defaultHotkey('darwin')).toBe('Ctrl+Option+Space');
-    for (const p of ['win32', 'linux', 'darwin']) expect(parseHotkey(defaultHotkey(p)).key).toBe('Space');
+  it('accepts two or more modifiers alone as a chord', () => {
+    expect(parseHotkey('Ctrl+Win')).toEqual({ mods: ['ctrl', 'meta'], key: null });
+    expect(parseHotkey('control+cmd+shift')).toEqual({ mods: ['ctrl', 'meta', 'shift'], key: null });
+    expect(() => parseHotkey('Win')).toThrow(/second modifier/);
+    expect(() => parseHotkey('Ctrl+Ctrl')).toThrow(/one modifier alone/);
+  });
+  it('defaults to Ctrl+Win, Ctrl+Cmd on macOS, Ctrl+Super on Linux (all parse as chords)', () => {
+    expect(defaultHotkey('win32')).toBe('Ctrl+Win');
+    expect(defaultHotkey('darwin')).toBe('Ctrl+Cmd');
+    expect(defaultHotkey('linux')).toBe('Ctrl+Super');
+    for (const p of ['win32', 'linux', 'darwin']) expect(parseHotkey(defaultHotkey(p)).key).toBeNull();
   });
   it('is shown the way the platform names its keys', () => {
     expect(describeHotkey(parseHotkey('Ctrl+Alt+Space'), 'win32')).toBe('Ctrl+Alt+Space');
+    expect(describeHotkey(parseHotkey('Ctrl+Win'), 'win32')).toBe('Ctrl+Win');
+    expect(describeHotkey(parseHotkey('Ctrl+Win'), 'darwin')).toBe('Ctrl+Cmd');
+    expect(describeHotkey(parseHotkey('Ctrl+Win'), 'linux')).toBe('Ctrl+Super');
     expect(describeHotkey(parseHotkey('Ctrl+Alt+Space'), 'darwin')).toBe('Ctrl+Option+Space');
     expect(describeHotkey(parseHotkey('meta+shift+F9'), 'win32')).toBe('Shift+Win+F9');
   });
@@ -74,5 +83,86 @@ describe('hotkey tracker (global key events)', () => {
   });
   it('refuses a key the hook has no name for', () => {
     expect(() => new HotkeyTracker(parseHotkey('Ctrl+F12'), KEYS)).toThrow(/no key named F12/);
+  });
+});
+
+describe('hotkey tracker: a chord of modifiers alone (Ctrl+Win)', () => {
+  const make = () => new HotkeyTracker(parseHotkey('Ctrl+Win'), KEYS);
+  const down = (t: HotkeyTracker, code: number) => t.keydown(ev(code));
+  const up = (t: HotkeyTracker, code: number) => t.keyup(ev(code));
+
+  it('is down once both are down, in either order, and up when either is released', () => {
+    const t = make();
+    expect(down(t, KEYS.Ctrl)).toBeNull();
+    expect(down(t, KEYS.Meta)).toBe('down');
+    expect(up(t, KEYS.Meta)).toBe('up');
+    expect(up(t, KEYS.Ctrl)).toBeNull();
+    expect(down(t, KEYS.Meta)).toBeNull();
+    expect(down(t, KEYS.Ctrl)).toBe('down');
+    expect(up(t, KEYS.Ctrl)).toBe('up');
+  });
+  it('either side of a modifier counts', () => {
+    const t = make();
+    down(t, KEYS.CtrlRight);
+    expect(down(t, KEYS.MetaRight)).toBe('down');
+    expect(up(t, KEYS.CtrlRight)).toBe('up');
+  });
+  it('stays held while one side is released but the other is still down', () => {
+    const t = make();
+    down(t, KEYS.Ctrl); down(t, KEYS.CtrlRight); down(t, KEYS.Meta);
+    expect(up(t, KEYS.Ctrl)).toBeNull();
+    expect(t.isHeld).toBe(true);
+    expect(up(t, KEYS.CtrlRight)).toBe('up');
+  });
+  it('ignores auto-repeat', () => {
+    const t = make();
+    down(t, KEYS.Ctrl); down(t, KEYS.Meta);
+    expect(down(t, KEYS.Meta)).toBeNull();
+    expect(down(t, KEYS.Ctrl)).toBeNull();
+  });
+  it('ignores extra modifiers (Shift, Alt) while held', () => {
+    const t = make();
+    down(t, KEYS.Ctrl); down(t, KEYS.Meta);
+    expect(down(t, KEYS.Shift)).toBeNull();
+    expect(down(t, KEYS.Alt)).toBeNull();
+    expect(up(t, KEYS.Shift)).toBeNull();
+    expect(t.isHeld).toBe(true);
+  });
+  it('reports Escape while held, and stays held', () => {
+    const t = make();
+    down(t, KEYS.Ctrl); down(t, KEYS.Meta);
+    expect(down(t, KEYS.Escape)).toBe('escape');
+    expect(t.isHeld).toBe(true);
+  });
+  it('abandons on any other key (Ctrl+Win+D), then fires nothing until every modifier is released and pressed again', () => {
+    const t = make();
+    down(t, KEYS.Ctrl); down(t, KEYS.Meta);
+    expect(down(t, KEYS.D)).toBe('abandon');
+    expect(t.isHeld).toBe(false);
+    expect(up(t, KEYS.D)).toBeNull();
+    expect(up(t, KEYS.Meta)).toBeNull();      // no 'up': the hold already ended
+    expect(down(t, KEYS.Meta)).toBeNull();    // Ctrl is still down: not a fresh press
+    expect(up(t, KEYS.Meta)).toBeNull(); expect(up(t, KEYS.Ctrl)).toBeNull();
+    down(t, KEYS.Ctrl);
+    expect(down(t, KEYS.Meta)).toBe('down');
+  });
+  it('ignores F24, our own injected key: no abandon, no up', () => {
+    const t = make();
+    down(t, KEYS.Ctrl); down(t, KEYS.Meta);
+    expect(down(t, KEYS.F24)).toBeNull();
+    expect(up(t, KEYS.F24)).toBeNull();
+    expect(t.isHeld).toBe(true);
+  });
+  it('does not start when another key was already down as the chord formed (Ctrl+C, then Win)', () => {
+    const t = make();
+    down(t, KEYS.Ctrl); down(t, KEYS.A);
+    expect(down(t, KEYS.Meta)).toBeNull();
+    expect(t.isHeld).toBe(false);
+  });
+  it('a main-key hotkey ignores F24 too', () => {
+    const t = new HotkeyTracker(parseHotkey('Ctrl+Alt+Space'), KEYS);
+    t.keydown(ev(KEYS.Space, { ctrlKey: true, altKey: true }));
+    expect(t.keyup(ev(KEYS.F24))).toBeNull();
+    expect(t.isHeld).toBe(true);
   });
 });

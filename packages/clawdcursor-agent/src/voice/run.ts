@@ -81,4 +81,4 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
 }
 
 /** The hotkey as a string `parseHotkey` reads back (the hook parses it again against its own key table). */
-function describeSpec(h: ReturnType<typeof parseHotkey>): string { return [...h.mods, h.key].join('+'); }
+function describeSpec(h: ReturnType<typeof parseHotkey>): string { return [...h.mods, ...(h.key ? [h.key] : [])].join('+'); }

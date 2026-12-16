@@ -132,6 +132,35 @@ describe('queueing', () => {
   });
 });
 
+describe('abandon (another key joined the chord)', () => {
+  it('drops the recording silently: no transcription, no message, running request and queue untouched', async () => {
+    const r = rig({ transcripts: ['long job', 'queued job'] });
+    await r.speak(1);
+    await r.speak(1);   // queued
+    const before = r.lines.length;
+    r.session.onKey('down');
+    r.mics[2].onChunk!(seconds(1));
+    r.session.onKey('abandon');
+    r.session.onKey('up');
+    await tick(); await tick();
+    expect(r.mics[2].stopped).toBe(true);
+    expect(r.recognizer.transcribe).toHaveBeenCalledTimes(2);
+    expect(r.lines.slice(before)).toEqual(['Listening... (release to send)']);
+    expect(r.agent.aborted).toBe(0);
+    r.agent.settle({ ok: true, text: 'one' }); await tick(); await tick();
+    expect(r.agent.sent).toEqual(['long job', 'queued job']);
+  });
+});
+
+describe('progress lines', () => {
+  it('prints Listening when recording starts and Heard N s after release', async () => {
+    const r = rig({ transcripts: ['hello there'] });
+    await r.speak(1.5);
+    expect(r.lines).toContain('Listening... (release to send)');
+    expect(r.lines).toContain('Heard 1.5 s, transcribing...');
+  });
+});
+
 describe('stopping', () => {
   it('saying only "stop" kills the running request, drops the queue and is not sent to the agent', async () => {
     const r = rig({ transcripts: ['long job', 'queued job', 'Stop.'] });

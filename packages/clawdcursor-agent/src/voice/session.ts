@@ -10,6 +10,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { VoiceAgent } from './agent';
 import { SAMPLE_RATE, type Hook, type Mic, type Recognizer } from './engine';
+import type { HotkeyEvent } from './hotkey';
 import { wavBytes } from './wav';
 
 export const MIN_SECONDS = 0.3;
@@ -46,10 +47,11 @@ export class VoiceSession {
 
   start(): void { this.d.hook.start(ev => this.onKey(ev)); }
 
-  onKey(ev: 'down' | 'up' | 'escape'): void {
+  onKey(ev: HotkeyEvent): void {
     if (this.closed) return;
     if (ev === 'down') this.beginRecording();
     else if (ev === 'up') this.endRecording();
+    else if (ev === 'abandon') this.takeRecording();   // another key joined the chord: not for us, dropped silently
     else this.cancelByKey();
   }
 
@@ -58,6 +60,7 @@ export class VoiceSession {
     this.recording = true;
     this.chunks = []; this.samples = 0;
     this.mic = this.d.newMic();
+    this.d.out('Listening... (release to send)');
     try {
       this.mic.start(c => {
         if (!this.recording) return;
@@ -92,6 +95,7 @@ export class VoiceSession {
     const audio = this.takeRecording();
     if (!audio) return;
     if (audio.length < MIN_SECONDS * SAMPLE_RATE) { this.d.out('(too short, ignored)'); return; }
+    this.d.out(`Heard ${(audio.length / SAMPLE_RATE).toFixed(1)} s, transcribing...`);
     this.save(audio);
     this.chain = this.chain.then(() => this.transcribe(audio));
   }

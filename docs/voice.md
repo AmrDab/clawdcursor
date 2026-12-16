@@ -22,7 +22,7 @@ Nothing is installed globally. The packages go into `~/.clawdcursor/voice/deps` 
 
 ```
 clawdcursor voice
-Ready (claude): hold Ctrl+Alt+Space to talk, release to send. Escape while held, or saying "stop", cancels. Ctrl+C to quit.
+Ready (claude): hold Ctrl+Win to talk, release to send. Escape while held, or saying "stop", cancels. Ctrl+C to quit.
 ```
 
 Hold the hotkey, speak, release. The transcript is printed in the terminal (`You: ...`), the request goes to the agent, and the agent's one-line result is printed when it finishes (`Done: ...`).
@@ -35,12 +35,12 @@ Hold the hotkey, speak, release. The transcript is printed in the terminal (`You
 
 | Option | |
 |---|---|
-| `--hotkey <keys>` | The hold-to-talk keys, for example `Ctrl+Shift+F9`. Needs at least one modifier (Ctrl, Alt/Option, Shift, Cmd/Win) and one key (Space, F1-F24, A-Z, 0-9 and so on). Default: `Ctrl+Alt+Space`, and `Ctrl+Option+Space` on macOS. |
+| `--hotkey <keys>` | The hold-to-talk keys. Either two or more modifiers held together, for example `Ctrl+Win`, or at least one modifier plus one key, for example `Ctrl+Alt+Space` or `Ctrl+Shift+F9` (modifiers: Ctrl, Alt/Option, Shift, Cmd/Win/Super; keys: Space, F1-F24, A-Z, 0-9 and so on). Default: `Ctrl+Win` on Windows, `Ctrl+Cmd` on macOS, `Ctrl+Super` on Linux. |
 | `--agent claude\|codex` | Which agent to use. |
 | `--save-audio <dir>` | Debugging only: also write each recording to `<dir>` as a WAV file. By default no audio is saved. |
 | `--yes` | Download the add-on, packages and model without asking. |
 
-The hotkey is only observed, not swallowed: the key press also reaches the program that has focus. Ctrl+Alt+Space is not bound by default on Windows or most Linux desktops. On macOS, Ctrl+Option+Space switches input source when more than one is enabled; if you use that, pick another with `--hotkey`.
+The hotkey is only observed, not swallowed: the key press also reaches the program that has focus. That is why the default is held modifiers alone: a chord such as Ctrl+Win types nothing, and some apps already own combinations like Ctrl+Alt+Space (the Claude desktop app does). While you hold a modifier-only chord, pressing any other key (for example Windows' own Ctrl+Win+D) abandons the recording without sending it, and Shift or Alt held as well are ignored. On Windows and Linux, `clawdcursor voice` also taps an unused key (F24) right after the chord goes down, so letting go of Win or Super does not open the Start menu or Activities.
 
 ## How to stop
 

@@ -4,7 +4,8 @@
  */
 
 export type Modifier = 'ctrl' | 'alt' | 'shift' | 'meta';
-export interface Hotkey { mods: Modifier[]; key: string }
+/** `key` is null for a chord of modifiers alone (Ctrl+Win): two or more of them held together. */
+export interface Hotkey { mods: Modifier[]; key: string | null }
 
 /** The key names that may be the hotkey's main key: uiohook-napi's UiohookKey names. Escape is reserved for cancel. */
 const MAIN_KEYS = new Set([
@@ -29,18 +30,19 @@ const KEY_ALIASES: Record<string, string> = {
   arrowleft: 'ArrowLeft', arrowright: 'ArrowRight', arrowup: 'ArrowUp', arrowdown: 'ArrowDown',
 };
 
-/** The hotkey used when `--hotkey` is not given: Ctrl+Alt+Space, Ctrl+Option+Space on macOS. */
+/** The hotkey used when `--hotkey` is not given: Ctrl+Win, Ctrl+Cmd on macOS, Ctrl+Super on Linux (held modifiers alone). */
 export function defaultHotkey(platform: string = process.platform): string {
-  return platform === 'darwin' ? 'Ctrl+Option+Space' : 'Ctrl+Alt+Space';
+  return platform === 'darwin' ? 'Ctrl+Cmd' : platform === 'win32' ? 'Ctrl+Win' : 'Ctrl+Super';
 }
 
 /**
  * "Ctrl+Alt+Space" -> { mods: ['ctrl','alt'], key: 'Space' }. At least one modifier (a bare key would be typed into
- * whatever has focus every time it is used), exactly one main key, and not Escape. Throws an Error that says what to fix.
+ * whatever has focus every time it is used), and one main key, not Escape; or two or more modifiers alone ("Ctrl+Win" ->
+ * key null). Throws an Error that says what to fix.
  */
 export function parseHotkey(spec: string): Hotkey {
   const parts = spec.split('+').map(p => p.trim()).filter(Boolean);
-  if (!parts.length) throw new Error('The hotkey is empty: use something like Ctrl+Alt+Space.');
+  if (!parts.length) throw new Error('The hotkey is empty: use something like Ctrl+Win or Ctrl+Shift+F9.');
   const mods: Modifier[] = [];
   let key: string | null = null;
   for (const raw of parts) {
@@ -53,22 +55,24 @@ export function parseHotkey(spec: string): Hotkey {
     if (key) throw new Error(`The hotkey "${spec}" has two main keys (${key} and ${name}): use modifiers plus one key.`);
     key = name;
   }
-  if (!key) throw new Error(`The hotkey "${spec}" has no main key: add one, for example ${spec}+Space.`);
+  if (!key && mods.length < 2) throw new Error(`The hotkey "${spec}" is one modifier alone: add a second modifier (for example Ctrl+Win) or a key (for example ${spec}+Space).`);
+  if (!key) return { mods, key: null };
   if (!mods.length) throw new Error(`The hotkey "${spec}" has no modifier: a bare key would be typed into the focused window. Add Ctrl, Alt/Option, Shift or Cmd/Win.`);
   return { mods, key };
 }
 
-/** How the hotkey reads in the terminal: Ctrl+Alt+Space (macOS: Ctrl+Option+Space). */
+/** How the hotkey reads in the terminal: Ctrl+Win, Ctrl+Alt+Space (macOS: Ctrl+Option+Space). */
 export function describeHotkey(h: Hotkey, platform: string = process.platform): string {
   const label: Record<Modifier, string> = {
     ctrl: 'Ctrl', alt: platform === 'darwin' ? 'Option' : 'Alt', shift: 'Shift', meta: platform === 'darwin' ? 'Cmd' : platform === 'win32' ? 'Win' : 'Super',
   };
   const order: Modifier[] = ['ctrl', 'alt', 'shift', 'meta'];
-  return [...order.filter(m => h.mods.includes(m)).map(m => label[m]), h.key].join('+');
+  return [...order.filter(m => h.mods.includes(m)).map(m => label[m]), ...(h.key ? [h.key] : [])].join('+');
 }
 
 export interface KeyEvent { keycode: number; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; metaKey: boolean }
-export type HotkeyEvent = 'down' | 'up' | 'escape';
+/** `abandon`: another key was pressed during a modifier-only chord (Ctrl+Win+D is Windows' own): drop the recording. */
+export type HotkeyEvent = 'down' | 'up' | 'escape' | 'abandon';
 
 /** UiohookKey's key names -> keycodes (the module's own table is handed in, so none is copied here). */
 export type KeyMap = Record<string, number>;
@@ -79,26 +83,51 @@ const MOD_KEYS: Record<Modifier, string[]> = {
 const FLAG: Record<Modifier, keyof KeyEvent> = { ctrl: 'ctrlKey', alt: 'altKey', shift: 'shiftKey', meta: 'metaKey' };
 
 /**
- * Held-state of one hotkey. It starts when the main key goes down with every required modifier held, ends when the main
- * key or a required modifier is released, and reports Escape (once) while it is held. Key auto-repeat is ignored.
+ * Held-state of one hotkey.
+ *
+ * With a main key it starts when that key goes down with every required modifier held, ends when the key or a required
+ * modifier is released, and reports Escape (once) while held. Key auto-repeat is ignored.
+ *
+ * A modifier-only chord (key null) tracks the keys physically down: it starts when every required modifier is down (either
+ * side), ends when any is released, and while held reports Escape, and 'abandon' for any other non-modifier key (Windows'
+ * own Ctrl+Win+D and so on). Extra modifiers are ignored. After an abandon, or when a key was already down as the chord
+ * was formed, nothing fires until every required modifier has been released. F24 is the tap injected to keep the Start
+ * menu closed (engine.ts): it is never seen here.
  */
 export class HotkeyTracker {
   private held = false;
-  private readonly main: number;
+  private abandoned = false;
+  private readonly down = new Set<number>();
+  private readonly main: number | null;
   private readonly escape: number;
+  private readonly f24: number | undefined;
   private readonly modCodes: Set<number>;
+  private readonly families: Record<Modifier, Set<number>>;
+  private readonly required: number[][];
 
   constructor(private readonly hotkey: Hotkey, keys: KeyMap) {
-    const code = keys[hotkey.key];
-    if (typeof code !== 'number') throw new Error(`This keyboard hook has no key named ${hotkey.key}.`);
-    this.main = code;
+    if (hotkey.key === null) this.main = null;
+    else {
+      const code = keys[hotkey.key];
+      if (typeof code !== 'number') throw new Error(`This keyboard hook has no key named ${hotkey.key}.`);
+      this.main = code;
+    }
     this.escape = keys.Escape;
-    this.modCodes = new Set(hotkey.mods.flatMap(m => MOD_KEYS[m].map(n => keys[n]).filter((c): c is number => typeof c === 'number')));
+    this.f24 = keys.F24;
+    const codes = (m: Modifier) => MOD_KEYS[m].map(n => keys[n]).filter((c): c is number => typeof c === 'number');
+    this.families = { ctrl: new Set(codes('ctrl')), alt: new Set(codes('alt')), shift: new Set(codes('shift')), meta: new Set(codes('meta')) };
+    this.required = hotkey.mods.map(codes);
+    this.modCodes = new Set(this.required.flat());
   }
 
   get isHeld(): boolean { return this.held; }
 
+  private isModifier(code: number): boolean { return Object.values(this.families).some(f => f.has(code)); }
+  private familyDown(codes: number[]): boolean { return codes.some(c => this.down.has(c)); }
+
   keydown(e: KeyEvent): HotkeyEvent | null {
+    if (e.keycode === this.f24) return null;
+    if (this.main === null) return this.chordDown(e);
     if (this.held) return e.keycode === this.escape ? 'escape' : null;
     if (e.keycode !== this.main) return null;
     if (!this.hotkey.mods.every(m => e[FLAG[m]])) return null;
@@ -107,9 +136,38 @@ export class HotkeyTracker {
   }
 
   keyup(e: KeyEvent): HotkeyEvent | null {
+    if (e.keycode === this.f24) return null;
+    if (this.main === null) return this.chordUp(e);
     if (!this.held) return null;
     if (e.keycode !== this.main && !this.modCodes.has(e.keycode)) return null;
     this.held = false;
     return 'up';
+  }
+
+  private chordDown(e: KeyEvent): HotkeyEvent | null {
+    const repeat = this.down.has(e.keycode);
+    this.down.add(e.keycode);
+    if (repeat) return null;
+    if (!this.isModifier(e.keycode)) {
+      if (this.held) {
+        if (e.keycode === this.escape) return 'escape';
+        this.held = false; this.abandoned = true;
+        return 'abandon';
+      }
+      this.abandoned = true;   // a key is down: forming the chord now is not a hold-to-talk
+      return null;
+    }
+    if (this.held || this.abandoned) return null;
+    if (!this.required.every(f => this.familyDown(f))) return null;
+    this.held = true;
+    return 'down';
+  }
+
+  private chordUp(e: KeyEvent): HotkeyEvent | null {
+    this.down.delete(e.keycode);
+    let out: HotkeyEvent | null = null;
+    if (this.held && !this.required.every(f => this.familyDown(f))) { this.held = false; out = 'up'; }
+    if (this.abandoned && !this.required.some(f => this.familyDown(f))) this.abandoned = false;
+    return out;
   }
 }

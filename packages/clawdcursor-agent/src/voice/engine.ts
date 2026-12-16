@@ -20,7 +20,7 @@ export interface Recognizer { transcribe(samples: Float32Array): Promise<string>
 /** What is loaded from the packages (only what is used). */
 interface DecibriModule { Microphone: new (o: Record<string, unknown>) => MicStream }
 interface MicStream { on(ev: string, fn: (...a: any[]) => void): unknown; stop(): void }
-interface UiohookModule { uIOhook: { on(ev: string, fn: (e: any) => void): unknown; removeAllListeners(ev?: string): unknown; start(): void; stop(): void }; UiohookKey: KeyMap }
+interface UiohookModule { uIOhook: { on(ev: string, fn: (e: any) => void): unknown; removeAllListeners(ev?: string): unknown; start(): void; stop(): void; keyTap(key: number, modifiers?: number[]): void }; UiohookKey: KeyMap }
 interface SherpaModule {
   OfflineRecognizer: new (c: unknown) => { createStream(): { acceptWaveform(w: { sampleRate: number; samples: Float32Array }): void }; decodeAsync(s: unknown): Promise<{ text: string }> };
   Vad: new (c: unknown, bufferSeconds: number) => { acceptWaveform(s: Float32Array): void; flush(): void; isEmpty(): boolean; front(): { samples: Float32Array }; pop(): void; clear(): void };
@@ -54,12 +54,19 @@ export function createMicFactory(req: Requirer): () => Mic {
   };
 }
 
-export function createHook(req: Requirer, hotkeySpec: string): Hook {
+export function createHook(req: Requirer, hotkeySpec: string, platform: string = process.platform): Hook {
   const { uIOhook, UiohookKey } = req('uiohook-napi') as UiohookModule;
-  const tracker = new HotkeyTracker(parseHotkey(hotkeySpec), UiohookKey);
+  const hotkey = parseHotkey(hotkeySpec);
+  const tracker = new HotkeyTracker(hotkey, UiohookKey);
+  // Releasing a lone Win (Windows) or Super (GNOME) opens the Start menu / Activities; a tap of F24 while it is held, which the
+  // tracker ignores, makes the release part of a key combination instead.
+  const maskStart = hotkey.key === null && hotkey.mods.includes('meta') && (platform === 'win32' || platform === 'linux');
   return {
     start(onEvent) {
-      uIOhook.on('keydown', e => { const r = tracker.keydown(e); if (r) onEvent(r); });
+      uIOhook.on('keydown', e => { const r = tracker.keydown(e);
+        if (r) onEvent(r);
+        if (r === 'down' && maskStart) { try { uIOhook.keyTap(UiohookKey.F24); } catch { /* the chord still works */ } }
+      });
       uIOhook.on('keyup', e => { const r = tracker.keyup(e); if (r) onEvent(r); });
       uIOhook.start();
     },

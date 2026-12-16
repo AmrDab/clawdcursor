@@ -54,9 +54,9 @@ describe('clawdcursor voice', () => {
     expect(res.exitCode).toBe(0);
     const ready = r.lines.filter(l => l.startsWith('Ready'));
     expect(ready).toHaveLength(1);
-    expect(ready[0]).toMatch(/hold Ctrl\+Alt\+Space to talk, release to send/);
+    expect(ready[0]).toMatch(/hold Ctrl\+Win to talk, release to send/);
     expect(ready[0]).toMatch(/Ctrl\+C to quit/);
-    expect(r.events).toEqual(['load ctrl+alt+Space', 'agent claude', 'hook start', 'hook stop', 'agent closed']);
+    expect(r.events).toEqual(['load ctrl+meta', 'agent claude', 'hook start', 'hook stop', 'agent closed']);
     r.cleanup();
   });
   it('--hotkey is used; the macOS default is Ctrl+Option+Space', async () => {
@@ -65,7 +65,7 @@ describe('clawdcursor voice', () => {
     expect(a.lines.find(l => l.startsWith('Ready'))).toMatch(/hold Ctrl\+Shift\+F9/);
     const b = rig({ platform: 'darwin', arch: 'arm64' });
     await runVoice({}, ctx(b.dataDir), b.deps);
-    expect(b.lines.find(l => l.startsWith('Ready'))).toMatch(/hold Ctrl\+Option\+Space/);
+    expect(b.lines.find(l => l.startsWith('Ready'))).toMatch(/hold Ctrl\+Cmd/);
     a.cleanup(); b.cleanup();
   });
   it('a bad hotkey fails before anything is detected, installed or loaded', async () => {

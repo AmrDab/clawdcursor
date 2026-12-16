@@ -65,7 +65,7 @@ describe('microphone (decibri faked)', () => {
 
 describe('keyboard hook (uiohook-napi faked)', () => {
   it('turns global key events into down / up / escape and releases the hook on stop', () => {
-    const u = Object.assign(new EventEmitter(), { start: vi.fn(), stop: vi.fn() });
+    const u = Object.assign(new EventEmitter(), { start: vi.fn(), stop: vi.fn(), keyTap: vi.fn() });
     const hook = createHook(() => ({ uIOhook: u, UiohookKey: { Space: 57, Escape: 1, Ctrl: 29, Alt: 56 } }), 'Ctrl+Alt+Space');
     const seen: string[] = [];
     hook.start(e => seen.push(e));
@@ -76,5 +76,38 @@ describe('keyboard hook (uiohook-napi faked)', () => {
     hook.stop();
     expect(u.stop).toHaveBeenCalled();
     expect(u.listenerCount('keydown')).toBe(0);
+  });
+
+  describe('Start-menu mask for a Ctrl+Win chord', () => {
+    const KEYS = { Escape: 1, Ctrl: 29, Meta: 3675, F24: 107 };
+    const run = (platform: string, spec = 'Ctrl+Win') => {
+      const u = Object.assign(new EventEmitter(), { start: vi.fn(), stop: vi.fn(), keyTap: vi.fn() });
+      const hook = createHook(() => ({ uIOhook: u, UiohookKey: KEYS }), spec, platform);
+      const seen: string[] = [];
+      hook.start(e => seen.push(e));
+      const ev = (keycode: number) => ({ keycode, ctrlKey: true, altKey: false, shiftKey: false, metaKey: true });
+      return { u, seen, press: () => { u.emit('keydown', ev(29)); u.emit('keydown', ev(3675)); u.emit('keydown', ev(3675)); }, release: () => { u.emit('keyup', ev(3675)); u.emit('keyup', ev(29)); } };
+    };
+    it('taps F24 once per down on win32 and linux, which the tracker ignores', () => {
+      for (const platform of ['win32', 'linux']) {
+        const h = run(platform);
+        h.press();
+        expect(h.u.keyTap).toHaveBeenCalledTimes(1);
+        expect(h.u.keyTap).toHaveBeenCalledWith(107);
+        h.u.emit('keydown', { keycode: 107, ctrlKey: true, altKey: false, shiftKey: false, metaKey: true });   // our own tap arriving
+        h.release();
+        expect(h.seen).toEqual(['down', 'up']);
+        h.press();
+        expect(h.u.keyTap).toHaveBeenCalledTimes(2);
+      }
+    });
+    it('does nothing on macOS, or when the chord has no Win/Cmd/Super', () => {
+      const mac = run('darwin', 'Ctrl+Cmd');
+      mac.press();
+      expect(mac.seen).toEqual(['down']);
+      expect(mac.u.keyTap).not.toHaveBeenCalled();
+      const other = run('win32', 'Ctrl+Shift');
+      expect(other.u.keyTap).not.toHaveBeenCalled();
+    });
   });
 });

@@ -213,7 +213,7 @@ program
   .command('voice')
   .description('🎙️  Push-to-talk: hold a hotkey, speak, release. Transcribed offline on this computer (no cloud, no key) and handed to your Claude Code or Codex, which does it with clawdcursor; the on-screen pill shows the work. Add-on: downloaded on first use, after asking (about 640 MB of speech model)')
   .option('--agent <agent>', 'claude | codex (default: Claude Code when installed, else Codex)')
-  .option('--hotkey <keys>', 'Hold-to-talk keys, e.g. Ctrl+Alt+Space (default; macOS: Ctrl+Option+Space) or Ctrl+Shift+F9')
+  .option('--hotkey <keys>', 'Hold-to-talk keys, modifiers held together or with a key, e.g. Ctrl+Win (default; macOS: Ctrl+Cmd, Linux: Ctrl+Super), Ctrl+Alt+Space or Ctrl+Shift+F9')
   .option('--save-audio <dir>', 'Debugging only: also write each recording to this folder as a WAV (by default no audio is saved)')
   .option('--yes', 'Download the add-on, speech packages and model without asking')
   .action(async (opts: { agent?: string; hotkey?: string; saveAudio?: string; yes?: boolean }) => {
