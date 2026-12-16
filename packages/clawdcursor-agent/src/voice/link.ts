@@ -47,3 +47,35 @@ export function createLink(wire: Wire, token: string): Link {
   });
   return link;
 }
+
+/**
+ * The link of a server that is still starting: what the session says meanwhile is kept (the last pill state and thread) and
+ * sent when the server is up; level and answers need a live server and are dropped until then. `ready` may resolve to
+ * undefined (no channel): everything is then dropped.
+ */
+export function deferredLink(ready: Promise<Link | undefined>): Link {
+  let real: Link | undefined;
+  let pillLast: PillState | undefined;
+  let linesLast: PillLine[] | undefined;
+  const handlers: Pick<Link, 'onCard' | 'onCardEnd' | 'onStep'> = {};
+  const link: Link = {
+    pill: s => { pillLast = s; real?.pill(s); },
+    level: v => real?.level(v),
+    lines: l => { linesLast = l; real?.lines(l); },
+    answer: (id, a) => real?.answer(id, a),
+    set onCard(fn) { handlers.onCard = fn; if (real) real.onCard = fn; },
+    get onCard() { return handlers.onCard; },
+    set onCardEnd(fn) { handlers.onCardEnd = fn; if (real) real.onCardEnd = fn; },
+    get onCardEnd() { return handlers.onCardEnd; },
+    set onStep(fn) { handlers.onStep = fn; if (real) real.onStep = fn; },
+    get onStep() { return handlers.onStep; },
+  };
+  void ready.then(r => {
+    if (!r) return;
+    real = r;
+    real.onCard = handlers.onCard; real.onCardEnd = handlers.onCardEnd; real.onStep = handlers.onStep;
+    if (pillLast) r.pill(pillLast);
+    if (linesLast) r.lines(linesLast);
+  }, () => { /* no server: no pill */ });
+  return link;
+}

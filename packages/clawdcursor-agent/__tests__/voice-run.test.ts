@@ -6,6 +6,7 @@ import type { CliStatus } from '../src/detect';
 import type { VoiceAgent } from '../src/voice/agent';
 import { realtimeEntry, runVoice, type VoiceDeps } from '../src/voice/run';
 import { VOICE_PACKAGES, depsDir, type SetupDeps } from '../src/voice/setup';
+import { TAP_MS } from '../src/voice/session';
 import { modelPaths, wakePaths } from '../src/voice/models';
 
 const ctx = (dataDir: string) => ({ coreVersion: '2.5.0', coreEntry: '/c/cli.js', node: 'node', dataDir });
@@ -88,7 +89,7 @@ describe('clawdcursor realtime', () => {
     r.cleanup();
   });
   const speak = async (r: ReturnType<typeof rig>) => {
-    r.keys.onKey('down'); r.keys.onChunk!(new Float32Array(16000).fill(0.1)); r.keys.onKey('up');
+    r.keys.onKey('down'); r.keys.onChunk!(new Float32Array(16000).fill(0.1)); await new Promise(res => setTimeout(res, TAP_MS + 20)); r.keys.onKey('up');
     await new Promise(res => setTimeout(res, 400));
   };
   it('a recording that ends before the model is loaded waits (saying so once), then is transcribed', async () => {
@@ -259,7 +260,7 @@ describe('clawdcursor realtime', () => {
     const r = rig({ hold: true, model: Promise.resolve(model) });
     const done = runVoice({}, ctx(r.dataDir), r.deps);
     await new Promise(res => setTimeout(res, 30));
-    r.keys.onKey('down'); r.keys.onChunk!(new Float32Array(16000).fill(0.1)); r.keys.onKey('up');
+    r.keys.onKey('down'); r.keys.onChunk!(new Float32Array(16000).fill(0.1)); await new Promise(res => setTimeout(res, TAP_MS + 20)); r.keys.onKey('up');
     await new Promise(res => setTimeout(res, 400));
     expect(r.sent).toEqual([]);                  // the warm-up is still running
     expect(r.lines).not.toContain('Still loading the speech model ...');   // the model is loaded: not that message

@@ -63,7 +63,9 @@ describe('the agent command line', () => {
     expect(VOICE_PROMPT).toMatch(/transcribed from speech/);
     expect(VOICE_PROMPT).toMatch(/pause_for_user/);
     expect(VOICE_PROMPT).toMatch(/irreversible/);
-    expect(VOICE_PROMPT).toMatch(/spoken "yes".*never an approval/);
+    expect(VOICE_PROMPT).toMatch(/by voice or by a click.*card's answer is the approval/);
+    expect(VOICE_PROMPT).toMatch(/8 words or fewer/);
+    expect(VOICE_PROMPT).toMatch(/spoken "yes".*outside the card, is never an approval/);
     expect(VOICE_PROMPT).toMatch(/Lead with the result/);
     expect(VOICE_PROMPT).toMatch(/never lead with a side note/);
     expect(VOICE_PROMPT).toMatch(/Act immediately.*do not ask to confirm/);

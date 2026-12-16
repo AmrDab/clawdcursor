@@ -13,6 +13,8 @@ import { MAX_REPLY_CHARS, MAX_SECONDS, MIN_SECONDS, VoiceSession, isStopWord, wh
 import { Certainty } from '../src/voice/certainty';
 import type { ToolCaller } from '../src/voice/instant-runner';
 import { wavBytes } from '../src/voice/wav';
+import type { CardAnswer, CardInfo, Link, PillLine, PillState } from '../src/voice/link';
+import type { WakeWord } from '../src/voice/wake';
 
 const tick = () => new Promise(r => setImmediate(r));
 const seconds = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE)).fill(0.1);
@@ -37,7 +39,7 @@ class FakeAgent implements VoiceAgent {
   close() { this.closed = true; }
 }
 
-function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; media?: ToolCaller; certainty?: { reset(): void; describe(): string } } = {}) {
+function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; media?: ToolCaller; link?: Link; makeWake?: () => WakeWord; idleMs?: number; followMs?: number; clock?: () => number; certainty?: { reset(): void; describe(): string } } = {}) {
   const lines: string[] = [];
   const mics: FakeMic[] = [];
   const agent = new FakeAgent();
@@ -45,7 +47,7 @@ function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolC
   const hook: Hook & { stopped: boolean } = { stopped: false, start() { /* the test calls onKey */ }, stop() { this.stopped = true; } };
   const recognizer = { transcribe: vi.fn(async () => heard.shift() ?? '') };
   const session = new VoiceSession({ postRollMs: 0,
-    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, certainty: opts.certainty, out: l => lines.push(l),
+    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, makeWake: opts.makeWake, idleMs: opts.idleMs, followMs: opts.followMs, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
     saveAudio: opts.saveAudio, now: () => new Date('2026-12-15T12:00:00Z'),
   });
   /** hold, speak `s` seconds, release */
@@ -736,5 +738,274 @@ describe('the Done line carries the whole final reply', () => {
     expect(out.length).toBeLessThanOrEqual(MAX_REPLY_CHARS);
     expect(out.endsWith('…')).toBe(true);
     expect(wholeReply('  \n ')).toBe('(no reply)');
+  });
+});
+
+// ── hands-free, the pill, voice answers ──
+
+class FakeLink implements Link {
+  pills: PillState[] = []; levels: number[] = []; threads: PillLine[][] = []; answers: [number, CardAnswer][] = [];
+  onCard?: (c: CardInfo) => void; onCardEnd?: (id: number) => void; onStep?: (t: string) => void;
+  pill(s: PillState) { this.pills.push(s); }
+  level(v: number) { this.levels.push(v); }
+  lines(l: PillLine[]) { this.threads.push(l); }
+  answer(id: number, a: CardAnswer) { this.answers.push([id, a]); }
+  get thread() { return (this.threads.at(-1) ?? []).map(l => l.t); }
+}
+const loud = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE)).fill(0.1);
+const quiet = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE));
+
+function hands(opts: { transcripts?: string[]; wake?: boolean; idleMs?: number; instant?: ToolCaller; media?: ToolCaller; followMs?: number; certainty?: { reset(): void; describe(): string } } = {}) {
+  const link = new FakeLink();
+  const wake = { fed: 0, hit: false, resets: 0, accept() { this.fed++; if (this.hit) { this.hit = false; return true; } return false; }, reset() { this.resets++; } };
+  let t = 1_000_000;
+  const r = rig({ transcripts: opts.transcripts, link, makeWake: opts.wake === false ? undefined : () => wake as unknown as WakeWord, idleMs: opts.idleMs, followMs: opts.followMs, instant: opts.instant, media: opts.media, certainty: opts.certainty, clock: () => t });
+  const advance = (ms: number) => { t += ms; };
+  /** a quick tap of the hotkey */
+  const tap = async () => { r.session.onKey('down'); advance(100); r.session.onKey('up'); await tick(); };
+  /** the person says something hands-free: speech, then a pause that ends it */
+  const say = async () => { const m = r.mics.at(-1)!; m.onChunk!(loud(0.6)); m.onChunk!(quiet(1)); await tick(); await tick(); await tick(); };
+  return { ...r, link, wake, tap, say, advance };
+}
+
+describe('tap: hands-free starts and pauses', () => {
+  it('one tap opens the mic and keeps it open; the pill says Listening only once audio arrives', async () => {
+    const h = hands();
+    h.session.start();
+    expect(h.link.pills).toEqual(['idle']);
+    await h.tap();
+    expect(h.mics).toHaveLength(1);
+    expect(h.mics[0].stopped).toBe(false);
+    expect(h.link.pills.at(-1)).toBe('idle');           // the mic is open, but has delivered nothing yet
+    h.mics[0].onChunk!(quiet(0.1));
+    expect(h.link.pills.at(-1)).toBe('listening');
+    expect(h.lines.some(l => /Listening hands-free/.test(l))).toBe(true);
+  });
+  it('a second tap makes it dormant: the mic stays open, for the wake word only', async () => {
+    const h = hands();
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.tap();
+    expect(h.link.pills.at(-1)).toBe('dormant');
+    expect(h.mics[0].stopped).toBe(false);
+    expect(h.lines.some(l => /Dormant \(tapped\).*hey realtime/.test(l))).toBe(true);
+    // and a tap wakes it again
+    await h.tap();
+    h.mics[0].onChunk!(quiet(0.1));
+    expect(h.link.pills.at(-1)).toBe('listening');
+  });
+  it('the pre-open at the first key of the chord is not listening', () => {
+    const h = hands();
+    h.session.start();
+    h.session.onKey('arm');
+    h.mics[0].onChunk!(quiet(0.1));
+    expect(h.link.pills).toEqual(['idle']);
+  });
+  it('holding the hotkey is still push-to-talk, and shows Listening only while it records', async () => {
+    const h = hands({ transcripts: ['write a poem'] });
+    h.session.start();
+    h.session.onKey('down');
+    h.advance(1000);
+    h.mics[0].onChunk!(loud(1));
+    expect(h.link.pills.at(-1)).toBe('listening');
+    h.session.onKey('up');
+    await tick(); await tick();
+    expect(h.link.pills).toContain('transcribing');
+    expect(h.agent.sent).toEqual(['write a poem']);
+    expect(h.link.pills.at(-1)).toBe('working');
+    expect(h.mics[0].stopped).toBe(true);                // no hands-free: the mic closed after the request was taken
+  });
+  it('level goes to the pill about ten times a second while listening', async () => {
+    const h = hands();
+    h.session.start();
+    await h.tap();
+    h.mics[0].onChunk!(loud(0.05)); h.advance(30); h.mics[0].onChunk!(loud(0.05)); h.advance(80); h.mics[0].onChunk!(loud(0.05));
+    expect(h.link.levels).toHaveLength(2);
+    expect(h.link.levels[0]).toBeGreaterThan(0);
+    expect(Math.max(...h.link.levels)).toBeLessThanOrEqual(1);
+  });
+});
+
+describe('hands-free: what it acts on', () => {
+  it('an instruction goes to the agent; "You:" and "On it." show on the pill', async () => {
+    const h = hands({ transcripts: ['open the invoice folder'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    expect(h.agent.sent).toEqual(['open the invoice folder']);
+    expect(h.link.thread).toEqual(['You: open the invoice folder', 'On it.']);
+  });
+  it('talk that is not for realtime (a call, a song) goes dormant and is never sent', async () => {
+    const h = hands({ transcripts: ['and then she told me that she was never coming back to the city'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    expect(h.agent.sent).toEqual([]);
+    expect(h.link.pills.at(-1)).toBe('dormant');
+    expect(h.lines.some(l => /Dormant \(that was not for me\)/.test(l))).toBe(true);
+  });
+  it('a sound too short to be speech is not decoded', async () => {
+    const h = hands({ transcripts: ['open paint'] });
+    h.session.start();
+    await h.tap(); const m = h.mics[0]; m.onChunk!(quiet(0.1));
+    m.onChunk!(loud(0.1)); m.onChunk!(quiet(1)); await tick(); await tick();
+    expect(h.recognizer.transcribe).not.toHaveBeenCalled();
+  });
+  it('nothing said for the idle time: dormant', async () => {
+    const h = hands({ idleMs: 30 });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await new Promise(r => setTimeout(r, 80));
+    expect(h.link.pills.at(-1)).toBe('dormant');
+    expect(h.lines.some(l => /Dormant \(nothing said\)/.test(l))).toBe(true);
+  });
+  it('while a request runs the idle time does not end it', async () => {
+    const h = hands({ transcripts: ['open the invoice folder'], idleMs: 30 });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    await new Promise(r => setTimeout(r, 90));
+    expect(h.link.pills.at(-1)).toBe('working');
+    h.agent.settle({ ok: true, text: 'Opened the folder.' });
+    await tick(); await tick();
+    expect(h.link.thread.at(-1)).toBe('Opened the folder.');
+    await new Promise(r => setTimeout(r, 90));
+    expect(h.link.pills.at(-1)).toBe('dormant');
+  });
+  it('"hey realtime" wakes it from dormant; "hey realtime, <request>" is acted on without the gate', async () => {
+    const h = hands({ transcripts: ['hey realtime, the weather has been nice'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1)); await h.tap();
+    expect(h.link.pills.at(-1)).toBe('dormant');
+    h.wake.hit = true;
+    h.mics[0].onChunk!(quiet(0.1));
+    expect(h.link.pills.at(-1)).toBe('listening');
+    expect(h.wake.fed).toBeGreaterThan(0);
+    await h.say();
+    expect(h.agent.sent).toEqual(['the weather has been nice']);
+  });
+  it('dormant ignores everything said: no decoding, no request', async () => {
+    const h = hands({ transcripts: ['open paint'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1)); await h.tap();
+    await h.say();
+    expect(h.recognizer.transcribe).not.toHaveBeenCalled();
+    expect(h.agent.sent).toEqual([]);
+  });
+  it('"stop" aborts, even hands-free', async () => {
+    const h = hands({ transcripts: ['write a long report', 'stop'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say(); await h.say();
+    expect(h.agent.aborted).toBe(1);
+  });
+});
+
+describe('media: dormant when our action starts audio', () => {
+  it('the play, next and previous keys', async () => {
+    const media: ToolCaller = { async call() { return { ok: true, text: 'ok' }; } };
+    for (const [said, done] of [['play', 'Played.'], ['next song', 'Next track.'], ['previous track', 'Previous track.']]) {
+      const h = hands({ transcripts: [said], media });
+      h.session.start();
+      await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+      await h.say();
+      expect(h.link.pills.at(-1)).toBe('dormant');
+      expect(h.lines.some(l => /Dormant \(media is playing\)/.test(l))).toBe(true);
+      expect(h.link.thread).toContain(done);
+    }
+  });
+  it('pause does not', async () => {
+    const media: ToolCaller = { async call() { return { ok: true, text: 'ok' }; } };
+    const h = hands({ transcripts: ['pause'], media });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    expect(h.link.pills.at(-1)).toBe('listening');
+  });
+  it('an agent task that was a play request: dormant once it is done', async () => {
+    const h = hands({ transcripts: ['play some jazz on youtube'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    expect(h.link.pills.at(-1)).toBe('working');
+    h.agent.settle({ ok: true, text: 'Playing jazz.' });
+    await tick(); await tick();
+    expect(h.link.pills.at(-1)).toBe('dormant');
+  });
+});
+
+describe('cards answered by voice', () => {
+  const card: CardInfo = { id: 7, message: 'Send this email to Dana?', choices: ['Yes, send it', "No, don't"] };
+  it('"yes" approves, said hands-free, and is not sent to the agent', async () => {
+    const h = hands({ transcripts: ['yes'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    h.link.onCard!(card);
+    await h.say();
+    expect(h.link.answers).toEqual([[7, { choice: 0 }]]);
+    expect(h.agent.sent).toEqual([]);
+    expect(h.lines.some(l => /^Question: Send this email to Dana\?/.test(l))).toBe(true);
+    expect(h.lines).toContain('Answered: Yes, send it');
+  });
+  it('held push-to-talk answers it too', async () => {
+    const h = hands({ transcripts: ['no'] });
+    h.session.start();
+    h.link.onCard!(card);
+    h.session.onKey('down'); h.advance(1000); h.mics.at(-1)!.onChunk!(loud(1)); h.session.onKey('up');
+    await tick(); await tick();
+    expect(h.link.answers).toEqual([[7, { choice: 1 }]]);
+  });
+  it('something else is not an answer: said once what to say, the card stays open, nothing goes to the agent', async () => {
+    const h = hands({ transcripts: ['mumble mumble', 'maybe later'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    h.link.onCard!(card);
+    await h.say(); await h.say();
+    expect(h.link.answers).toEqual([]);
+    expect(h.agent.sent).toEqual([]);
+    expect(h.lines.filter(l => /I did not catch which/.test(l))).toHaveLength(1);
+    expect(h.link.pills.at(-1)).not.toBe('dormant');
+  });
+  it('a card while push-to-talk only: hands-free is on just for the answer, then off', async () => {
+    const h = hands({ transcripts: ['the second one'] });
+    h.session.start();
+    h.link.onCard!({ id: 9, message: 'Which one?', choices: ['Adele', 'Skyfall'] });
+    expect(h.mics).toHaveLength(1);
+    h.mics[0].onChunk!(quiet(0.1));
+    expect(h.link.pills.at(-1)).toBe('listening');
+    await h.say();
+    expect(h.link.answers).toEqual([[9, { choice: 1 }]]);
+    h.link.onCardEnd!(9);
+    expect(h.mics[0].stopped).toBe(true);
+    expect(h.link.pills.at(-1)).toBe('idle');
+  });
+  it('a card wakes it from dormant', async () => {
+    const h = hands();
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1)); await h.tap();
+    h.link.onCard!(card);
+    h.mics[0].onChunk!(quiet(0.1));
+    expect(h.link.pills.at(-1)).toBe('listening');
+  });
+});
+
+describe('the thread under the pill', () => {
+  it('a step from clawdcursor shows in at most four words; the done line carries the result and the certainty', async () => {
+    const certainty = { reset() {}, describe: () => 'certainty 95%' };
+    const r = hands({ transcripts: ['open paint'], certainty });
+    const link = r.link;
+    r.session.start();
+    r.session.onKey('down'); r.advance(1000); r.mics[0].onChunk!(loud(1)); r.session.onKey('up');
+    await tick(); await tick();
+    link.onStep!('Typing in Microsoft Edge right now');
+    expect(link.thread.at(-1)).toBe('Typing in Microsoft Edge');
+    r.agent.settle({ ok: true, text: "Opened Paint.\nNo upgrade banner." });
+    await tick(); await tick();
+    expect(link.thread.at(-1)).toBe('Opened Paint. No upgrade banner. (certainty 95%)');
+  });
+  it('without a link nothing is drawn and push-to-talk is as before', async () => {
+    const r = rig({ transcripts: ['open paint'] });
+    await r.speak(0.5);
+    expect(r.agent.sent).toEqual(['open paint']);
   });
 });
