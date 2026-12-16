@@ -20,6 +20,18 @@ describe('cli wiring', () => {
     expect(addons.runVoiceCommand).toHaveBeenCalledWith({ agent: 'codex', hotkey: 'Ctrl+Shift+F9', saveAudio: 'd', yes: true, instant: true });
     expect(exit).toHaveBeenCalledWith(0);
   });
+  it('`clawdcursor` alone in a terminal starts realtime', async () => {
+    process.argv = ['node', 'cli.js'];
+    const tty = (s: NodeJS.ReadStream | NodeJS.WriteStream, v: boolean) => Object.defineProperty(s, 'isTTY', { value: v, configurable: true });
+    const was = [process.stdin.isTTY, process.stdout.isTTY];
+    tty(process.stdin, true); tty(process.stdout, true);
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    try {
+      await import('../surface/cli');
+      await vi.waitFor(() => expect(exit).toHaveBeenCalled());
+      expect(addons.runVoiceCommand).toHaveBeenCalledWith({ instant: true });
+    } finally { tty(process.stdin, !!was[0]); tty(process.stdout, !!was[1]); }
+  });
   it('`realtime --model opus` passes the model', async () => {
     process.argv = ['node', 'cli.js', 'realtime', '--model', 'opus'];
     const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);

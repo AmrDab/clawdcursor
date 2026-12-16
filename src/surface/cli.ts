@@ -74,7 +74,7 @@ import { e } from './format';
 
 // ── Single-instance pidfile lock ─────────────────────────────────────────────
 import { daemonPortForClient, sweepAllLocks, DAEMON_LOCK } from './pidfile';
-import { userArgs, parsePort } from './argv';
+import { userArgs, parsePort, withDefaultCommand } from './argv';
 import { setTelemetryEnabled, offReason, telemetryStatusText, STATE_FILE as TELEMETRY_FILE } from '../core/observability/telemetry';
 
 const program = new Command();
@@ -105,7 +105,9 @@ program
   .version(VERSION)
   .addHelpText('before', [
     'Start here:',
-    '  clawdcursor doctor          check and set up',
+    '  clawdcursor                 talk to your computer: hold a key, speak, release (realtime)',
+    '  clawdcursor doctor          check and set up (also: the realtime agent and model)',
+    '  clawdcursor hotkey          choose the keys you hold to talk',
     '  clawdcursor agent           run, with a live log of every action',
     '  clawdcursor task "<task>"   test an agent',
     '',
@@ -597,4 +599,4 @@ program
 
 // Explicit user args: commander's Electron auto-detection misreads argv in a
 // packaged Electron host (Claude Desktop's extension runtime) — see argv.ts.
-program.parse(userArgs(process.argv, __filename), { from: 'user' });
+program.parse(withDefaultCommand(userArgs(process.argv, __filename), process.stdin.isTTY === true && process.stdout.isTTY === true), { from: 'user' });
