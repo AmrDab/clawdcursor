@@ -1802,6 +1802,13 @@ const LINUX_SPECIAL_KEYS: Record<string, Key> = {
   'numlock': Key.NumLock,
   'scrolllock': Key.ScrollLock,
   'pause': Key.Pause,
+  // Media keys, by the names keys.ts accepts (this table is read without normalizing)
+  'audioplay': Key.AudioPlay, 'playpause': Key.AudioPlay, 'play_pause': Key.AudioPlay, 'media_play_pause': Key.AudioPlay,
+  'audionext': Key.AudioNext, 'nexttrack': Key.AudioNext, 'next_track': Key.AudioNext, 'medianext': Key.AudioNext,
+  'audioprev': Key.AudioPrev, 'prevtrack': Key.AudioPrev, 'previoustrack': Key.AudioPrev, 'mediaprev': Key.AudioPrev,
+  'audiomute': Key.AudioMute, 'mute': Key.AudioMute, 'volumemute': Key.AudioMute,
+  'audiovolup': Key.AudioVolUp, 'volumeup': Key.AudioVolUp, 'volume_up': Key.AudioVolUp,
+  'audiovoldown': Key.AudioVolDown, 'volumedown': Key.AudioVolDown, 'volume_down': Key.AudioVolDown,
   'print': Key.Print,
   'menu': Key.Menu,
   'f1': Key.F1, 'f2': Key.F2, 'f3': Key.F3, 'f4': Key.F4,

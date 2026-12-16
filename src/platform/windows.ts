@@ -1925,6 +1925,10 @@ const WIN_KEY_MAP: Record<string, Key> = {
   up: Key.Up, Up: Key.Up,
   down: Key.Down, Down: Key.Down,
 
+  // Media keys (keys.ts names)
+  AudioPlay: Key.AudioPlay, AudioNext: Key.AudioNext, AudioPrev: Key.AudioPrev,
+  AudioMute: Key.AudioMute, AudioVolUp: Key.AudioVolUp, AudioVolDown: Key.AudioVolDown,
+
   // F-keys
   f1: Key.F1, F1: Key.F1, f2: Key.F2, F2: Key.F2, f3: Key.F3, F3: Key.F3,
   f4: Key.F4, F4: Key.F4, f5: Key.F5, F5: Key.F5, f6: Key.F6, F6: Key.F6,
