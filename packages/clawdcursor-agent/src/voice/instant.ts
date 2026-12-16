@@ -63,8 +63,12 @@ function words(text: string): string[] | null {
 /** The request without "please", "can you" and the like at its two ends, in the speaker's own case. */
 function core(text: string): string {
   let t = text.trim().replace(/[.!?\s]+$/, '');
+  // "uh" and "um" anywhere ("open uh chrome") are noise, not words.
+  t = t.replace(/(^|\s)(?:u+h+m*|u+m+|erm+|e+r+m+)\b[,.]?(?=\s|$)/gi, ' ').replace(/\s+/g, ' ').trim();
   for (;;) {
     const before = t;
+    // Fillers and the wake phrase at the front ("Okay, um pause", "Great play", "Hey realtime, open paint").
+    t = t.replace(/^(?:(?:hey|hi|okay|ok)[\s,.]+real[\s-]?time|(?:in\s+)?real[\s-]?time(?=\s*[,.])|okay|ok|so|alright|all right|great|now|well|hey|hi)\b[\s,.!?-]*/i, '');
     t = t.replace(/^(?:hey\s+)?(?:please|kindly|(?:can|could|would|will)\s+you(?:\s+please)?|i\s+(?:want|need|would\s+like)\s+you\s+to)\s*,?\s+/i, '');
     t = t.replace(/\s*,?\s+(?:please|for me|thanks|thank you)$/i, '');
     if (t === before) break;
