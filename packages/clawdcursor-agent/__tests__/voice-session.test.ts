@@ -10,6 +10,7 @@ vi.mock('fs', async importOriginal => {
 import type { AgentReply, VoiceAgent } from '../src/voice/agent';
 import { SAMPLE_RATE, floatsOf, type Hook, type Mic } from '../src/voice/engine';
 import { MAX_SECONDS, MIN_SECONDS, VoiceSession, isStopWord } from '../src/voice/session';
+import { Certainty } from '../src/voice/certainty';
 import type { ToolCaller } from '../src/voice/instant-runner';
 import { wavBytes } from '../src/voice/wav';
 
@@ -546,6 +547,16 @@ describe('instant commands', () => {
 });
 
 describe('certainty in the Done line', () => {
+  it('a failed instant attempt does not count against the agent that then does the task (open handshake)', async () => {
+    const c = new Certainty();
+    const failing: ToolCaller = { async call(tool, args) { c.record({ tool, args }, 'No window.\n[failed]', true); return { ok: false, text: 'No window.' }; } };
+    const r = rig({ transcripts: ['open handshake'], instant: failing, certainty: c });
+    await r.speak(1); await tick();
+    expect(r.agent.sent.length).toBe(1);
+    r.agent.settle({ ok: true, text: 'opened' });
+    await tick();
+    expect(r.lines.at(-1)).toMatch(/^Done in \d+\.\d s: opened$/);   // fresh record: nothing done by the agent, so no certainty
+  });
   const meter = (text: string) => { const resets: number[] = []; return { resets, c: { reset() { resets.push(1); }, describe: () => text } }; };
 
   it('the agent\'s Done line carries the bridge\'s certainty, not the agent\'s words', async () => {
