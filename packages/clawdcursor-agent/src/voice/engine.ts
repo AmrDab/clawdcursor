@@ -23,7 +23,6 @@ interface MicStream { on(ev: string, fn: (...a: any[]) => void): unknown; stop()
 interface UiohookModule { uIOhook: { on(ev: string, fn: (e: any) => void): unknown; removeAllListeners(ev?: string): unknown; start(): void; stop(): void; keyTap(key: number, modifiers?: number[]): void }; UiohookKey: KeyMap }
 interface SherpaModule {
   OfflineRecognizer: new (c: unknown) => { createStream(): { acceptWaveform(w: { sampleRate: number; samples: Float32Array }): void }; decodeAsync(s: unknown): Promise<{ text: string }> };
-  Vad: new (c: unknown, bufferSeconds: number) => { acceptWaveform(s: Float32Array): void; flush(): void; isEmpty(): boolean; front(): { samples: Float32Array }; pop(): void; clear(): void };
 }
 
 export type Requirer = (id: string) => unknown;
@@ -70,7 +69,10 @@ export function createHook(req: Requirer, hotkeySpec: string, platform: string =
   };
 }
 
-/** Silero VAD over the whole recording (its speech segments joined), then Parakeet. Both models are loaded once, here. */
+/**
+ * Parakeet over the whole recording. Holding the hotkey already marks where speech starts and stops, so no voice detector
+ * runs first (the one that did cut good speech to nothing in the first live test). Silence comes back as ''.
+ */
 export function createRecognizer(req: Requirer, m: ModelPaths): Recognizer {
   const sherpa = req('sherpa-onnx-node') as SherpaModule;
   const recognizer = new sherpa.OfflineRecognizer({
@@ -80,24 +82,11 @@ export function createRecognizer(req: Requirer, m: ModelPaths): Recognizer {
       tokens: m.tokens, numThreads: 2, provider: 'cpu', debug: 0, modelType: 'nemo_transducer',
     },
   });
-  const vad = new sherpa.Vad({
-    sileroVad: { model: m.vad, threshold: 0.5, minSilenceDuration: 0.5, minSpeechDuration: 0.25, windowSize: 512 },
-    sampleRate: SAMPLE_RATE, numThreads: 1, debug: false,
-  }, 90);   // a buffer longer than the 60 s recording cap
   return {
     async transcribe(samples) {
-      vad.clear();
-      vad.acceptWaveform(samples);
-      vad.flush();
-      const parts: Float32Array[] = [];
-      while (!vad.isEmpty()) { parts.push(vad.front().samples); vad.pop(); }
-      vad.clear();
-      if (!parts.length) return '';
-      const speech = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
-      let at = 0;
-      for (const p of parts) { speech.set(p, at); at += p.length; }
+      if (!samples.length) return '';
       const stream = recognizer.createStream();
-      stream.acceptWaveform({ sampleRate: SAMPLE_RATE, samples: speech });
+      stream.acceptWaveform({ sampleRate: SAMPLE_RATE, samples });
       const r = await recognizer.decodeAsync(stream);
       return (r.text ?? '').trim();
     },

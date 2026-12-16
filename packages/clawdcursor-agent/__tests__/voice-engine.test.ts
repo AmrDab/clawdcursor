@@ -5,43 +5,37 @@ import { createHook, createMicFactory, createRecognizer } from '../src/voice/eng
 const models = { encoder: 'e.onnx', decoder: 'd.onnx', joiner: 'j.onnx', tokens: 't.txt', vad: 'v.onnx' };
 
 describe('recognizer (sherpa-onnx faked)', () => {
-  function fakeSherpa(segments: number[][], text = 'open notepad') {
+  function fakeSherpa(text = 'open notepad') {
     const decoded: Float32Array[] = [];
-    const queue = segments.map(s => Float32Array.from(s));
     const configs: unknown[] = [];
     class OfflineRecognizer {
       constructor(c: unknown) { configs.push(c); }
       createStream() { const st = { samples: new Float32Array(0), acceptWaveform: (w: { samples: Float32Array }) => { st.samples = w.samples; } }; return st; }
       async decodeAsync(s: { samples: Float32Array }) { decoded.push(s.samples); return { text: ` ${text} ` }; }
     }
-    class Vad {
-      constructor(c: unknown) { configs.push(c); }
-      acceptWaveform() {} flush() {} clear() {}
-      isEmpty() { return queue.length === 0; }
-      front() { return { samples: queue[0] }; }
-      pop() { queue.shift(); }
-    }
-    return { mod: { OfflineRecognizer, Vad }, decoded, configs };
+    return { mod: { OfflineRecognizer }, decoded, configs };
   }
 
-  it('loads Parakeet as a NeMo transducer and Silero from the model paths', () => {
-    const f = fakeSherpa([]);
+  it('loads Parakeet as a NeMo transducer from the model paths, and no voice detector', () => {
+    const f = fakeSherpa();
     createRecognizer(() => f.mod, models);
+    expect(f.configs).toHaveLength(1);
     expect(f.configs[0]).toMatchObject({ modelConfig: { transducer: { encoder: 'e.onnx', decoder: 'd.onnx', joiner: 'j.onnx' }, tokens: 't.txt', modelType: 'nemo_transducer' } });
-    expect(f.configs[1]).toMatchObject({ sileroVad: { model: 'v.onnx' }, sampleRate: 16000 });
   });
-  it('joins the speech segments the voice detector found and decodes them once; trims the text', async () => {
-    const f = fakeSherpa([[1, 2], [3]]);
+  it('decodes the whole recording once and trims the text', async () => {
+    const f = fakeSherpa();
     const r = createRecognizer(() => f.mod, models);
-    expect(await r.transcribe(new Float32Array(16000))).toBe('open notepad');
+    const audio = Float32Array.from([0, 0.1, -0.2, 0]);
+    expect(await r.transcribe(audio)).toBe('open notepad');
     expect(f.decoded).toHaveLength(1);
-    expect(Array.from(f.decoded[0])).toEqual([1, 2, 3]);
+    expect(Array.from(f.decoded[0])).toEqual(Array.from(audio));
   });
-  it('returns "" without decoding when there is no speech', async () => {
-    const f = fakeSherpa([]);
+  it('returns "" for silence (the model returns no text) and for an empty recording without decoding', async () => {
+    const f = fakeSherpa('');
     const r = createRecognizer(() => f.mod, models);
     expect(await r.transcribe(new Float32Array(16000))).toBe('');
-    expect(f.decoded).toHaveLength(0);
+    expect(await r.transcribe(new Float32Array(0))).toBe('');
+    expect(f.decoded).toHaveLength(1);
   });
 });
 
