@@ -169,7 +169,7 @@ export function parseChoiceLine(line: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
-const psArgs = (script: string, extra: string[] = []) =>
+export const psArgs = (script: string, extra: string[] = []) =>
   ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script, ...extra];
 
 const OVERLAY_OS = new Set(['win32', 'darwin', 'linux']);

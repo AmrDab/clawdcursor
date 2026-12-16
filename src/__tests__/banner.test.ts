@@ -864,7 +864,7 @@ describe('the full-screen glow is the foreground-mode drawer only', () => {
     expect((ps.match(/\$form\.KeepOnTop\(\)/g) ?? []).length).toBe(2);   // the running and the paused timer
     // Dragging: by hand with the mouse, on the body only; the position is kept, on screen, instead of top-centre.
     expect(ps).toContain('function Enable-Drag(');
-    expect(ps).toContain('foreach ($c in @($form, $dot, $mic, $brand, $track, $activity, $elapsed)) { Enable-Drag $c }');
+    expect(ps).toContain('foreach ($c in @($form, $dot, $micIcon, $brand, $track, $activity, $elapsed)) { Enable-Drag $c }');
     expect(ps).toContain('foreach ($c in @($form, $dot, $title, $msg)) { Enable-Drag $c }');
     expect(ps).not.toMatch(/Enable-Drag \$(stop|yes|no|send|reply)/);
     expect(ps).toContain('if ($script:userPos) { $at = Get-OnScreen $script:userPos $f }');

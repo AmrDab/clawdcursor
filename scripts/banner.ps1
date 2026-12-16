@@ -782,9 +782,9 @@ $hold.Add_Click({ [Console]::Out.WriteLine([string]$hold.Tag); [Console]::Out.Fl
 
 # clawdcursor realtime (MIC / LEVEL / LINES on stdin): a mic in the orb's place, a text for each state, and the thread of the
 # last lines under the pill. Until the first MIC line ($script:mic is null) the pill is exactly the one above.
-$mic = New-Object MicIcon
-$mic.BackColor = $form.BackColor
-$mic.Visible = $false
+$micIcon = New-Object MicIcon
+$micIcon.BackColor = $form.BackColor
+$micIcon.Visible = $false
 $script:mic = $null
 $script:workText = if ($env:CLAWD_BANNER_ACTIVITY) { [string]$env:CLAWD_BANNER_ACTIVITY } else { 'Working' }
 $script:threadRows = @()
@@ -792,16 +792,16 @@ $script:rowH = 18
 $trackDefault = $track.Width
 $dormantText = "Dormant $([char]0x00B7) say 'hey realtime'"
 $trackDormant = [System.Windows.Forms.TextRenderer]::MeasureText($dormantText, $activity.Font).Width
-$form.Controls.Add($mic)
+$form.Controls.Add($micIcon)
 
 function Update-Layout {
     $busy = ($null -eq $script:mic) -or ($script:mic -eq 'working')   # the clock and Pause belong to work in progress
-    $dot.Visible = $busy; $mic.Visible = -not $busy
+    $dot.Visible = $busy; $micIcon.Visible = -not $busy
     $elapsed.Visible = $busy; $hold.Visible = $busy
     $x = 12
     $dot.Location = New-Object System.Drawing.Point(($x - 2), 9)
-    $mic.Location = New-Object System.Drawing.Point(($x - 2), 9)
-    $x += $(if ($busy) { $dot.Width } else { $mic.Width }) + 2
+    $micIcon.Location = New-Object System.Drawing.Point(($x - 2), 9)
+    $x += $(if ($busy) { $dot.Width } else { $micIcon.Width }) + 2
     $brand.Location = New-Object System.Drawing.Point($x, 11);        $x += $brand.PreferredWidth + 4
     $track.Location = New-Object System.Drawing.Point($x, 10);        $x += $track.Width + 6
     if ($busy) { $elapsed.Location = New-Object System.Drawing.Point($x, 11); $x += $elapsed.Width + 10 }
@@ -832,11 +832,11 @@ function Set-MicState([string]$state) {
     $script:mic = $state
     $track.Width = if ($state -eq 'dormant') { $trackDormant } else { $trackDefault }
     switch ($state) {
-        'idle'         { $mic.Set($false, $false); Set-Activity '' }
-        'listening'    { $mic.Set($true, $true);   Set-Activity 'Listening' }
-        'transcribing' { $mic.Set($true, $false);  Set-Activity ('Transcribing' + [char]0x2026) }
-        'dormant'      { $mic.Set($false, $false); Set-Activity $dormantText }
-        'working'      { $mic.Set($false, $false); Set-Activity $script:workText; $clock.Restart() }
+        'idle'         { $micIcon.Set($false, $false); Set-Activity '' }
+        'listening'    { $micIcon.Set($true, $true);   Set-Activity 'Listening' }
+        'transcribing' { $micIcon.Set($true, $false);  Set-Activity ('Transcribing' + [char]0x2026) }
+        'dormant'      { $micIcon.Set($false, $false); Set-Activity $dormantText }
+        'working'      { $micIcon.Set($false, $false); Set-Activity $script:workText; $clock.Restart() }
     }
     Update-Layout
 }
@@ -867,7 +867,7 @@ $form.add_ActivityChanged([Action[string]]{
     if ($null -eq $script:mic -or $script:mic -eq 'working') { Set-Activity $t; Update-Layout }
 })
 $form.add_MicChanged([Action[string]]{ param($s) Set-MicState $s })
-$form.add_LevelChanged([Action[double]]{ param($v) $mic.Level = $v })
+$form.add_LevelChanged([Action[double]]{ param($v) $micIcon.Level = $v })
 $form.add_LinesChanged([Action[string]]{ param($j) Set-Thread $j })
 $form.add_OrbChanged([Action[string]]{ param($s) $dot.State = $s })
 $form.add_HeldChanged([Action[bool]]{
@@ -892,8 +892,8 @@ $marquee.Start()
 $stopHandler = { Send-Line 'BANNER_STOP' }
 $stop.Add_Click($stopHandler)
 $form.Add_MouseDoubleClick($stopHandler)
-foreach ($c in @($dot, $mic, $brand, $track, $activity, $elapsed)) { $c.Add_MouseDoubleClick($stopHandler) }
+foreach ($c in @($dot, $micIcon, $brand, $track, $activity, $elapsed)) { $c.Add_MouseDoubleClick($stopHandler) }
 
-foreach ($c in @($form, $dot, $mic, $brand, $track, $activity, $elapsed)) { Enable-Drag $c }
+foreach ($c in @($form, $dot, $micIcon, $brand, $track, $activity, $elapsed)) { Enable-Drag $c }
 $form.Add_Shown({ $form.StartStdinCommands() })
 [System.Windows.Forms.Application]::Run($form)
