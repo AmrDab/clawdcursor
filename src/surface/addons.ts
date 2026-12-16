@@ -1,6 +1,6 @@
 /**
  * Optional developer add-ons, downloaded on demand and only after asking:
- *   clawdcursor-agent   `clawdcursor task` (a test agent with clawdcursor as its only tool), `clawdcursor logs` and `clawdcursor voice`
+ *   clawdcursor-agent   `clawdcursor task` (a test agent with clawdcursor as its only tool), `clawdcursor logs` and `clawdcursor realtime`
  *   clawdcursor-doctor  `clawdcursor doctor --setup` (sets that test agent up)
  * They live in ~/.clawdcursor/addons (npm install --prefix there) and must be the same version as core: a different
  * one is offered as an update the same way. Nothing is downloaded without a yes (or --yes); with no terminal to ask in,
@@ -182,10 +182,10 @@ export async function runLogsCommand(opts: { follow?: boolean; session?: string;
   return load<AgentAddon>(AGENT_ADDON).runLogs(opts, coreContext());
 }
 
-/** `clawdcursor voice`: push-to-talk, transcribed offline, handed to the person's own agent CLI. The add-on installs its own speech packages and models, asking first. */
+/** `clawdcursor realtime`: push-to-talk, transcribed offline, handed to the person's own agent CLI. The add-on installs its own speech packages and models, asking first. */
 export async function runVoiceCommand(opts: { agent?: string; hotkey?: string; saveAudio?: string; yes?: boolean }): Promise<number> {
   if (!hasConsent()) { DEFAULT_DEPS.out(CONSENT_FIRST); return 1; }
-  const ready = await ensureAddons([AGENT_ADDON], '`clawdcursor voice`', { preApproved: opts.yes });
+  const ready = await ensureAddons([AGENT_ADDON], '`clawdcursor realtime`', { preApproved: opts.yes });
   if (ready !== 'ready') return ready;
   const r = await load<AgentAddon>(AGENT_ADDON).runVoice(opts, coreContext());
   return r.exitCode;

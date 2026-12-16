@@ -1,5 +1,5 @@
 /**
- * `clawdcursor voice`: hold a hotkey, speak, release. The speech is transcribed offline (Parakeet via sherpa-onnx) and the
+ * `clawdcursor realtime`: hold a hotkey, speak, release. The speech is transcribed offline (Parakeet via sherpa-onnx) and the
  * text goes to the person's own Claude Code or Codex, which acts on the desktop through clawdcursor; clawdcursor's
  * on-screen pill shows the work. No spoken reply, no cloud speech API, no key. Exit: 0 on Ctrl+C, 1 when it cannot start.
  */
@@ -9,6 +9,7 @@ import { createAgent, pickAgent, type VoiceAgent } from './agent';
 import { createHook, createMicFactory, createRecognizer, depsRequire, type Hook, type Mic, type Recognizer } from './engine';
 import { defaultHotkey, describeHotkey, parseHotkey } from './hotkey';
 import { modelPaths } from './models';
+import { createHandoff, sweepStaleHandoffs } from './handoff';
 import { VoiceSession } from './session';
 import { defaultSetupDeps, ensureVoiceModels, ensureVoicePackages, unsupportedReason, type SetupDeps } from './setup';
 
@@ -71,14 +72,15 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
     agent = d.newAgent(picked.agent, picked.cli, ctx);
     warm = agent.warm?.() ?? Promise.resolve({ ok: true });
     const native = d.load(ctx.dataDir, describeSpec(hotkey), modelPaths(ctx.dataDir));
-    session = new VoiceSession({ ...native, agent, out, saveAudio: opts.saveAudio });
+    sweepStaleHandoffs(ctx.dataDir);
+    session = new VoiceSession({ ...native, agent, out, saveAudio: opts.saveAudio, handoff: createHandoff(ctx.dataDir, agent.runId) });
     const warmed = await warm;
     if (!warmed.ok) { session.shutdown(); return fail(`Could not start ${picked.agent}: ${warmed.note ?? 'it exited'}`); }
     session.start();   // the hotkey is live only now: Ready means the model and the agent are both up
     note = warmed.note;
   } catch (e) {
     agent?.close();
-    return fail(`Could not start voice: ${(e as Error).message}${setup.platform === 'darwin' ? ' (macOS: allow the Microphone and Input Monitoring for your terminal; see docs/voice.md.)' : ''}`);
+    return fail(`Could not start voice: ${(e as Error).message}${setup.platform === 'darwin' ? ' (macOS: allow the Microphone and Input Monitoring for your terminal; see docs/realtime.md.)' : ''}`);
   }
 
   const label = describeHotkey(hotkey, setup.platform);

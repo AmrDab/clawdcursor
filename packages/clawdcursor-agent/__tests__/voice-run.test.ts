@@ -47,7 +47,7 @@ function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: bo
   return { dataDir, lines, events, deps, load, newAgent, cleanup: () => fs.rmSync(dataDir, { recursive: true, force: true }) };
 }
 
-describe('clawdcursor voice', () => {
+describe('clawdcursor realtime', () => {
   it('prints one ready line with the hotkey, runs until quit, and releases hook and agent', async () => {
     const r = rig();
     const res = await runVoice({}, ctx(r.dataDir), r.deps);

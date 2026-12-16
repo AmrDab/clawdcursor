@@ -1,9 +1,9 @@
-# clawdcursor voice
+# clawdcursor realtime
 
 Hold a key, say what you want done, let go. Your own AI agent (Claude Code or Codex) does it on your desktop through clawdcursor.
 
 ```
-clawdcursor voice
+clawdcursor realtime
 ```
 
 The speech is turned into text on your computer by an open-source model (NVIDIA Parakeet, run with sherpa-onnx). The text is handed to your agent, which carries it out with clawdcursor, and clawdcursor's on-screen pill shows the work as it happens. There is no spoken reply, no cloud speech service, no API key and no cost beyond your agent's own subscription.
@@ -12,20 +12,20 @@ The speech is turned into text on your computer by an open-source model (NVIDIA 
 
 - **Claude Code or Codex**, installed and signed in. When both are installed, Claude Code is used; `--agent codex` picks Codex.
 - **A microphone.**
-- **A one-time download of about 640 MB** for the speech model (it is 488 MB to download and about 640 MB once unpacked), plus three small npm packages for the speech engine, microphone and keyboard hook. `clawdcursor voice` asks before downloading anything, and prints the exact command when there is no terminal to ask in. Pass `--yes` to skip the questions.
+- **A one-time download of about 640 MB** for the speech model (it is 488 MB to download and about 640 MB once unpacked), plus three small npm packages for the speech engine, microphone and keyboard hook. `clawdcursor realtime` asks before downloading anything, and prints the exact command when there is no terminal to ask in. Pass `--yes` to skip the questions.
 - Windows (x64 or ARM64), macOS on Apple silicon, or Linux (x64 or ARM64, an X11 session). macOS on Intel is not supported: the microphone package has no build for it.
 - `clawdcursor consent` done once, as for any agent that drives the desktop.
 
-Nothing is installed globally. The packages go into `~/.clawdcursor/voice/deps` and the models into `~/.clawdcursor/voice/models`; delete `~/.clawdcursor/voice` to remove them.
+Nothing is installed globally. The packages go into `~/.clawdcursor/voice/deps` and the model into `~/.clawdcursor/voice/models`; delete `~/.clawdcursor/voice` to remove them.
 
 ## Use it
 
 ```
-clawdcursor voice
+clawdcursor realtime
 Ready (claude): hold Ctrl+Win to talk, release to send. Escape while held, or saying "stop", cancels. Ctrl+C to quit.
 ```
 
-`clawdcursor voice` starts your agent and loads the speech model first, in parallel, and prints Ready only when both are up, so the first request does not pay for the agent starting (no request is sent to the model until you speak). Hold the hotkey, speak, release. The transcript is printed in the terminal (`You: ...  (0.4 s)`, the time from release to text), the request goes to the agent, and the agent's one-line result is printed when it finishes (`Done in 12.3 s: ...`).
+`clawdcursor realtime` starts your agent and loads the speech model first, in parallel, and prints Ready once the model is loaded and the agent process has stayed up, so the first request does not pay for the agent starting (no request is sent to the model until you speak). Hold the hotkey, speak, release. The transcript is printed in the terminal (`You: ...  (0.4 s)`, the time from release to text), the request goes to the agent, and the agent's one-line result is printed when it finishes (`Done in 12.3 s: ...`).
 
 - **Follow-ups work.** With Claude Code every request goes to one long-running conversation, so "now the second one" refers to what you just did. Codex takes one prompt per run, so with Codex each request starts a new run and has no memory of the last one; the ready line says so.
 - **One request at a time.** If you hold the hotkey while a request is running, your next request is recorded and queued (`queued`), then runs when the first one finishes.
@@ -41,11 +41,11 @@ Ready (claude): hold Ctrl+Win to talk, release to send. Escape while held, or sa
 | `--save-audio <dir>` | Debugging only: also write each recording to `<dir>` as a WAV file. By default no audio is saved. |
 | `--yes` | Download the add-on, packages and model without asking. |
 
-The hotkey is only observed, not swallowed: the key press also reaches the program that has focus. That is why the default is held modifiers alone: a chord such as Ctrl+Win types nothing, and some apps already own combinations like Ctrl+Alt+Space (the Claude desktop app does). While you hold a modifier-only chord, pressing any other key (for example Windows' own Ctrl+Win+D) abandons the recording without sending it, and Shift or Alt held as well are ignored. `clawdcursor voice` sends no keys of its own while you hold the chord.
+The hotkey is only observed, not swallowed: the key press also reaches the program that has focus. That is why the default is held modifiers alone: a chord such as Ctrl+Win types nothing, and some apps already own combinations like Ctrl+Alt+Space (the Claude desktop app does). While you hold a modifier-only chord, pressing any other key (for example Windows' own Ctrl+Win+D) abandons the recording without sending it, and Shift or Alt held as well are ignored. `clawdcursor realtime` sends no keys of its own while you hold the chord.
 
 ## How to stop
 
-- **Quit voice:** Ctrl+C in the terminal. This kills the agent process it started and releases the microphone and keyboard hook.
+- **Quit realtime:** Ctrl+C in the terminal. This kills the agent process it started and releases the microphone and keyboard hook.
 - **Stop what the agent is doing:** hold the hotkey and press **Escape**, or say just "stop" or "cancel". The running request is killed and anything queued is dropped; the next request starts a fresh agent conversation.
 - **Stop clawdcursor itself:** `clawdcursor stop`, as always.
 
@@ -55,16 +55,20 @@ Speech never approves anything. Anything ambiguous or irreversible (sending, del
 
 The agent has clawdcursor as its only tool, as with `clawdcursor task`: none of your other MCP servers, plugins, skills or settings are loaded, and it starts in an empty temporary folder.
 
+## Hand-off
+
+clawdcursor waits a few seconds after you last touched the keyboard or mouse before it takes the foreground. So that the key press you just used to talk does not count, `clawdcursor realtime` writes a small stamp (`~/.clawdcursor/run/handoff-<run id>.json`) when you release the hotkey, and clawdcursor ignores input up to that moment plus 300 ms, for the agent this command started only. Anything you type or click after that still makes it wait as usual. The stamp is deleted when you quit.
+
 ## Privacy
 
-- Speech recognition runs entirely on your computer. Audio never leaves it, and nothing in `clawdcursor voice` listens on the network.
+- Speech recognition runs entirely on your computer. Audio never leaves it, and nothing in `clawdcursor realtime` listens on the network.
 - Audio is held in memory only while you hold the key and is not saved (unless you pass `--save-audio`). The microphone is open only while the hotkey is held.
 - The only network use is the one-time download of the packages (npm) and the model (GitHub), after you say yes. The model is checked against its published size and SHA-256.
 - The **text** of your request goes to your own agent (Claude Code or Codex), under that product's own terms, like anything you type to it.
 
 ## macOS permissions
 
-clawdcursor already needs Accessibility (see [MACOS-SETUP.md](MACOS-SETUP.md)). `clawdcursor voice` also needs, for the app you run it from (Terminal, iTerm, VS Code and so on):
+clawdcursor already needs Accessibility (see [MACOS-SETUP.md](MACOS-SETUP.md)). `clawdcursor realtime` also needs, for the app you run it from (Terminal, iTerm, VS Code and so on):
 
 - **Microphone.** macOS asks the first time the microphone opens (first time you hold the hotkey). Allow it under System Settings → Privacy & Security → Microphone.
 - **Input Monitoring**, so the global hotkey works while another app has focus. Add your terminal under System Settings → Privacy & Security → Input Monitoring, then restart the terminal. Without it the hotkey does nothing and no error appears.

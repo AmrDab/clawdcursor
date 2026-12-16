@@ -1,5 +1,5 @@
 /**
- * clawdcursor-agent: the optional developer add-on behind `clawdcursor task`, `clawdcursor logs` and `clawdcursor voice`.
+ * clawdcursor-agent: the optional developer add-on behind `clawdcursor task`, `clawdcursor logs` and `clawdcursor realtime`.
  * clawdcursor core loads it (same version as core) from ~/.clawdcursor/addons once the owner agreed to download it.
  */
 export { runTask, resolveRunner, type CoreContext, type TaskOptions, type TaskResult } from './task';

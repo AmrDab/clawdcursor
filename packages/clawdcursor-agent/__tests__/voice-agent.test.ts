@@ -157,20 +157,16 @@ describe('warm start', () => {
   const made: ReturnType<typeof fakeChild>[] = [];
   const spawn = vi.fn((..._a: unknown[]) => { const f = fakeChild(); made.push(f); return f.child as never; });
   const agent = () => new ClaudeVoiceAgent({ cli: { ...status('claude'), exe: '/bin/claude' }, node: 'node', coreEntry: '/c/cli.js', spawn: spawn as never });
-  const init = (state: string) => `${JSON.stringify({ type: 'system', subtype: 'init', model: 'm', mcp_servers: [{ name: 'clawdcursor', status: state }], tools: [] })}\n`;
   afterEach(() => { made.length = 0; spawn.mockClear(); });
 
-  it('starts the process at once, writes nothing to it (no model call), and is ready when the server is connected', async () => {
+  it('starts the process at once and is warm once it has stayed alive for the settle time, with no init line and no model call', async () => {
     const a = agent();
     let ready: unknown = null;
-    void a.warm().then(r => { ready = r; });
+    void a.warm(30).then(r => { ready = r; });
     await tick();
     expect(spawn).toHaveBeenCalledTimes(1);
-    made[0].child.stdout.write(init('pending'));
-    await tick();
     expect(ready).toBeNull();
-    made[0].child.stdout.write(init('connected'));
-    await tick();
+    await new Promise(r => setTimeout(r, 60));
     expect(ready).toEqual({ ok: true });
     expect(made[0].written).toEqual([]);
     const p = a.send('open paint');   // the first request uses the warm process
@@ -180,23 +176,22 @@ describe('warm start', () => {
     expect((await p).ok).toBe(true);
     a.close();
   });
-  it('reports a server that failed to connect, and a process that dies before it is ready', async () => {
+  it('a process that exits during the settle time is reported with why', async () => {
     const a = agent();
-    const p = a.warm();
+    const p = a.warm(500);
     await tick();
-    made[0].child.stdout.write(init('failed'));
-    expect(await p).toEqual({ ok: false, note: 'the clawdcursor MCP server did not connect (failed)' });
-    a.close();
-    const b = agent();
-    const q = b.warm();
-    await tick();
-    made[1].child.emit('close', 1);
-    expect(await q).toMatchObject({ ok: false });
+    made[0].child.stderr.write('Not logged in\n');
+    made[0].child.emit('close', 1);
+    const r = await p;
+    expect(r.ok).toBe(false);
+    expect(r.note).toMatch(/claude exited \(code 1\).*Not logged in/);
   });
-  it('gives up waiting after the timeout, but stays started', async () => {
+  it('a server that reports a failed connection is reported', async () => {
     const a = agent();
-    expect(await a.warm(10)).toEqual({ ok: true, note: 'the agent is still starting' });
-    expect(spawn).toHaveBeenCalledTimes(1);
+    const p = a.warm(500);
+    await tick();
+    made[0].child.stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init', mcp_servers: [{ name: 'clawdcursor', status: 'failed' }], tools: [] })}\n`);
+    expect(await p).toEqual({ ok: false, note: 'the clawdcursor MCP server did not connect (failed)' });
     a.close();
   });
   it('Codex has nothing to keep warm', () => {

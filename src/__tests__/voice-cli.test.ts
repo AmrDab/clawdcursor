@@ -1,5 +1,5 @@
 /**
- * `clawdcursor voice` in core: the command is registered with its options and hands them to the add-on loader
+ * `clawdcursor realtime` in core: the command is registered with its options and hands them to the add-on loader
  * (addons.ts), which needs consent first and then the add-on.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -12,16 +12,16 @@ describe('cli wiring', () => {
   beforeEach(() => { vi.resetModules(); addons.runVoiceCommand.mockClear(); });
   afterEach(() => { process.argv = argv; vi.restoreAllMocks(); });
 
-  it('`voice --agent codex --hotkey Ctrl+Shift+F9 --save-audio d --yes` passes its options to runVoiceCommand and exits with its code', async () => {
-    process.argv = ['node', 'cli.js', 'voice', '--agent', 'codex', '--hotkey', 'Ctrl+Shift+F9', '--save-audio', 'd', '--yes'];
+  it('`realtime --agent codex --hotkey Ctrl+Shift+F9 --save-audio d --yes` passes its options to runVoiceCommand and exits with its code', async () => {
+    process.argv = ['node', 'cli.js', 'realtime', '--agent', 'codex', '--hotkey', 'Ctrl+Shift+F9', '--save-audio', 'd', '--yes'];
     const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     await import('../surface/cli');
     await vi.waitFor(() => expect(exit).toHaveBeenCalled());
     expect(addons.runVoiceCommand).toHaveBeenCalledWith({ agent: 'codex', hotkey: 'Ctrl+Shift+F9', saveAudio: 'd', yes: true });
     expect(exit).toHaveBeenCalledWith(0);
   });
-  it('`voice` alone passes no options', async () => {
-    process.argv = ['node', 'cli.js', 'voice'];
+  it('`realtime` alone passes no options', async () => {
+    process.argv = ['node', 'cli.js', 'realtime'];
     const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     await import('../surface/cli');
     await vi.waitFor(() => expect(exit).toHaveBeenCalled());

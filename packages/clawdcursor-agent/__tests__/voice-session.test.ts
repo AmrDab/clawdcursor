@@ -313,3 +313,33 @@ describe('transcribing while the person is still talking', () => {
     expect(agent.sent).toEqual([]);
   });
 });
+
+describe('hand-off to clawdcursor', () => {
+  function withHandoff(transcripts: string[] = ['open paint']) {
+    const stamps: number[] = [];
+    let cleared = 0;
+    const mics: FakeMic[] = [];
+    let now = 5000;
+    const session = new VoiceSession({
+      hook: { start() {}, stop() {} }, newMic: () => { const m = new FakeMic(); mics.push(m); return m; },
+      recognizer: { transcribe: async () => transcripts.shift() ?? '' }, agent: new FakeAgent(), out: () => {}, clock: () => now,
+      handoff: { stamp: at => stamps.push(at), clear: () => { cleared++; } },
+    });
+    return { session, stamps, mics, cleared: () => cleared, setNow: (n: number) => { now = n; } };
+  }
+  it('stamps the release time once per recording, and removes the stamp on shutdown', async () => {
+    const h = withHandoff(['a b', 'c d']);
+    h.session.onKey('down'); h.mics[0].onChunk!(seconds(1)); h.setNow(7000); h.session.onKey('up');
+    expect(h.stamps).toEqual([7000]);
+    h.session.onKey('down'); h.mics[1].onChunk!(seconds(1)); h.setNow(9000); h.session.onKey('up');
+    expect(h.stamps).toEqual([7000, 9000]);
+    h.session.shutdown();
+    expect(h.cleared()).toBe(1);
+  });
+  it('stamps nothing for a recording that is ignored or abandoned', async () => {
+    const h = withHandoff();
+    h.session.onKey('down'); h.mics[0].onChunk!(seconds(0.1)); h.session.onKey('up');
+    h.session.onKey('down'); h.mics[1].onChunk!(seconds(1)); h.session.onKey('abandon'); h.session.onKey('up');
+    expect(h.stamps).toEqual([]);
+  });
+});

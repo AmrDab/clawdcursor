@@ -24,6 +24,7 @@ import * as fs from 'fs';
 import { quoteScreenText } from './untrusted-screen-content';
 import * as path from 'path';
 import { DATA_DIR } from '../paths';
+import { HANDOFF_SLACK_MS, handoffAt } from './handoff';
 import { logger } from './observability/logger';
 import { setInputGuard, setAfterOwnInput, isOwnUiPid, ownInputAt, gestureInProgress, type WindowQuery } from '../platform/pointer-guard';
 import { inForegroundBurst, setUserTurns } from '../platform/foreground-burst';
@@ -238,6 +239,8 @@ async function userIsIdle(quietMs = turnTiming.idleMs): Promise<boolean> {
   if (!i || i.idleMs >= quietMs) return true;
   const last = Date.now() - i.idleMs;   // the latest the last input can have been
   if (last <= resumedAt + turnTiming.graceMs) return true;   // the click on Resume
+  const handed = handoffAt();   // `clawdcursor realtime`: the release of its own hotkey (handoff.ts); later input still counts
+  if (handed && last <= handed + HANDOFF_SLACK_MS) return true;
   const base = await ownBase;
   if (base !== null) return Math.abs(i.tick - base) <= TICK_SLACK_MS;
   return last <= ownInputAt() + OWN_SLACK_MS;

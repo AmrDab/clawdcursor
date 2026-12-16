@@ -34,11 +34,13 @@ export interface VoiceAgent {
   /** Kill the process and remove the temporary files. */
   close(): void;
   readonly followUps: boolean;
+  /** The CLAWDCURSOR_RUN_ID of the MCP server this agent starts (same for every process it starts). */
+  readonly runId: string;
   /**
-   * Start the agent now, with its clawdcursor server connected, so the first request does not pay for it. Makes no model
+   * Start the agent now, so its clawdcursor server connects before the first request instead of during it. Makes no model
    * call. Absent when there is nothing to keep warm (Codex runs a process per request).
    */
-  warm?(timeoutMs?: number): Promise<{ ok: boolean; note?: string }>;
+  warm?(settleMs?: number): Promise<{ ok: boolean; note?: string }>;
 }
 
 export type Spawn = typeof start;
@@ -63,6 +65,7 @@ export function codexVoiceCommand(o: { exe: string; model?: string; entry: McpEn
 
 export class ClaudeVoiceAgent implements VoiceAgent {
   readonly followUps = true;
+  readonly runId = `voice-${Date.now()}`;
   private child: ChildProcess | null = null;
   private workDir: string | null = null;
   private pending: ((r: AgentReply) => void) | null = null;
@@ -77,7 +80,7 @@ export class ClaudeVoiceAgent implements VoiceAgent {
   private launch(): ChildProcess {
     this.workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawdcursor-voice-'));   // an empty cwd: none of the person's CLAUDE.md
     const mcpConfigPath = path.join(this.workDir, 'mcp.json');
-    const entry = mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: `voice-${Date.now()}` });
+    const entry = mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: this.runId });
     fs.writeFileSync(mcpConfigPath, claudeMcpConfig(entry), { flag: 'wx', mode: 0o600 });
     const c = claudeVoiceCommand({ exe: this.o.cli.exe, model: this.o.model, mcpConfigPath });
     const child = this.spawn(c.cmd, c.args, { cwd: this.workDir, env: spawnEnv(c), stdio: ['pipe', 'pipe', 'pipe'] });
@@ -128,10 +131,13 @@ export class ClaudeVoiceAgent implements VoiceAgent {
     w?.(r);
   }
 
-  /** Start `claude -p` waiting on stdin and resolve once its init line says the clawdcursor server is connected (or after `timeoutMs`). */
-  warm(timeoutMs = 20_000): Promise<{ ok: boolean; note?: string }> {
+  /**
+   * Start `claude -p` waiting on stdin: warm once it has stayed alive for `settleMs`. Its init line only comes after the
+   * first user message, so it is not waited for; a process that exits within that time is reported with why.
+   */
+  warm(settleMs = 1000): Promise<{ ok: boolean; note?: string }> {
     return new Promise(resolve => {
-      const timer = setTimeout(() => this.warmed({ ok: true, note: 'the agent is still starting' }), timeoutMs);
+      const timer = setTimeout(() => this.warmed({ ok: true }), settleMs);
       this.warming = r => { clearTimeout(timer); resolve(r); };
       this.child ??= this.launch();
     });
@@ -160,6 +166,7 @@ export class ClaudeVoiceAgent implements VoiceAgent {
 /** codex exec per request: no follow-up memory between requests (Codex takes one prompt per process). */
 export class CodexVoiceAgent implements VoiceAgent {
   readonly followUps = false;
+  readonly runId = `voice-${Date.now()}`;
   private child: ChildProcess | null = null;
   private stopped = false;
   private readonly spawn: Spawn;
@@ -169,7 +176,7 @@ export class CodexVoiceAgent implements VoiceAgent {
   send(text: string): Promise<AgentReply> {
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawdcursor-voice-'));
     const lastMessagePath = path.join(workDir, 'last-message.txt');
-    const entry = mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: `voice-${Date.now()}` });
+    const entry = mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: this.runId });
     const c = codexVoiceCommand({ exe: this.o.cli.exe, model: this.o.model, entry, workDir, lastMessagePath, task: text });
     this.stopped = false;
     return new Promise(resolve => {
@@ -218,5 +225,5 @@ export function pickAgent(want: string | undefined, claude: CliStatus, codex: Cl
   if (want === 'codex') return usable(codex) ? { agent: 'codex', cli: codex } : { error: codex.fix ?? 'Codex cannot run.' };
   if (usable(claude)) return { agent: 'claude', cli: claude };
   if (usable(codex)) return { agent: 'codex', cli: codex };
-  return { error: `\`clawdcursor voice\` hands what you say to your own Claude Code or Codex, and neither is ready. ${claude.fix ?? ''} ${codex.fix ?? ''}`.replace(/\s+/g, ' ').trim() };
+  return { error: `\`clawdcursor realtime\` hands what you say to your own Claude Code or Codex, and neither is ready. ${claude.fix ?? ''} ${codex.fix ?? ''}`.replace(/\s+/g, ' ').trim() };
 }
