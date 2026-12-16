@@ -36,7 +36,7 @@ class FakeAgent implements VoiceAgent {
   close() { this.closed = true; }
 }
 
-function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller } = {}) {
+function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; certainty?: { reset(): void; value(): number | null } } = {}) {
   const lines: string[] = [];
   const mics: FakeMic[] = [];
   const agent = new FakeAgent();
@@ -44,7 +44,7 @@ function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolC
   const hook: Hook & { stopped: boolean } = { stopped: false, start() { /* the test calls onKey */ }, stop() { this.stopped = true; } };
   const recognizer = { transcribe: vi.fn(async () => heard.shift() ?? '') };
   const session = new VoiceSession({ postRollMs: 0,
-    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, out: l => lines.push(l),
+    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, certainty: opts.certainty, out: l => lines.push(l),
     saveAudio: opts.saveAudio, now: () => new Date('2026-12-15T12:00:00Z'),
   });
   /** hold, speak `s` seconds, release */
@@ -542,5 +542,51 @@ describe('instant commands', () => {
     await tick(); await tick();
     expect(calls).toEqual([['computer', { action: 'scroll', direction: 'down' }]]);
     expect(r.agent.sent).toEqual(['draw a clock']);
+  });
+});
+
+describe('certainty in the Done line', () => {
+  const meter = (v: number | null) => { const resets: number[] = []; return { resets, c: { reset() { resets.push(1); }, value: () => v } }; };
+
+  it('the agent\'s Done line carries the bridge\'s certainty, not the agent\'s words', async () => {
+    const m = meter(95);
+    const r = rig({ transcripts: ['draw a clock'], certainty: m.c });
+    await r.speak(1);
+    expect(m.resets.length).toBe(1);   // reset before the request
+    r.agent.settle({ ok: true, text: 'Done, I am 100% sure it is perfect' });
+    await tick();
+    expect(r.lines.at(-1)).toMatch(/^Done in \d+\.\d s \(certainty 95%\): Done, I am 100% sure/);
+  });
+  it('no steps taken: no certainty is printed', async () => {
+    const r = rig({ transcripts: ['what time is it'], certainty: meter(null).c });
+    await r.speak(1);
+    r.agent.settle({ ok: true, text: 'noon' });
+    await tick();
+    expect(r.lines.at(-1)).toMatch(/^Done in \d+\.\d s: noon$/);
+  });
+  it('a failed request prints no certainty', async () => {
+    const r = rig({ transcripts: ['draw a clock'], certainty: meter(40).c });
+    await r.speak(1);
+    r.agent.settle({ ok: false, text: 'could not' });
+    await tick();
+    expect(r.lines.at(-1)).toMatch(/^Failed in \d+\.\d s: could not$/);
+  });
+  it('an instant command carries it too: (instant, certainty 90%)', async () => {
+    const m = meter(90);
+    const c: ToolCaller = { async call() { return { ok: true, text: 'x' }; } };
+    const r = rig({ transcripts: ['open paint'], instant: c, certainty: m.c });
+    await r.speak(1);
+    await tick();
+    expect(m.resets.length).toBe(1);
+    expect(r.lines.at(-1)).toMatch(/^Done in \d+\.\d s \(instant, certainty 90%\): Opened Paint\.$/);
+  });
+  it('an instant command refused: the agent starts from a fresh record', async () => {
+    const m = meter(0);
+    const c: ToolCaller = { async call() { return { ok: false, text: 'No matching window found.' }; } };
+    const r = rig({ transcripts: ['close notepad'], instant: c, certainty: m.c });
+    await r.speak(1);
+    await tick();
+    expect(m.resets.length).toBe(2);   // one for the instant try, one for the agent
+    expect(r.agent.sent.length).toBe(1);
   });
 });

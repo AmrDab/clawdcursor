@@ -68,8 +68,9 @@ describe('the agent command line', () => {
     expect(VOICE_PROMPT).toMatch(/Act immediately.*do not ask to confirm/);
     expect(VOICE_PROMPT).toMatch(/invoke and set_value, smart_click.*instead of screenshots/);
     expect(VOICE_PROMPT).toMatch(/one batch call/);
-    expect(VOICE_PROMPT).toMatch(/one screenshot.*one batch.*screenshot_region.*fix it once before saying Done/);
-    expect(VOICE_PROMPT).toMatch(/what you actually see.*not what you meant/);
+    expect(VOICE_PROMPT).toMatch(/certainty line.*under 80%.*screenshot_region.*fix what is wrong once.*80% or more, finish without a screenshot/);
+    expect(VOICE_PROMPT).toMatch(/one screenshot.*one batch/);
+    expect(VOICE_PROMPT).toMatch(/what you saw or verified, not what you meant/);
   });
   it('codex: its own prompt and request on stdin, clawdcursor the only MCP server, read-only, nothing from the owner\'s config', () => {
     const entry = mcpEntry({ node: 'node', coreEntry: '/c/cli.js', runId: 'voice-1' });
@@ -152,6 +153,29 @@ describe('Claude Code as one long-running process', () => {
     expect(fs.existsSync(opts.cwd)).toBe(true);
     a.close();
     expect(fs.existsSync(opts.cwd)).toBe(false);
+  });
+
+  it('with the shared server: an http config with the bearer token, no server of its own, and the server\'s run id', async () => {
+    const a = new ClaudeVoiceAgent({ cli: { ...status('claude'), exe: '/bin/claude' }, node: 'node', coreEntry: '/c/cli.js', spawn: spawn as never,
+      server: { url: 'http://127.0.0.1:5555/mcp', token: 'tok', runId: 'voice-9' } });
+    expect(a.runId).toBe('voice-9');
+    void a.send('x');
+    await tick();
+    const [, args] = spawn.mock.calls[0] as [string, string[]];
+    const cfg = JSON.parse(fs.readFileSync(flag(args, '--mcp-config'), 'utf8'));
+    expect(cfg.mcpServers.clawdcursor).toEqual({ type: 'http', url: 'http://127.0.0.1:5555/mcp', headers: { Authorization: 'Bearer tok' } });
+    a.close();
+  });
+});
+
+describe('codex with the shared server', () => {
+  it('gets the url and reads the token from the environment, never from the command line', () => {
+    const x = codexVoiceCommand({ exe: '/bin/codex', entry: { url: 'http://127.0.0.1:5555/mcp', token: 'tok' }, workDir: '/tmp/w', lastMessagePath: '/tmp/w/l.txt', task: 'x' });
+    expect(x.args).toContain('mcp_servers.clawdcursor.url="http://127.0.0.1:5555/mcp"');
+    expect(x.args).toContain('mcp_servers.clawdcursor.bearer_token_env_var="CLAWDCURSOR_BRIDGE_TOKEN"');
+    expect(x.env).toEqual({ CLAWDCURSOR_BRIDGE_TOKEN: 'tok' });
+    expect(x.args.join(' ')).not.toContain('tok"');
+    expect(x.args.some(a => a.includes('.command='))).toBe(false);
   });
 });
 

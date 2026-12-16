@@ -36,6 +36,8 @@ export interface SessionDeps {
   agent: VoiceAgent;
   /** The shared clawdcursor server for instant commands (instant.ts); unset = every request goes to the agent. */
   instant?: ToolCaller;
+  /** The bridge's record of the steps taken (certainty.ts): reset before each request, read after it. */
+  certainty?: { reset(): void; value(): number | null };
   out(line: string): void;
   /** A directory to write each recording to as a WAV (debugging only); unset = no audio is ever written. */
   saveAudio?: string;
@@ -227,9 +229,10 @@ export class VoiceSession {
       const submitted = this.clock();
       const direct = await this.tryInstant(next);
       if (direct === 'done') { next = this.queue.shift(); continue; }
+      this.d.certainty?.reset();
       const reply = await this.d.agent.send(direct ?? next);
       if (this.closed) break;
-      if (!reply.stopped) this.d.out(`${reply.ok ? 'Done' : 'Failed'} in ${seconds(this.clock() - submitted)}: ${lastLine(reply.text)}`);
+      if (!reply.stopped) this.d.out(`${reply.ok ? 'Done' : 'Failed'} in ${seconds(this.clock() - submitted)}${reply.ok && this.sure() ? ` (${this.sure()})` : ''}: ${lastLine(reply.text)}`);
       next = this.queue.shift();
     }
     this.running = false;
@@ -240,12 +243,19 @@ export class VoiceSession {
     const cmd = this.d.instant ? matchInstant(text) : null;
     if (!cmd || !this.d.instant) return null;
     const started = this.clock();
+    this.d.certainty?.reset();
     const r = await runInstant(cmd, this.d.instant);
     if (this.closed) return 'done';
-    if (r.ok) { this.d.out(`Done in ${seconds(this.clock() - started)} (instant): ${r.text}`); return 'done'; }
+    if (r.ok) { this.d.out(`Done in ${seconds(this.clock() - started)} (instant${this.sure() ? `, ${this.sure()}` : ''}): ${r.text}`); return 'done'; }
     const why = lastLine(r.text);
     this.d.out(`Instant command failed (${why}); passing it to the agent.`);
     return `${text}\n\n(Tried directly first and clawdcursor answered: ${why})`;
+  }
+
+  /** "certainty 95%" from the bridge's record of the steps, not from the agent's words; '' when nothing was done. */
+  private sure(): string {
+    const v = this.d.certainty?.value();
+    return v === null || v === undefined ? '' : `certainty ${v}%`;
   }
 
   private cancelByKey(): void {
