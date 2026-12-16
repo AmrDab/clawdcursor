@@ -22,10 +22,19 @@ try {
     exit 1
 }
 
-try {
-    Add-Type @"
-    using System;
-    using System.Runtime.InteropServices;
+# Every C# helper the bridge uses (Win32UIA; ClawdMsg: the own-window rungs, window messages to a control in another process
+# (R1), the foreground-lock workaround and the user's idle time (R2), Win32 return codes passed on, 5 = access denied (UIPI);
+# UiaProxies + UiaInvoker; ScreenPM: per-monitor-v2 coordinates on any monitor; LaunchWin) is compiled in ONE Add-Type. Each
+# Add-Type is a csc run of 0.4-0.6 s: five of them were ~2 s of the bridge's ~3.4 s cold start, one of them ~0.4 s on the
+# first list-windows; the single compile takes ~0.4 s.
+$script:CsHelpers = @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Automation;
+
     public static class Win32UIA {
         [DllImport("user32.dll")]
         public static extern IntPtr GetForegroundWindow();
@@ -64,17 +73,7 @@ try {
         //   SWP_NOACTIVATE  = 0x0010
         //   GA_ROOT         = 2  (for GetAncestor)
     }
-"@
-} catch { }
 
-# The own-window rungs (notes/internal/own-window-plan.md): window messages to a control in another process (R1), the
-# foreground-lock workaround and the user's idle time (R2). Win32 return codes are passed on: 5 = access denied (UIPI).
-try {
-    Add-Type @"
-    using System;
-    using System.Collections.Generic;
-    using System.Runtime.InteropServices;
-    using System.Text;
     public static class ClawdMsg {
         delegate bool EnumProc(IntPtr h, IntPtr l);
         [StructLayout(LayoutKind.Sequential)] struct LII { public uint cbSize; public uint dwTime; }
@@ -115,21 +114,7 @@ try {
         public static int SetText(long h, string s) { IntPtr r; return Err(SendStr(new IntPtr(h), 0x000C, IntPtr.Zero, s, 2, 1500, out r) != IntPtr.Zero); }
         public static int Post(long h, uint m, long w, long l) { return Err(PostMessageW(new IntPtr(h), m, new IntPtr(w), new IntPtr(l))); }
     }
-"@
-} catch { }
 
-# Register the managed UIA client-side proxies (Win32 Edit/Button/ComboBox/
-# ListView/... providers) from COMPILED code, before any UIA call. UIAutomation-
-# Client loads them lazily, ONCE, via a stack walk for the calling assembly; under
-# PowerShell's dynamic script frames that walk throws (NullReferenceException),
-# the load-once flag is already cleared, and every Win32 control then falls back
-# to the bare HWND provider: ControlType.Pane, no Value/Invoke pattern. Live
-# 2026-10-14: the Save-as dialog's File name edit (id 1001) and Save button
-# (id 1) came back as Pane, so set_value / invoke on them failed.
-try {
-    Add-Type -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, WindowsBase @"
-    using System.Runtime.CompilerServices;
-    using System.Windows.Automation;
     public static class UiaProxies {
         // NoInlining: the stack walk must find THIS assembly as the caller; when
         // the JIT inlined Register, the walk hit PowerShell's dynamic call site
@@ -174,9 +159,106 @@ try {
         public static string Collapse(ExpandCollapsePattern p, int waitMs) { return Run(p.Collapse, waitMs); }
         public static string TakeLateError() { lock (Gate) { var e = _late; _late = null; return e; } }
     }
+
+public static class ScreenPM {
+  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [StructLayout(LayoutKind.Sequential)] public struct PT { public int X, Y; }
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out PT p);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct MI { public int cb; public RECT rc; public RECT work; public uint flags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dev; }
+  public delegate bool EnumProc(IntPtr h, IntPtr dc, ref RECT r, IntPtr d);
+  [DllImport("user32.dll")] public static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, EnumProc cb, IntPtr d);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool GetMonitorInfo(IntPtr h, ref MI mi);
+  [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr h, int t, out uint x, out uint y);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+  public static string ClassOf(IntPtr h) { var sb = new System.Text.StringBuilder(256); GetClassName(h, sb, 256); return sb.ToString(); }
+  [DllImport("user32.dll")] public static extern IntPtr GetTopWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint c);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  // Draws ONE window into a DC by itself: with PW_RENDERFULLCONTENT (2), its content even where other windows cover it.
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindowDpiAwarenessContext(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
+  // PrintWindow waits for the window's thread: a hung or busy app would stall this bridge. A WM_NULL that it answers within
+  // `ms` (SMTO_BLOCK | SMTO_ABORTIFHUNG) says it is pumping its messages.
+  public static bool Responds(IntPtr h, uint ms) { IntPtr r; return SendMessageTimeout(h, 0, IntPtr.Zero, IntPtr.Zero, 0x3, ms, out r) != IntPtr.Zero; }
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int s);
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT v, int s);
+  // WindowFromPoint takes a POINT BY VALUE: declared as (int x, int y) on x64
+  // the y half was lost, so every hit-test looked at the top row of the screen.
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(PT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+  // The top-level window a user SEES at (x, y). WindowFromPoint honours
+  // hit-test transparency (layered overlays); if it lands on a DWM-cloaked
+  // window, walk the z-order instead.
+  public static IntPtr WindowAt(int x, int y) {
+    var p = new PT(); p.X = x; p.Y = y;
+    IntPtr w = WindowFromPoint(p);
+    if (w != IntPtr.Zero) {
+      IntPtr root = GetAncestor(w, 2); if (root == IntPtr.Zero) root = w;
+      int cloaked = 0; DwmGetWindowAttribute(root, 14, out cloaked, 4);
+      if (cloaked == 0) return root;
+    }
+    return TopWindowAt(x, y);
+  }
+  // First visible, not minimized, not cloaked, not click-through window in
+  // z-order whose visible frame contains the point.
+  public static IntPtr TopWindowAt(int x, int y) {
+    for (IntPtr h = GetTopWindow(IntPtr.Zero); h != IntPtr.Zero; h = GetWindow(h, 2)) {
+      if (!IsWindowVisible(h) || IsIconic(h)) continue;
+      if ((GetWindowLong(h, -20) & 0x20) != 0) continue;            // WS_EX_TRANSPARENT
+      int cloaked = 0; DwmGetWindowAttribute(h, 14, out cloaked, 4); // DWMWA_CLOAKED
+      if (cloaked != 0) continue;
+      RECT r;
+      if (DwmGetWindowAttribute(h, 9, out r, 16) != 0 && !GetWindowRect(h, out r)) continue; // DWMWA_EXTENDED_FRAME_BOUNDS
+      if (x >= r.L && x < r.R && y >= r.T && y < r.B) return h;
+    }
+    return IntPtr.Zero;
+  }
+  // Per-monitor v2 (Windows 10 1703+); v1 on 1607 — both give physical pixels.
+  public static IntPtr Aware() {
+    IntPtr prev = SetThreadDpiAwarenessContext(new IntPtr(-4));
+    return prev != IntPtr.Zero ? prev : SetThreadDpiAwarenessContext(new IntPtr(-3));
+  }
+  public static void Restore(IntPtr prev) { if (prev != IntPtr.Zero) SetThreadDpiAwarenessContext(prev); }
+  public static List<object[]> Monitors() {
+    var o = new List<object[]>();
+    EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr h, IntPtr dc, ref RECT r, IntPtr d) => {
+      uint dx = 96, dy = 96; try { GetDpiForMonitor(h, 0, out dx, out dy); } catch {}
+      var mi = new MI(); mi.cb = Marshal.SizeOf(typeof(MI)); GetMonitorInfo(h, ref mi);
+      o.Add(new object[] { mi.dev, (mi.flags & 1) == 1, r.L, r.T, r.R - r.L, r.B - r.T, (int)dx });
+      return true; }, IntPtr.Zero);
+    return o;
+  }
+}
+
+public static class LaunchWin {
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+  public static string TitleOf(IntPtr h) { var sb = new System.Text.StringBuilder(512); GetWindowText(h, sb, 512); return sb.ToString(); }
+  public static IntPtr CoreOf(IntPtr h) { return FindWindowEx(h, IntPtr.Zero, "Windows.UI.Core.CoreWindow", null); }
+}
+
 "@
-    [UiaProxies]::Register()
+
+try {
+    Add-Type -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, WindowsBase -TypeDefinition $script:CsHelpers
 } catch { }
+
+
+# Register the managed UIA client-side proxies (Win32 Edit/Button/ComboBox/
+# ListView/... providers) from COMPILED code, before any UIA call. UIAutomation-
+# Client loads them lazily, ONCE, via a stack walk for the calling assembly; under
+# PowerShell's dynamic script frames that walk throws (NullReferenceException),
+# the load-once flag is already cleared, and every Win32 control then falls back
+# to the bare HWND provider: ControlType.Pane, no Value/Invoke pattern. Live
+# 2026-10-14: the Save-as dialog's File name edit (id 1001) and Save button
+# (id 1) came back as Pane, so set_value / invoke on them failed.
+try { [UiaProxies]::Register() } catch { }
 
 $ErrorActionPreference = 'Continue'
 
@@ -710,86 +792,6 @@ function Test-ForegroundDenylisted($procName, $title) {
 # every coordinate is a physical pixel on the whole virtual desktop — any monitor,
 # any position (negative origins included), any per-monitor scaling. nut-js cannot
 # do this: it normalises absolute moves to the PRIMARY display only.
-if (-not ([System.Management.Automation.PSTypeName]'ScreenPM').Type) {
-Add-Type -TypeDefinition @"
-using System; using System.Runtime.InteropServices; using System.Collections.Generic;
-public static class ScreenPM {
-  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-  [StructLayout(LayoutKind.Sequential)] public struct PT { public int X, Y; }
-  [DllImport("user32.dll")] public static extern bool GetCursorPos(out PT p);
-  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct MI { public int cb; public RECT rc; public RECT work; public uint flags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dev; }
-  public delegate bool EnumProc(IntPtr h, IntPtr dc, ref RECT r, IntPtr d);
-  [DllImport("user32.dll")] public static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, EnumProc cb, IntPtr d);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool GetMonitorInfo(IntPtr h, ref MI mi);
-  [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr h, int t, out uint x, out uint y);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
-  public static string ClassOf(IntPtr h) { var sb = new System.Text.StringBuilder(256); GetClassName(h, sb, 256); return sb.ToString(); }
-  [DllImport("user32.dll")] public static extern IntPtr GetTopWindow(IntPtr h);
-  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint c);
-  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
-  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
-  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
-  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
-  // Draws ONE window into a DC by itself: with PW_RENDERFULLCONTENT (2), its content even where other windows cover it.
-  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
-  [DllImport("user32.dll")] public static extern IntPtr GetWindowDpiAwarenessContext(IntPtr h);
-  [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
-  // PrintWindow waits for the window's thread: a hung or busy app would stall this bridge. A WM_NULL that it answers within
-  // `ms` (SMTO_BLOCK | SMTO_ABORTIFHUNG) says it is pumping its messages.
-  public static bool Responds(IntPtr h, uint ms) { IntPtr r; return SendMessageTimeout(h, 0, IntPtr.Zero, IntPtr.Zero, 0x3, ms, out r) != IntPtr.Zero; }
-  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int s);
-  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT v, int s);
-  // WindowFromPoint takes a POINT BY VALUE: declared as (int x, int y) on x64
-  // the y half was lost, so every hit-test looked at the top row of the screen.
-  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(PT p);
-  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
-  // The top-level window a user SEES at (x, y). WindowFromPoint honours
-  // hit-test transparency (layered overlays); if it lands on a DWM-cloaked
-  // window, walk the z-order instead.
-  public static IntPtr WindowAt(int x, int y) {
-    var p = new PT(); p.X = x; p.Y = y;
-    IntPtr w = WindowFromPoint(p);
-    if (w != IntPtr.Zero) {
-      IntPtr root = GetAncestor(w, 2); if (root == IntPtr.Zero) root = w;
-      int cloaked = 0; DwmGetWindowAttribute(root, 14, out cloaked, 4);
-      if (cloaked == 0) return root;
-    }
-    return TopWindowAt(x, y);
-  }
-  // First visible, not minimized, not cloaked, not click-through window in
-  // z-order whose visible frame contains the point.
-  public static IntPtr TopWindowAt(int x, int y) {
-    for (IntPtr h = GetTopWindow(IntPtr.Zero); h != IntPtr.Zero; h = GetWindow(h, 2)) {
-      if (!IsWindowVisible(h) || IsIconic(h)) continue;
-      if ((GetWindowLong(h, -20) & 0x20) != 0) continue;            // WS_EX_TRANSPARENT
-      int cloaked = 0; DwmGetWindowAttribute(h, 14, out cloaked, 4); // DWMWA_CLOAKED
-      if (cloaked != 0) continue;
-      RECT r;
-      if (DwmGetWindowAttribute(h, 9, out r, 16) != 0 && !GetWindowRect(h, out r)) continue; // DWMWA_EXTENDED_FRAME_BOUNDS
-      if (x >= r.L && x < r.R && y >= r.T && y < r.B) return h;
-    }
-    return IntPtr.Zero;
-  }
-  // Per-monitor v2 (Windows 10 1703+); v1 on 1607 — both give physical pixels.
-  public static IntPtr Aware() {
-    IntPtr prev = SetThreadDpiAwarenessContext(new IntPtr(-4));
-    return prev != IntPtr.Zero ? prev : SetThreadDpiAwarenessContext(new IntPtr(-3));
-  }
-  public static void Restore(IntPtr prev) { if (prev != IntPtr.Zero) SetThreadDpiAwarenessContext(prev); }
-  public static List<object[]> Monitors() {
-    var o = new List<object[]>();
-    EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr h, IntPtr dc, ref RECT r, IntPtr d) => {
-      uint dx = 96, dy = 96; try { GetDpiForMonitor(h, 0, out dx, out dy); } catch {}
-      var mi = new MI(); mi.cb = Marshal.SizeOf(typeof(MI)); GetMonitorInfo(h, ref mi);
-      o.Add(new object[] { mi.dev, (mi.flags & 1) == 1, r.L, r.T, r.R - r.L, r.B - r.T, (int)dx });
-      return true; }, IntPtr.Zero);
-    return o;
-  }
-}
-"@
-}
 
 function Cmd-ListDisplays {
     $prev = [ScreenPM]::Aware()
@@ -1036,17 +1038,7 @@ function Cmd-GetProcessPaths {
 # A UWP app's window belongs to ApplicationFrameHost; the app itself owns the Windows.UI.Core.CoreWindow child,
 # reported as hostedProcessId / hostedProcessName so the app is known by identity, not by its (localized) title.
 function Use-LaunchWin {
-    if (-not ([System.Management.Automation.PSTypeName]'LaunchWin').Type) {
-        Add-Type -TypeDefinition @"
-using System; using System.Runtime.InteropServices;
-public static class LaunchWin {
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
-  public static string TitleOf(IntPtr h) { var sb = new System.Text.StringBuilder(512); GetWindowText(h, sb, 512); return sb.ToString(); }
-  public static IntPtr CoreOf(IntPtr h) { return FindWindowEx(h, IntPtr.Zero, "Windows.UI.Core.CoreWindow", null); }
-}
-"@
-    }
+    # LaunchWin is compiled at start with the other helpers ($script:CsHelpers); this stays the seam its callers (and tests) use.
 }
 
 # The app a Store (UWP) frame window hosts: the process that owns its Windows.UI.Core.CoreWindow child, with that

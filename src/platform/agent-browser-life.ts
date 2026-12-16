@@ -9,7 +9,6 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { chromium } from 'playwright-core';
 import { DATA_DIR } from '../paths';
 import { fenceCdpOnly } from '../core/fence';
 import { isProcessAlive, getProcessStartTime } from '../surface/pidfile';
@@ -74,6 +73,7 @@ export async function closeOwnedAgentBrowser(browser: { newBrowserCDPSession(): 
         // Only the browser we spawned, still running (pid + start time), is reached on the recorded port: whatever else
         // listens there now is never sent the close.
         if (r.browserPid === undefined || r.browserStarted === undefined || !sameProcess(r.browserPid, r.browserStarted)) return;
+        const { chromium } = await import('playwright-core');   // lazy: not loaded by a server that never closes a browser
         const fresh = await chromium.connectOverCDP(`http://127.0.0.1:${r.port}`, { timeout: CLOSE_MS });
         own = fresh; target = fresh;
       }
@@ -112,6 +112,7 @@ export async function closeStaleAgentBrowser(): Promise<void> {
     if (!r || ownerAlive(r)) return;
     if (r.browserPid !== undefined && r.browserStarted !== undefined && sameProcess(r.browserPid, r.browserStarted)) {
       try {
+        const { chromium } = await import('playwright-core');
         const browser = await chromium.connectOverCDP(`http://127.0.0.1:${r.port}`, { timeout: CLOSE_MS });
         try { await sendClose(await browser.newBrowserCDPSession()); }
         finally { await browser.close().catch(() => undefined); }
