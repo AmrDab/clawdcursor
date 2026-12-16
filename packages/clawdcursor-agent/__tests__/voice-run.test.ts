@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { CliStatus } from '../src/detect';
 import type { VoiceAgent } from '../src/voice/agent';
-import { runVoice, type VoiceDeps } from '../src/voice/run';
+import { realtimeEntry, runVoice, type VoiceDeps } from '../src/voice/run';
 import { VOICE_PACKAGES, depsDir, type SetupDeps } from '../src/voice/setup';
 import { modelPaths } from '../src/voice/models';
 
@@ -104,7 +104,7 @@ describe('clawdcursor realtime', () => {
   it('a transcript waits for the server and the agent, saying so once; the order of requests is kept', async () => {
     const texts = ['draw a clock', 'write a poem'];
     let server!: () => void;
-    const r = rig({ hold: true, model: Promise.resolve({ transcribe: async () => texts.shift() ?? '' }), server: new Promise<void>(res => { server = res; }) });
+    const r = rig({ hold: true, model: Promise.resolve({ transcribe: async (s: Float32Array) => (s.length === 8000 ? '' : texts.shift() ?? '') }), server: new Promise<void>(res => { server = res; }) });
     const done = runVoice({}, ctx(r.dataDir), r.deps);
     await new Promise(res => setTimeout(res, 30));
     await speak(r); await speak(r);
@@ -232,5 +232,36 @@ describe('clawdcursor realtime', () => {
     expect(r.newAgent.mock.calls[0][3]).toEqual({ url: 'http://127.0.0.1:1/mcp', token: 't', runId });
     expect(r.startServer).toHaveBeenCalledTimes(1);
     r.cleanup();
+  });
+
+  it('clawdcursor is started with its PowerShell bridge kept for a day, and with the run id', () => {
+    const e = realtimeEntry(ctx('/d'), 'voice-5');
+    expect(e.env).toEqual({ CLAWDCURSOR_RUN_ID: 'voice-5', CLAWD_BRIDGE_IDLE_MS: '86400000' });
+    expect(e.args).toEqual(['/c/cli.js', 'mcp', '--compact']);
+  });
+  it('warms the model with half a second of silence once it is loaded, without delaying Ready', async () => {
+    const calls: number[] = [];
+    const r = rig({ hold: true, model: Promise.resolve({ transcribe: async (s: Float32Array) => { calls.push(s.length); return ''; } }) });
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await new Promise(res => setTimeout(res, 30));
+    expect(calls).toEqual([8000]);
+    expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true);
+    r.quit(); await done; r.cleanup();
+  });
+  it('a recording made during the warm-up waits for it, then is transcribed', async () => {
+    let release!: () => void;
+    let n = 0;
+    const model = { transcribe: async () => { if (n++ === 0) await new Promise<void>(res => { release = res; }); return 'draw a clock'; } };
+    const r = rig({ hold: true, model: Promise.resolve(model) });
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await new Promise(res => setTimeout(res, 30));
+    r.keys.onKey('down'); r.keys.onChunk!(new Float32Array(16000).fill(0.1)); r.keys.onKey('up');
+    await new Promise(res => setTimeout(res, 400));
+    expect(r.sent).toEqual([]);                  // the warm-up is still running
+    expect(r.lines).not.toContain('Still loading the speech model ...');   // the model is loaded: not that message
+    release();
+    await new Promise(res => setTimeout(res, 30));
+    expect(r.sent).toEqual(['draw a clock']);
+    r.quit(); await done; r.cleanup();
   });
 });

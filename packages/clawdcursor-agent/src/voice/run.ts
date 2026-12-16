@@ -15,6 +15,9 @@ import { createHandoff, sweepStaleHandoffs } from './handoff';
 import { VoiceSession } from './session';
 import { defaultSetupDeps, ensureVoiceModels, ensureVoicePackages, unsupportedReason, type SetupDeps } from './setup';
 
+/** Half a second of silence at the model's 16 kHz. */
+const WARMUP_SAMPLES = 8000;
+
 export interface VoiceOptions { agent?: string; hotkey?: string; saveAudio?: string; yes?: boolean;
   /** false (--no-instant): every request goes to the agent. */
   instant?: boolean }
@@ -32,13 +35,19 @@ export interface VoiceDeps {
   untilQuit(shutdown: () => void): Promise<void>;
 }
 
+/** How realtime starts its clawdcursor: core's PowerShell bridge stops after 10 idle minutes and the next call pays a cold start of seconds, so it is kept for a day. */
+export function realtimeEntry(ctx: CoreContext, runId: string) {
+  const e = mcpEntry({ node: ctx.node, coreEntry: ctx.coreEntry, runId });
+  return { ...e, env: { ...e.env, CLAWD_BRIDGE_IDLE_MS: '86400000' } };
+}
+
 const REAL: Omit<VoiceDeps, 'setup'> = {
   detect: { claude: detectClaude, codex: detectCodex },
   load(dataDir, hotkey, models) {
     const req = depsRequire(dataDir);
     return { hook: createHook(req, hotkey), newMic: createMicFactory(req), recognizer: createRecognizer(req, models) };
   },
-  startServer: async (ctx, runId) => startBridge(await connectUpstream(mcpEntry({ node: ctx.node, coreEntry: ctx.coreEntry, runId }))),
+  startServer: async (ctx, runId) => startBridge(await connectUpstream(realtimeEntry(ctx, runId))),
   newAgent: (which, cli, ctx, server) => createAgent(which, { cli, node: ctx.node, coreEntry: ctx.coreEntry, server }),
   untilQuit(shutdown) {
     return new Promise(resolve => {
@@ -90,6 +99,9 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
   const once = (key: string, line: string) => { if (!said.has(key)) { said.add(key); out(line); } };
 
   const modelP = native.recognizer.then(r => { modelUp = true; return r; }, (e: Error) => { throw new Error(`Could not load the speech model: ${e.message}`); });
+  // One decode of half a second of silence, so the first real request runs at full speed (the first decode is slower). It does
+  // not delay Ready; a real recording waits for it only if it is already running.
+  const warmedUp = modelP.then(r => r.transcribe(new Float32Array(WARMUP_SAMPLES))).then(() => undefined, () => undefined);
   const agentP = serverP.then(async s => {
     const a = d.newAgent(picked.agent, picked.cli, ctx, { url: s.url, token: s.token, runId });
     agent = a;
@@ -120,7 +132,9 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
   const recognizer: Recognizer = {
     async transcribe(samples) {
       if (!modelUp) once('model', 'Still loading the speech model ...');
-      return (await modelP).transcribe(samples);
+      const r = await modelP;
+      await warmedUp;
+      return r.transcribe(samples);
     },
   };
   const lazyAgent: VoiceAgent = {
