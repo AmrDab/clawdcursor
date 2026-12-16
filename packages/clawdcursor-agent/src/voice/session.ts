@@ -23,6 +23,9 @@ export const PREROLL_SECONDS = 1;
 export const ARM_TIMEOUT_MS = 1500;
 /** The microphone stays open this long after the release, for a last syllable spoken as the keys come up. */
 export const POSTROLL_MS = 250;
+/** The note given to the agent about instant commands: the last few, and not longer than this. */
+const MAX_INSTANT_NOTES = 3;
+const MAX_INSTANT_CHARS = 400;
 
 /** "Stop." / "cancel" / "Cancel!" and nothing else: said alone, it aborts instead of being sent to the agent. */
 export function isStopWord(text: string): boolean {
@@ -70,6 +73,7 @@ export class VoiceSession {
   private running = false;
   private closed = false;
   private saved = 0;
+  private instantLog: string[] = [];                 // what instant commands did since the agent's last turn
   private inflight = 0;                               // recordings released and not yet transcribed
 
   constructor(private readonly d: SessionDeps) {}
@@ -235,12 +239,30 @@ export class VoiceSession {
       const direct = await this.tryInstant(next);
       if (direct === 'done') { next = this.queue.shift(); continue; }
       this.d.certainty?.reset();
-      const reply = await this.d.agent.send(direct ?? next);
+      const reply = await this.d.agent.send(this.withInstantContext(direct ?? next));
       if (this.closed) break;
       if (!reply.stopped) this.d.out(`${reply.ok ? 'Done' : 'Failed'} in ${seconds(this.clock() - submitted)}${reply.ok && this.sure() ? ` (${this.sure()})` : ''}: ${lastLine(reply.text)}`);
       next = this.queue.shift();
     }
     this.running = false;
+  }
+
+  /**
+   * What the agent has not been told: a line for each instant command, from the matcher's own words (the command and the app or
+   * site the person named). Nothing from clawdcursor's result goes in: a window title is screen text, and in the user message it
+   * would pass for the person's words. The agent can read the window itself, through the tools, where core marks it untrusted.
+   */
+  private noteInstant(done: string): void {
+    this.instantLog.push(done.replace(/\.$/, '').replace(/^./, c => c.toLowerCase()));
+    if (this.instantLog.length > MAX_INSTANT_NOTES) this.instantLog.shift();
+  }
+
+  /** The request with what was done directly since the last agent turn in front of it (then forgotten): the agent has no other way to know. */
+  private withInstantContext(text: string): string {
+    if (!this.instantLog.length) return text;
+    const line = `(Since your last turn, done directly: ${this.instantLog.join('; ')}.)`.slice(0, MAX_INSTANT_CHARS);
+    this.instantLog = [];
+    return `${line}\n\n${text}`;
   }
 
   /** 'done' when an instant command handled the request; otherwise the text for the agent (changed after a refusal), or null. */
@@ -251,7 +273,7 @@ export class VoiceSession {
     this.d.certainty?.reset();
     const r = await runInstant(cmd, this.d.instant);
     if (this.closed) return 'done';
-    if (r.ok) { this.d.out(`Done in ${seconds(this.clock() - started)} (instant${this.sure() ? `, ${this.sure()}` : ''}): ${r.text}`); return 'done'; }
+    if (r.ok) { this.noteInstant(cmd.done); this.d.out(`Done in ${seconds(this.clock() - started)} (instant${this.sure() ? `, ${this.sure()}` : ''}): ${r.text}`); return 'done'; }
     const why = lastLine(r.text);
     this.d.out(`Instant command failed (${why}); passing it to the agent.`);
     return `${text}\n\n(Tried directly first and clawdcursor answered: ${why})`;

@@ -68,6 +68,7 @@ describe('the agent command line', () => {
     expect(VOICE_PROMPT).toMatch(/Act immediately.*do not ask to confirm/);
     expect(VOICE_PROMPT).toMatch(/invoke and set_value, smart_click.*instead of screenshots/);
     expect(VOICE_PROMPT).toMatch(/one batch call/);
+    expect(VOICE_PROMPT).toMatch(/write, type, draft or fill in text means putting it where the person is working, in the app in front.*Answer only in your reply line when it is a question/);
     expect(VOICE_PROMPT).toMatch(/certainty line.*under 80%.*screenshot_region.*fix what is wrong once.*80% or more, finish without a screenshot/);
     expect(VOICE_PROMPT).toMatch(/one screenshot.*one batch/);
     expect(VOICE_PROMPT).toMatch(/what you saw or verified, not what you meant/);
