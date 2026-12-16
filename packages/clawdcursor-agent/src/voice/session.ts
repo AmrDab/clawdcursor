@@ -11,6 +11,7 @@ import * as path from 'path';
 import type { VoiceAgent } from './agent';
 import { SAMPLE_RATE, type Hook, type Mic, type Recognizer } from './engine';
 import type { HotkeyEvent } from './hotkey';
+import { ChunkSplitter } from './splitter';
 import { wavBytes } from './wav';
 
 export const MIN_SECONDS = 0.3;
@@ -39,6 +40,9 @@ export class VoiceSession {
   private chunks: Float32Array[] = [];
   private samples = 0;
   private recording = false;
+  private splitter = new ChunkSplitter();
+  private texts: Promise<string>[] = [];            // the closed chunks of this recording, decoding in order
+  private decoding: Promise<unknown> = Promise.resolve();   // one decode at a time, across recordings
   private chain: Promise<void> = Promise.resolve();   // transcriptions, one after another
   private queue: string[] = [];
   private running = false;
@@ -61,6 +65,7 @@ export class VoiceSession {
     if (this.recording) return;
     this.recording = true;
     this.chunks = []; this.samples = 0;
+    this.splitter = new ChunkSplitter(); this.texts = [];
     this.mic = this.d.newMic();
     this.d.out('Listening... (release to send)');
     try {
@@ -70,6 +75,7 @@ export class VoiceSession {
         if (room <= 0) return;
         const part = c.length > room ? c.subarray(0, room) : c;
         this.chunks.push(part); this.samples += part.length;
+        for (const chunk of this.splitter.feed(part)) this.decodeChunk(chunk);   // a pause: decode what came before it now
         if (this.samples >= MAX_SECONDS * SAMPLE_RATE) {
           this.d.out(`(${MAX_SECONDS} s limit reached: sending what was said)`);
           this.endRecording();
@@ -100,15 +106,26 @@ export class VoiceSession {
     this.d.out(`Heard ${(audio.length / SAMPLE_RATE).toFixed(1)} s, transcribing...`);
     this.save(audio);
     const released = this.clock();
-    this.chain = this.chain.then(() => this.transcribe(audio, released));
+    const last = this.splitter.flush();
+    if (last) this.decodeChunk(last);
+    const texts = this.texts; this.texts = [];
+    this.chain = this.chain.then(() => this.transcribe(texts, released));
   }
 
   private clock(): number { return (this.d.clock ?? Date.now)(); }
 
-  private async transcribe(audio: Float32Array, released: number): Promise<void> {
+  /** Decode one chunk in the background, after the ones before it. A failure is kept in the promise, reported where the text is used. */
+  private decodeChunk(chunk: Float32Array): void {
+    const p = this.decoding.then(() => this.d.recognizer.transcribe(chunk));
+    this.decoding = p.catch(() => undefined);
+    p.catch(() => undefined);
+    this.texts.push(p);
+  }
+
+  private async transcribe(texts: Promise<string>[], released: number): Promise<void> {
     if (this.closed) return;
     let text = '';
-    try { text = await this.d.recognizer.transcribe(audio); } catch (e) { this.d.out(`Could not transcribe: ${(e as Error).message}`); return; }
+    try { text = (await Promise.all(texts)).map(t => t.trim()).filter(Boolean).join(' '); } catch (e) { this.d.out(`Could not transcribe: ${(e as Error).message}`); return; }
     if (this.closed) return;
     if (!text) { this.d.out('(no speech heard, ignored)'); return; }
     this.d.out(`You: ${text}  (${seconds(this.clock() - released)})`);

@@ -271,3 +271,45 @@ describe('audio helpers', () => {
     expect([4, 5, 6, 7].map(i => w.readInt16LE(44 + i * 2 - 8))).toEqual([0, 32767, -32767, 32767]);
   });
 });
+
+describe('transcribing while the person is still talking', () => {
+  const tone = (s: number) => { const a = new Float32Array(Math.round(s * SAMPLE_RATE)); for (let i = 0; i < a.length; i++) a[i] = 0.2 * Math.sin(2 * Math.PI * 180 * i / SAMPLE_RATE) * (0.6 + 0.4 * Math.sin(2 * Math.PI * 4 * i / SAMPLE_RATE)); return a; };
+  const hush = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE));
+
+  it('decodes each part at its pause, in order, and only the last part is left at release; the texts are joined', async () => {
+    const lines: string[] = [];
+    const mics: FakeMic[] = [];
+    const agent = new FakeAgent();
+    const decoded: number[] = [];
+    const words = ['open paint', 'and draw', 'a clock'];
+    const recognizer = { transcribe: async (a: Float32Array) => { decoded.push(Math.round(a.length / SAMPLE_RATE * 10) / 10); return words[decoded.length - 1]; } };
+    const session = new VoiceSession({ hook: { start() {}, stop() {} }, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, out: l => lines.push(l) });
+    session.onKey('down');
+    const feed = (a: Float32Array) => { for (let at = 0; at < a.length; at += 1600) mics[0].onChunk!(a.subarray(at, at + 1600)); };
+    feed(tone(1.8)); feed(hush(0.5));
+    await tick(); await tick();
+    expect(decoded).toHaveLength(1);              // decoded before the key was released
+    feed(tone(1.8)); feed(hush(0.5));
+    await tick(); await tick();
+    expect(decoded).toHaveLength(2);
+    feed(tone(1.4));
+    expect(decoded).toHaveLength(2);
+    session.onKey('up');
+    await tick(); await tick(); await tick();
+    expect(decoded).toHaveLength(3);              // only the last part after release
+    expect(decoded[2]).toBeCloseTo(1.6, 1);   // 1.4 s of speech plus the 0.2 s of quiet left after the cut
+    expect(agent.sent).toEqual(['open paint and draw a clock']);
+  });
+  it('an abandoned or cancelled recording sends nothing, whatever was decoded already', async () => {
+    const mics: FakeMic[] = [];
+    const agent = new FakeAgent();
+    const recognizer = { transcribe: vi.fn(async () => 'partial') };
+    const session = new VoiceSession({ hook: { start() {}, stop() {} }, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, out: () => {} });
+    session.onKey('down');
+    for (const a of [tone(1.8), hush(0.5)]) for (let at = 0; at < a.length; at += 1600) mics[0].onChunk!(a.subarray(at, at + 1600));
+    await tick();
+    session.onKey('abandon'); session.onKey('up');
+    await tick(); await tick();
+    expect(agent.sent).toEqual([]);
+  });
+});

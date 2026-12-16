@@ -29,6 +29,7 @@ Hold the hotkey, speak, release. The transcript is printed in the terminal (`You
 
 - **Follow-ups work.** With Claude Code every request goes to one long-running conversation, so "now the second one" refers to what you just did. Codex takes one prompt per run, so with Codex each request starts a new run and has no memory of the last one; the ready line says so.
 - **One request at a time.** If you hold the hotkey while a request is running, your next request is recorded and queued (`queued`), then runs when the first one finishes.
+- **Transcribed as you talk.** At natural pauses (about 0.3 s of quiet, after at least 1.5 s of speech) the part so far is transcribed in the background, so on release only the last part is left to decode.
 - **Short or silent recordings are ignored** (under 0.3 seconds, or no speech found). A recording stops at 60 seconds.
 
 ### Options
