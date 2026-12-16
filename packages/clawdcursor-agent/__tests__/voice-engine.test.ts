@@ -95,7 +95,7 @@ describe('keyboard hook (uiohook-napi faked)', () => {
         hook.start(e => seen.push(e));
         const ev = (keycode: number) => ({ keycode, ctrlKey: true, altKey: false, shiftKey: false, metaKey: true });
         u.emit('keydown', ev(29)); u.emit('keydown', ev(3675)); u.emit('keyup', ev(3675)); u.emit('keyup', ev(29));
-        expect(seen).toEqual(['down', 'up']);
+        expect(seen).toEqual(['arm', 'down', 'up']);
         expect(u.keyTap).not.toHaveBeenCalled();
       }
     });

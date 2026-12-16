@@ -93,11 +93,11 @@ describe('hotkey tracker: a chord of modifiers alone (Ctrl+Win)', () => {
 
   it('is down once both are down, in either order, and up when either is released', () => {
     const t = make();
-    expect(down(t, KEYS.Ctrl)).toBeNull();
+    expect(down(t, KEYS.Ctrl)).toBe('arm');
     expect(down(t, KEYS.Meta)).toBe('down');
     expect(up(t, KEYS.Meta)).toBe('up');
     expect(up(t, KEYS.Ctrl)).toBeNull();
-    expect(down(t, KEYS.Meta)).toBeNull();
+    expect(down(t, KEYS.Meta)).toBe('arm');
     expect(down(t, KEYS.Ctrl)).toBe('down');
     expect(up(t, KEYS.Ctrl)).toBe('up');
   });
@@ -164,5 +164,45 @@ describe('hotkey tracker: a chord of modifiers alone (Ctrl+Win)', () => {
     t.keydown(ev(KEYS.Space, { ctrlKey: true, altKey: true }));
     expect(t.keyup(ev(KEYS.F24))).toBeNull();
     expect(t.isHeld).toBe(true);
+  });
+});
+
+describe('hotkey tracker: arming the microphone at the first key of the chord', () => {
+  const make = () => new HotkeyTracker(parseHotkey('Ctrl+Win'), KEYS);
+  const down = (t: HotkeyTracker, code: number) => t.keydown(ev(code));
+  const up = (t: HotkeyTracker, code: number) => t.keyup(ev(code));
+
+  it('arms at the first required modifier, then down when the chord forms (no second arm)', () => {
+    const t = make();
+    expect(down(t, KEYS.Meta)).toBe('arm');
+    expect(down(t, KEYS.Meta)).toBeNull();   // auto-repeat
+    expect(down(t, KEYS.Ctrl)).toBe('down');
+    expect(up(t, KEYS.Ctrl)).toBe('up');
+  });
+  it('disarms when that first modifier is released alone', () => {
+    const t = make();
+    down(t, KEYS.Ctrl);
+    expect(up(t, KEYS.Ctrl)).toBe('disarm');
+    expect(up(t, KEYS.Ctrl)).toBeNull();
+  });
+  it('disarms when another key joins (Ctrl+C), and nothing re-arms until the modifier is released', () => {
+    const t = make();
+    expect(down(t, KEYS.Ctrl)).toBe('arm');
+    expect(down(t, KEYS.A)).toBe('disarm');
+    expect(down(t, KEYS.Meta)).toBeNull();
+    up(t, KEYS.A); up(t, KEYS.Meta); up(t, KEYS.Ctrl);
+    expect(down(t, KEYS.Ctrl)).toBe('arm');
+  });
+  it('does not arm for an extra modifier (Shift), or while a key is already down', () => {
+    const t = make();
+    expect(down(t, KEYS.Shift)).toBeNull();
+    expect(down(t, KEYS.Ctrl)).toBe('arm');
+    const u = make();
+    down(u, KEYS.A);
+    expect(down(u, KEYS.Ctrl)).toBeNull();
+  });
+  it('a chord with a main key never arms (existing behaviour)', () => {
+    const t = new HotkeyTracker(parseHotkey('Ctrl+Alt+Space'), KEYS);
+    expect(t.keydown(ev(KEYS.Ctrl, { ctrlKey: true }))).toBeNull();
   });
 });
