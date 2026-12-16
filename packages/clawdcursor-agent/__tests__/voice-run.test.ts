@@ -50,6 +50,7 @@ function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: bo
     setup,
     detect: { claude: async () => cli('claude', o.claude ?? true), codex: async () => cli('codex', o.codex ?? false) },
     load: load as never, newAgent: newAgent as never, startServer: startServer as never,
+    stopped: () => false, resume: async () => true, watchStop: () => () => {},
     untilQuit: shutdown => new Promise(resolve => { quit = () => { shutdown(); resolve(); }; if (!o.hold) setImmediate(() => quit()); }),
   };
   return { dataDir, lines, events, deps, load, newAgent, startServer, bridge, closed, sent, keys, callsMade, quit: () => quit(), cleanup: () => fs.rmSync(dataDir, { recursive: true, force: true }) };
@@ -265,6 +266,40 @@ describe('clawdcursor realtime', () => {
     r.quit(); await done; r.cleanup();
   });
 
+  describe('stop ends realtime', () => {
+    it('a stop while running ends it: one goodbye line, hook, agent and server closed, exit 0', async () => {
+      const r = rig({ hold: true });
+      let stop = () => {};
+      r.deps.watchStop = (_d, on) => { stop = on; return () => {}; };
+      const done = runVoice({}, ctx(r.dataDir), r.deps);
+      await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true));
+      stop();
+      const res = await done;
+      expect(res.exitCode).toBe(0);
+      expect(r.lines.filter(l => l === 'Stopped. Goodbye.')).toHaveLength(1);
+      expect(r.events).toEqual(expect.arrayContaining(['hook stop', 'agent closed', 'bridge closed']));
+      expect(r.closed.bridge).toBe(1);
+      r.cleanup();
+    });
+    it('starting again clears a stop from before, and says so in one line', async () => {
+      const r = rig();
+      const resume = vi.fn(async () => true);
+      r.deps.stopped = () => true; r.deps.resume = resume;
+      await runVoice({}, ctx(r.dataDir), r.deps);
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(r.lines.filter(l => /Control was stopped earlier/.test(l))).toHaveLength(1);
+      r.cleanup();
+    });
+    it('no stop in force: nothing is cleared and nothing is said', async () => {
+      const r = rig();
+      const resume = vi.fn(async () => true);
+      r.deps.resume = resume;
+      await runVoice({}, ctx(r.dataDir), r.deps);
+      expect(resume).not.toHaveBeenCalled();
+      expect(r.lines.join('\n')).not.toMatch(/stopped earlier/);
+      r.cleanup();
+    });
+  });
   describe('hotkey choice', () => {
     const save = (r: ReturnType<typeof rig>, c: unknown) => fs.writeFileSync(path.join(r.dataDir, 'realtime.json'), JSON.stringify(c));
     it('uses the saved hotkey, and --hotkey overrides it for one run', async () => {

@@ -77,9 +77,9 @@ One clawdcursor serves both the instant commands and the agent: realtime starts 
 
 ## How to stop
 
-- **Quit realtime:** Ctrl+C in the terminal. This kills the agent process it started and releases the microphone and keyboard hook.
+- **Quit realtime:** Ctrl+C in the terminal, or close the terminal window. This ends the agent process it started and its clawdcursor server cleanly, and releases the microphone and keyboard hook.
 - **Stop what the agent is doing:** hold the hotkey and press **Escape**, or say just "stop" or "cancel". The running request is killed and anything queued is dropped; the next request starts a fresh agent conversation.
-- **Stop clawdcursor itself:** `clawdcursor stop`, as always.
+- **Stop clawdcursor itself:** Stop on the on-screen pill, or `clawdcursor stop` in a terminal. While realtime runs, either one ends realtime too (it prints `Stopped. Goodbye.`). Starting `clawdcursor` again gives control back, as `clawdcursor resume` does, and says so in one line.
 
 ## Safety
 
