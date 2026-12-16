@@ -63,19 +63,26 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
 
   let session: VoiceSession;
   let agent: VoiceAgent | null = null;
+  let note: string | undefined;
+  let warm: Promise<{ ok: boolean; note?: string }> = Promise.resolve({ ok: true });
   try {
-    out('Loading the speech model ...');
-    const native = d.load(ctx.dataDir, describeSpec(hotkey), modelPaths(ctx.dataDir));
+    out('Loading the speech model and starting the agent ...');
+    // The agent starts first and warms up in its own process while this one loads the model (which blocks it for seconds).
     agent = d.newAgent(picked.agent, picked.cli, ctx);
+    warm = agent.warm?.() ?? Promise.resolve({ ok: true });
+    const native = d.load(ctx.dataDir, describeSpec(hotkey), modelPaths(ctx.dataDir));
     session = new VoiceSession({ ...native, agent, out, saveAudio: opts.saveAudio });
-    session.start();
+    const warmed = await warm;
+    if (!warmed.ok) { session.shutdown(); return fail(`Could not start ${picked.agent}: ${warmed.note ?? 'it exited'}`); }
+    session.start();   // the hotkey is live only now: Ready means the model and the agent are both up
+    note = warmed.note;
   } catch (e) {
     agent?.close();
     return fail(`Could not start voice: ${(e as Error).message}${setup.platform === 'darwin' ? ' (macOS: allow the Microphone and Input Monitoring for your terminal; see docs/voice.md.)' : ''}`);
   }
 
   const label = describeHotkey(hotkey, setup.platform);
-  out(`Ready (${picked.agent}${agent.followUps ? '' : ', one run per request'}): hold ${label} to talk, release to send. Escape while held, or saying "stop", cancels. Ctrl+C to quit.`);
+  out(`Ready (${picked.agent}${agent.followUps ? '' : ', one run per request'}): hold ${label} to talk, release to send. Escape while held, or saying "stop", cancels. Ctrl+C to quit.${note ? ` (${note})` : ''}`);
   await d.untilQuit(() => session.shutdown());
   return { exitCode: 0 };
 }

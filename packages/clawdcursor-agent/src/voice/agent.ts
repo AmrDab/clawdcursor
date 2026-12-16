@@ -34,6 +34,11 @@ export interface VoiceAgent {
   /** Kill the process and remove the temporary files. */
   close(): void;
   readonly followUps: boolean;
+  /**
+   * Start the agent now, with its clawdcursor server connected, so the first request does not pay for it. Makes no model
+   * call. Absent when there is nothing to keep warm (Codex runs a process per request).
+   */
+  warm?(timeoutMs?: number): Promise<{ ok: boolean; note?: string }>;
 }
 
 export type Spawn = typeof start;
@@ -61,6 +66,7 @@ export class ClaudeVoiceAgent implements VoiceAgent {
   private child: ChildProcess | null = null;
   private workDir: string | null = null;
   private pending: ((r: AgentReply) => void) | null = null;
+  private warming: ((r: { ok: boolean; note?: string }) => void) | null = null;
   private rest = '';
   private lastText = '';
   private stderr = '';
@@ -93,6 +99,7 @@ export class ClaudeVoiceAgent implements VoiceAgent {
   }
 
   private onEvent(ev: TraceEvent): void {
+    if (ev.kind === 'start' && ev.server !== 'pending') this.warmed(ev.server === 'connected' ? { ok: true } : { ok: false, note: `the clawdcursor MCP server did not connect (${ev.server})` });
     if (ev.kind === 'text') this.lastText = ev.text;
     if (ev.kind === 'final') {
       const text = (ev.text || this.lastText).trim();
@@ -105,6 +112,7 @@ export class ClaudeVoiceAgent implements VoiceAgent {
   /** The process is gone (or never started): the request in flight, if any, ends with `reply`, and the next send starts afresh. */
   private finish(child: ChildProcess, reply: AgentReply): void {
     if (this.child !== child) return;   // an aborted process closing late: it has no request any more
+    this.warmed({ ok: false, note: reply.text });
     this.dispose();
     const p = this.pending; this.pending = null;
     p?.(reply);
@@ -113,6 +121,20 @@ export class ClaudeVoiceAgent implements VoiceAgent {
   private dispose(): void {
     this.child = null;
     if (this.workDir) { fs.rmSync(this.workDir, { recursive: true, force: true, maxRetries: 2 }); this.workDir = null; }
+  }
+
+  private warmed(r: { ok: boolean; note?: string }): void {
+    const w = this.warming; this.warming = null;
+    w?.(r);
+  }
+
+  /** Start `claude -p` waiting on stdin and resolve once its init line says the clawdcursor server is connected (or after `timeoutMs`). */
+  warm(timeoutMs = 20_000): Promise<{ ok: boolean; note?: string }> {
+    return new Promise(resolve => {
+      const timer = setTimeout(() => this.warmed({ ok: true, note: 'the agent is still starting' }), timeoutMs);
+      this.warming = r => { clearTimeout(timer); resolve(r); };
+      this.child ??= this.launch();
+    });
   }
 
   send(text: string): Promise<AgentReply> {

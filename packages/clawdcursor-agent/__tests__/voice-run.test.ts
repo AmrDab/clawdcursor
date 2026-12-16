@@ -13,7 +13,7 @@ const cli = (id: 'claude' | 'codex', ok = true): CliStatus => ok
   ? { id, exe: `/bin/${id}`, version: '1', signedIn: true, detail: null, fix: null }
   : { id, exe: null, version: null, signedIn: null, detail: null, fix: `${id} missing` };
 
-function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: boolean; ready?: boolean; isTTY?: boolean } = {}) {
+function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: boolean; ready?: boolean; isTTY?: boolean; warm?: () => Promise<{ ok: boolean; note?: string }> } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-run-'));
   if (o.ready !== false) {
     for (const [p, v] of Object.entries(VOICE_PACKAGES)) {
@@ -31,7 +31,7 @@ function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: bo
     isTTY: o.isTTY ?? false, dataDir, platform: o.platform ?? 'win32', arch: o.arch ?? 'x64', out: l => lines.push(l),
     ask: async () => false, npm: async () => 1, fetch: (async () => { throw new Error('no network'); }) as never,
   };
-  const agent: VoiceAgent = { followUps: true, send: async () => ({ ok: true, text: 'ok' }), abort() {}, close: () => events.push('agent closed') };
+  const agent: VoiceAgent = { followUps: true, ...(o.warm ? { warm: () => { events.push('agent warm'); return o.warm!(); } } : {}), send: async () => ({ ok: true, text: 'ok' }), abort() {}, close: () => events.push('agent closed') };
   let quit: () => void = () => {};
   const load = vi.fn((_d: string, hotkey: string) => {
     events.push(`load ${hotkey}`);
@@ -56,7 +56,29 @@ describe('clawdcursor voice', () => {
     expect(ready).toHaveLength(1);
     expect(ready[0]).toMatch(/hold Ctrl\+Win to talk, release to send/);
     expect(ready[0]).toMatch(/Ctrl\+C to quit/);
-    expect(r.events).toEqual(['load ctrl+meta', 'agent claude', 'hook start', 'hook stop', 'agent closed']);
+    expect(r.events).toEqual(['agent claude', 'load ctrl+meta', 'hook start', 'hook stop', 'agent closed']);
+    r.cleanup();
+  });
+  it('starts the agent warming before the model loads, and prints Ready only once the agent is up and the hotkey is live', async () => {
+    let up!: (r: { ok: boolean }) => void;
+    const r = rig({ warm: () => new Promise(res => { up = res; }) });
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await new Promise(res => setTimeout(res, 20));
+    expect(r.events).toEqual(['agent claude', 'agent warm', 'load ctrl+meta']);   // agent first, then the model
+    expect(r.lines.some(l => l.startsWith('Ready'))).toBe(false);
+    expect(r.events).not.toContain('hook start');
+    up({ ok: true });
+    await done;
+    expect(r.events.indexOf('hook start')).toBeGreaterThan(r.events.indexOf('agent warm'));
+    expect(r.lines.filter(l => l.startsWith('Ready'))).toHaveLength(1);
+    r.cleanup();
+  });
+  it('an agent that cannot start fails voice without a Ready line, and is closed', async () => {
+    const r = rig({ warm: async () => ({ ok: false, note: 'the clawdcursor MCP server did not connect (failed)' }) });
+    expect((await runVoice({}, ctx(r.dataDir), r.deps)).exitCode).toBe(1);
+    expect(r.lines.join('\n')).toMatch(/Could not start claude: the clawdcursor MCP server did not connect/);
+    expect(r.lines.some(l => l.startsWith('Ready'))).toBe(false);
+    expect(r.events).toContain('agent closed');
     r.cleanup();
   });
   it('--hotkey is used; the macOS default is Ctrl+Option+Space', async () => {

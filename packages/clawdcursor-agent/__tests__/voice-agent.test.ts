@@ -153,6 +153,57 @@ describe('Claude Code as one long-running process', () => {
   });
 });
 
+describe('warm start', () => {
+  const made: ReturnType<typeof fakeChild>[] = [];
+  const spawn = vi.fn((..._a: unknown[]) => { const f = fakeChild(); made.push(f); return f.child as never; });
+  const agent = () => new ClaudeVoiceAgent({ cli: { ...status('claude'), exe: '/bin/claude' }, node: 'node', coreEntry: '/c/cli.js', spawn: spawn as never });
+  const init = (state: string) => `${JSON.stringify({ type: 'system', subtype: 'init', model: 'm', mcp_servers: [{ name: 'clawdcursor', status: state }], tools: [] })}\n`;
+  afterEach(() => { made.length = 0; spawn.mockClear(); });
+
+  it('starts the process at once, writes nothing to it (no model call), and is ready when the server is connected', async () => {
+    const a = agent();
+    let ready: unknown = null;
+    void a.warm().then(r => { ready = r; });
+    await tick();
+    expect(spawn).toHaveBeenCalledTimes(1);
+    made[0].child.stdout.write(init('pending'));
+    await tick();
+    expect(ready).toBeNull();
+    made[0].child.stdout.write(init('connected'));
+    await tick();
+    expect(ready).toEqual({ ok: true });
+    expect(made[0].written).toEqual([]);
+    const p = a.send('open paint');   // the first request uses the warm process
+    await tick();
+    expect(spawn).toHaveBeenCalledTimes(1);
+    made[0].child.stdout.write(resultLine('ok'));
+    expect((await p).ok).toBe(true);
+    a.close();
+  });
+  it('reports a server that failed to connect, and a process that dies before it is ready', async () => {
+    const a = agent();
+    const p = a.warm();
+    await tick();
+    made[0].child.stdout.write(init('failed'));
+    expect(await p).toEqual({ ok: false, note: 'the clawdcursor MCP server did not connect (failed)' });
+    a.close();
+    const b = agent();
+    const q = b.warm();
+    await tick();
+    made[1].child.emit('close', 1);
+    expect(await q).toMatchObject({ ok: false });
+  });
+  it('gives up waiting after the timeout, but stays started', async () => {
+    const a = agent();
+    expect(await a.warm(10)).toEqual({ ok: true, note: 'the agent is still starting' });
+    expect(spawn).toHaveBeenCalledTimes(1);
+    a.close();
+  });
+  it('Codex has nothing to keep warm', () => {
+    expect(new CodexVoiceAgent({ cli: { ...status('codex'), exe: '/bin/codex' }, node: 'node', coreEntry: '/c/cli.js' }).warm).toBeUndefined();
+  });
+});
+
 describe('Codex: a run per request', () => {
   it('says it has no follow-ups, runs the request on stdin and returns the last message', async () => {
     const made: ReturnType<typeof fakeChild>[] = [];
