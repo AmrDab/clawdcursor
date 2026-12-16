@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { SERVER_NAME, killTree, start, type CliCommand } from '../hosts';
-import { claudeMcpConfig, claudeTaskCommand, codexTaskCommand, mcpEntry, streamJsonUser, type McpEntry } from '../runners';
+import { claudeMcpConfig, claudeTaskCommand, codexTaskCommand, mcpEntry, streamJsonUser, type McpEntry, type McpHttp } from '../runners';
 import { claudeEvents, codexEvents, type TraceEvent } from '../trace';
 import type { CliStatus } from '../detect';
 
@@ -19,10 +19,11 @@ export const VOICE_PROMPT = [
   'Act immediately on what was clearly asked: do not ask to confirm it or describe a plan first.',
   'The request was transcribed from speech, so allow for transcription mistakes (similar-sounding words, dropped words, misspelled names) and act on the most likely meaning.',
   "Be fast: use clawdcursor's name-based actions (accessibility invoke and set_value, smart_click by visible label) instead of screenshots, and put several steps that do not depend on each other into one batch call.",
+  'Each tool result ends with a certainty line. Before saying Done: if any step since your last look (a screenshot, read_tree or copy_all_text) is under 80%, check once with a screenshot_region of only the changed area, then fix what is wrong once. At 80% or more, finish without a screenshot. To draw or lay something out, plan all the strokes from one screenshot and send them in one batch.',
   'Use the pause card (the system tool, action pause_for_user) only for what only the person can do (a sign-in, a code, a CAPTCHA), when the request is truly ambiguous, or before an irreversible action they did not ask for (sending, deleting, paying, closing unsaved work); follow the answer.',
   'Only a click on that card approves anything: a spoken "yes" or "go ahead" is never an approval.',
   'Later messages are follow-ups in the same conversation.',
-  'Keep any final reply to one short line.',
+  'Keep any final reply to one short line that says what you saw or verified, not what you meant to do.',
 ].join(' ');
 
 export interface AgentReply { ok: boolean; text: string; /** The request was aborted (not a failure to report). */ stopped?: boolean }
@@ -45,7 +46,9 @@ export interface VoiceAgent {
 
 export type Spawn = typeof start;
 
-export interface AgentOptions { cli: CliStatus & { exe: string }; node: string; coreEntry: string; model?: string; spawn?: Spawn }
+export interface AgentOptions { cli: CliStatus & { exe: string }; node: string; coreEntry: string; model?: string; spawn?: Spawn;
+  /** Realtime's shared server (bridge.ts): the agent connects to it instead of starting a clawdcursor of its own; `runId` is the one that server runs under. */
+  server?: McpHttp & { runId: string } }
 
 function spawnEnv(c: CliCommand): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, ...c.env };
@@ -59,13 +62,13 @@ export function claudeVoiceCommand(o: { exe: string; model?: string; mcpConfigPa
   return { ...c, stdin: undefined };   // requests are written one by one, not up front
 }
 
-export function codexVoiceCommand(o: { exe: string; model?: string; entry: McpEntry; workDir: string; lastMessagePath: string; task: string }): CliCommand {
+export function codexVoiceCommand(o: { exe: string; model?: string; entry: McpEntry | McpHttp; workDir: string; lastMessagePath: string; task: string }): CliCommand {
   return codexTaskCommand({ ...o, systemPrompt: VOICE_PROMPT });
 }
 
 export class ClaudeVoiceAgent implements VoiceAgent {
   readonly followUps = true;
-  readonly runId = `voice-${Date.now()}`;
+  readonly runId: string;
   private child: ChildProcess | null = null;
   private workDir: string | null = null;
   private pending: ((r: AgentReply) => void) | null = null;
@@ -75,12 +78,13 @@ export class ClaudeVoiceAgent implements VoiceAgent {
   private stderr = '';
   private readonly spawn: Spawn;
 
-  constructor(private readonly o: AgentOptions) { this.spawn = o.spawn ?? start; }
+  constructor(private readonly o: AgentOptions) { this.spawn = o.spawn ?? start; this.runId = o.server?.runId ?? `voice-${Date.now()}`; }
+
 
   private launch(): ChildProcess {
     this.workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawdcursor-voice-'));   // an empty cwd: none of the person's CLAUDE.md
     const mcpConfigPath = path.join(this.workDir, 'mcp.json');
-    const entry = mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: this.runId });
+    const entry = this.o.server ?? mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: this.runId });
     fs.writeFileSync(mcpConfigPath, claudeMcpConfig(entry), { flag: 'wx', mode: 0o600 });
     const c = claudeVoiceCommand({ exe: this.o.cli.exe, model: this.o.model, mcpConfigPath });
     const child = this.spawn(c.cmd, c.args, { cwd: this.workDir, env: spawnEnv(c), stdio: ['pipe', 'pipe', 'pipe'] });
@@ -166,17 +170,18 @@ export class ClaudeVoiceAgent implements VoiceAgent {
 /** codex exec per request: no follow-up memory between requests (Codex takes one prompt per process). */
 export class CodexVoiceAgent implements VoiceAgent {
   readonly followUps = false;
-  readonly runId = `voice-${Date.now()}`;
+  readonly runId: string;
   private child: ChildProcess | null = null;
   private stopped = false;
   private readonly spawn: Spawn;
 
-  constructor(private readonly o: AgentOptions) { this.spawn = o.spawn ?? start; }
+  constructor(private readonly o: AgentOptions) { this.spawn = o.spawn ?? start; this.runId = o.server?.runId ?? `voice-${Date.now()}`; }
+
 
   send(text: string): Promise<AgentReply> {
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawdcursor-voice-'));
     const lastMessagePath = path.join(workDir, 'last-message.txt');
-    const entry = mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: this.runId });
+    const entry = this.o.server ?? mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: this.runId });
     const c = codexVoiceCommand({ exe: this.o.cli.exe, model: this.o.model, entry, workDir, lastMessagePath, task: text });
     this.stopped = false;
     return new Promise(resolve => {

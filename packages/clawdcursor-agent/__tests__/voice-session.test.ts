@@ -10,6 +10,7 @@ vi.mock('fs', async importOriginal => {
 import type { AgentReply, VoiceAgent } from '../src/voice/agent';
 import { SAMPLE_RATE, floatsOf, type Hook, type Mic } from '../src/voice/engine';
 import { MAX_SECONDS, MIN_SECONDS, VoiceSession, isStopWord } from '../src/voice/session';
+import type { ToolCaller } from '../src/voice/instant-runner';
 import { wavBytes } from '../src/voice/wav';
 
 const tick = () => new Promise(r => setImmediate(r));
@@ -35,7 +36,7 @@ class FakeAgent implements VoiceAgent {
   close() { this.closed = true; }
 }
 
-function rig(opts: { saveAudio?: string; transcripts?: string[] } = {}) {
+function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; certainty?: { reset(): void; describe(): string } } = {}) {
   const lines: string[] = [];
   const mics: FakeMic[] = [];
   const agent = new FakeAgent();
@@ -43,7 +44,7 @@ function rig(opts: { saveAudio?: string; transcripts?: string[] } = {}) {
   const hook: Hook & { stopped: boolean } = { stopped: false, start() { /* the test calls onKey */ }, stop() { this.stopped = true; } };
   const recognizer = { transcribe: vi.fn(async () => heard.shift() ?? '') };
   const session = new VoiceSession({ postRollMs: 0,
-    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, out: l => lines.push(l),
+    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, certainty: opts.certainty, out: l => lines.push(l),
     saveAudio: opts.saveAudio, now: () => new Date('2026-12-15T12:00:00Z'),
   });
   /** hold, speak `s` seconds, release */
@@ -473,5 +474,133 @@ describe('microphone pre-open and post-roll', () => {
     r.session.shutdown();
     expect(r.mics[0].stopped).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('instant commands', () => {
+  const caller = (reply: { ok: boolean; text: string } | Error) => {
+    const calls: [string, unknown][] = [];
+    const c: ToolCaller = { async call(tool, args) { calls.push([tool, args]); if (reply instanceof Error) throw reply; return reply; } };
+    return { c, calls };
+  };
+
+  it('a plain command runs on the server and never reaches the agent', async () => {
+    const { c, calls } = caller({ ok: true, text: 'ok' });
+    const r = rig({ transcripts: ['Open Paint.'], instant: c });
+    await r.speak(1);
+    await tick();
+    expect(calls).toEqual([['window', { action: 'open_app', name: 'paint' }]]);
+    expect(r.agent.sent).toEqual([]);
+    expect(r.lines.some(l => /^Done in \d+\.\d s \(instant\): Opened Paint\.$/.test(l))).toBe(true);
+  });
+
+  it('a refusal says so and passes the request to the agent once, with the refusal text', async () => {
+    const { c, calls } = caller({ ok: false, text: 'No matching window found.' });
+    const r = rig({ transcripts: ['close notepad'], instant: c });
+    await r.speak(1);
+    await tick();
+    expect(calls.length).toBe(1);
+    expect(r.lines).toContain('Instant command failed (No matching window found.); passing it to the agent.');
+    expect(r.agent.sent.length).toBe(1);
+    expect(r.agent.sent[0]).toMatch(/^close notepad\n\n.*No matching window found\./);
+    r.agent.settle({ ok: true, text: 'done' });
+    await tick();
+    expect(calls.length).toBe(1);
+  });
+
+  it('a server that throws is the same as a refusal', async () => {
+    const { c } = caller(new Error('connection closed'));
+    const r = rig({ transcripts: ['scroll down'], instant: c });
+    await r.speak(1);
+    await tick();
+    expect(r.agent.sent[0]).toMatch(/connection closed/);
+  });
+
+  it('an unknown or compound request goes to the agent untouched, with no server call', async () => {
+    const { c, calls } = caller({ ok: true, text: 'ok' });
+    const r = rig({ transcripts: ['open Paint and draw a clock'], instant: c });
+    await r.speak(1);
+    await tick();
+    expect(calls).toEqual([]);
+    expect(r.agent.sent).toEqual(['open Paint and draw a clock']);
+  });
+
+  it('with no instant server (--no-instant) a plain command goes to the agent', async () => {
+    const r = rig({ transcripts: ['open paint'] });
+    await r.speak(1);
+    await tick();
+    expect(r.agent.sent).toEqual(['open paint']);
+  });
+
+  it('the next request waits while the agent is busy, and an instant one after it still runs', async () => {
+    const { c, calls } = caller({ ok: true, text: 'ok' });
+    const r = rig({ transcripts: ['draw a clock', 'scroll down'], instant: c });
+    await r.speak(1);
+    await r.speak(1);
+    expect(calls).toEqual([]);
+    r.agent.settle({ ok: true, text: 'done' });
+    await tick(); await tick();
+    expect(calls).toEqual([['computer', { action: 'scroll', direction: 'down' }]]);
+    expect(r.agent.sent).toEqual(['draw a clock']);
+  });
+});
+
+describe('certainty in the Done line', () => {
+  const meter = (text: string) => { const resets: number[] = []; return { resets, c: { reset() { resets.push(1); }, describe: () => text } }; };
+
+  it('the agent\'s Done line carries the bridge\'s certainty, not the agent\'s words', async () => {
+    const m = meter('certainty 95%');
+    const r = rig({ transcripts: ['draw a clock'], certainty: m.c });
+    await r.speak(1);
+    expect(m.resets.length).toBe(1);   // reset before the request
+    r.agent.settle({ ok: true, text: 'Done, I am 100% sure it is perfect' });
+    await tick();
+    expect(r.lines.at(-1)).toMatch(/^Done in \d+\.\d s \(certainty 95%\): Done, I am 100% sure/);
+  });
+  it('a look after the acts: checked on screen, no number', async () => {
+    const r = rig({ transcripts: ['draw a clock'], certainty: meter('checked on screen').c });
+    await r.speak(1);
+    r.agent.settle({ ok: true, text: 'a clock' });
+    await tick();
+    expect(r.lines.at(-1)).toMatch(/^Done in \d+\.\d s \(checked on screen\): a clock$/);
+  });
+  it('finishing with a weak step unchecked says so', async () => {
+    const r = rig({ transcripts: ['draw a clock'], certainty: meter('certainty 40%, not checked').c });
+    await r.speak(1);
+    r.agent.settle({ ok: true, text: 'a clock' });
+    await tick();
+    expect(r.lines.at(-1)).toMatch(/^Done in \d+\.\d s \(certainty 40%, not checked\): a clock$/);
+  });
+  it('no steps taken: no certainty is printed', async () => {
+    const r = rig({ transcripts: ['what time is it'], certainty: meter('').c });
+    await r.speak(1);
+    r.agent.settle({ ok: true, text: 'noon' });
+    await tick();
+    expect(r.lines.at(-1)).toMatch(/^Done in \d+\.\d s: noon$/);
+  });
+  it('a failed request prints no certainty', async () => {
+    const r = rig({ transcripts: ['draw a clock'], certainty: meter('certainty 40%, not checked').c });
+    await r.speak(1);
+    r.agent.settle({ ok: false, text: 'could not' });
+    await tick();
+    expect(r.lines.at(-1)).toMatch(/^Failed in \d+\.\d s: could not$/);
+  });
+  it('an instant command carries it too: (instant, certainty 90%)', async () => {
+    const m = meter('certainty 90%');
+    const c: ToolCaller = { async call() { return { ok: true, text: 'x' }; } };
+    const r = rig({ transcripts: ['open paint'], instant: c, certainty: m.c });
+    await r.speak(1);
+    await tick();
+    expect(m.resets.length).toBe(1);
+    expect(r.lines.at(-1)).toMatch(/^Done in \d+\.\d s \(instant, certainty 90%\): Opened Paint\.$/);
+  });
+  it('an instant command refused: the agent starts from a fresh record', async () => {
+    const m = meter('certainty 0%, not checked');
+    const c: ToolCaller = { async call() { return { ok: false, text: 'No matching window found.' }; } };
+    const r = rig({ transcripts: ['close notepad'], instant: c, certainty: m.c });
+    await r.speak(1);
+    await tick();
+    expect(m.resets.length).toBe(2);   // one for the instant try, one for the agent
+    expect(r.agent.sent.length).toBe(1);
   });
 });

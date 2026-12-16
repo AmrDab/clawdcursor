@@ -17,14 +17,21 @@ describe('cli wiring', () => {
     const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     await import('../surface/cli');
     await vi.waitFor(() => expect(exit).toHaveBeenCalled());
-    expect(addons.runVoiceCommand).toHaveBeenCalledWith({ agent: 'codex', hotkey: 'Ctrl+Shift+F9', saveAudio: 'd', yes: true });
+    expect(addons.runVoiceCommand).toHaveBeenCalledWith({ agent: 'codex', hotkey: 'Ctrl+Shift+F9', saveAudio: 'd', yes: true, instant: true });
     expect(exit).toHaveBeenCalledWith(0);
   });
-  it('`realtime` alone passes no options', async () => {
+  it('`realtime --no-instant` turns the instant commands off', async () => {
+    process.argv = ['node', 'cli.js', 'realtime', '--no-instant'];
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    await import('../surface/cli');
+    await vi.waitFor(() => expect(exit).toHaveBeenCalled());
+    expect(addons.runVoiceCommand).toHaveBeenCalledWith({ instant: false });
+  });
+  it('`realtime` alone leaves the instant commands on', async () => {
     process.argv = ['node', 'cli.js', 'realtime'];
     const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     await import('../surface/cli');
     await vi.waitFor(() => expect(exit).toHaveBeenCalled());
-    expect(addons.runVoiceCommand).toHaveBeenCalledWith({});
+    expect(addons.runVoiceCommand).toHaveBeenCalledWith({ instant: true });
   });
 });

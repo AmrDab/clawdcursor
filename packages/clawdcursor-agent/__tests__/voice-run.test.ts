@@ -37,14 +37,17 @@ function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: bo
     events.push(`load ${hotkey}`);
     return { hook: { start: () => events.push('hook start'), stop: () => events.push('hook stop') }, newMic: () => ({ start() {}, stop() {} }), recognizer: { transcribe: async () => '' } };
   });
+  const closed = { bridge: 0 };
+  const bridge = { url: 'http://127.0.0.1:1/mcp', token: 't', caller: { call: async () => ({ ok: true, text: '' }) }, certainty: { reset() {}, describe: () => '' }, close: async () => { closed.bridge++; events.push('bridge closed'); } };
+  const startServer = vi.fn(async (_c: unknown, _runId: string) => { events.push('server'); return bridge; });
   const newAgent = vi.fn((which: string) => { events.push(`agent ${which}`); return agent; });
   const deps: Partial<VoiceDeps> = {
     setup,
     detect: { claude: async () => cli('claude', o.claude ?? true), codex: async () => cli('codex', o.codex ?? false) },
-    load: load as never, newAgent: newAgent as never,
+    load: load as never, newAgent: newAgent as never, startServer: startServer as never,
     untilQuit: shutdown => new Promise(resolve => { quit = () => { shutdown(); resolve(); }; setImmediate(() => quit()); }),
   };
-  return { dataDir, lines, events, deps, load, newAgent, cleanup: () => fs.rmSync(dataDir, { recursive: true, force: true }) };
+  return { dataDir, lines, events, deps, load, newAgent, startServer, bridge, closed, cleanup: () => fs.rmSync(dataDir, { recursive: true, force: true }) };
 }
 
 describe('clawdcursor realtime', () => {
@@ -56,15 +59,15 @@ describe('clawdcursor realtime', () => {
     expect(ready).toHaveLength(1);
     expect(ready[0]).toMatch(/hold Ctrl\+Win to talk, release to send/);
     expect(ready[0]).toMatch(/Ctrl\+C to quit/);
-    expect(r.events).toEqual(['agent claude', 'load ctrl+meta', 'hook start', 'hook stop', 'agent closed']);
+    expect(r.events).toEqual(['server', 'load ctrl+meta', 'agent claude', 'hook start', 'hook stop', 'agent closed', 'bridge closed']);
     r.cleanup();
   });
-  it('starts the agent warming before the model loads, and prints Ready only once the agent is up and the hotkey is live', async () => {
+  it('starts the server before the model loads and the agent after it, and prints Ready only once the agent is up and the hotkey is live', async () => {
     let up!: (r: { ok: boolean }) => void;
     const r = rig({ warm: () => new Promise(res => { up = res; }) });
     const done = runVoice({}, ctx(r.dataDir), r.deps);
     await new Promise(res => setTimeout(res, 20));
-    expect(r.events).toEqual(['agent claude', 'agent warm', 'load ctrl+meta']);   // agent first, then the model
+    expect(r.events).toEqual(['server', 'load ctrl+meta', 'agent claude', 'agent warm']);   // the server first, the model next, the agent once the server is up
     expect(r.lines.some(l => l.startsWith('Ready'))).toBe(false);
     expect(r.events).not.toContain('hook start');
     up({ ok: true });
@@ -100,7 +103,7 @@ describe('clawdcursor realtime', () => {
   it('uses Codex when it is the only agent; says one run per request', async () => {
     const r = rig({ claude: false, codex: true });
     await runVoice({}, ctx(r.dataDir), r.deps);
-    expect(r.newAgent).toHaveBeenCalledWith('codex', expect.anything(), expect.anything());
+    expect(r.newAgent).toHaveBeenCalledWith('codex', expect.anything(), expect.anything(), expect.anything());
     r.cleanup();
   });
   it('--agent codex with both installed picks Codex; with neither installed fails before downloading anything', async () => {
@@ -131,6 +134,49 @@ describe('clawdcursor realtime', () => {
     r.load.mockImplementationOnce(() => { throw new Error('dlopen failed'); });
     expect((await runVoice({}, ctx(r.dataDir), r.deps)).exitCode).toBe(1);
     expect(r.lines.join('\n')).toMatch(/Could not start voice: dlopen failed.*Input Monitoring/);
+    r.cleanup();
+  });
+
+  it('one shared server: the agent is given the bridge url, token and the run id the server started under', async () => {
+    const r = rig();
+    await runVoice({}, ctx(r.dataDir), r.deps);
+    const runId = r.startServer.mock.calls[0][1];
+    expect(runId).toMatch(/^voice-\d+$/);
+    expect(r.newAgent.mock.calls[0][3]).toEqual({ url: 'http://127.0.0.1:1/mcp', token: 't', runId });
+    expect(r.startServer).toHaveBeenCalledTimes(1);
+    r.cleanup();
+  });
+  it('the server is stopped when the agent cannot start', async () => {
+    const r = rig({ warm: async () => ({ ok: false, note: 'claude exited' }) });
+    expect((await runVoice({}, ctx(r.dataDir), r.deps)).exitCode).toBe(1);
+    expect(r.closed.bridge).toBe(1);
+    r.cleanup();
+  });
+  it('the model load does not wait for the server: it is waited for only before the agent', async () => {
+    const r = rig();
+    let up!: () => void;
+    r.deps.startServer = (async () => { r.events.push('server'); await new Promise<void>(res => { up = res; }); return r.bridge; }) as never;
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await new Promise(res => setTimeout(res, 20));
+    expect(r.events).toEqual(['server', 'load ctrl+meta']);   // loaded while the server is still starting; no agent yet
+    up();
+    await done;
+    expect(r.events.slice(0, 3)).toEqual(['server', 'load ctrl+meta', 'agent claude']);
+    r.cleanup();
+  });
+  it('a model that fails to load stops the server', async () => {
+    const r = rig();
+    r.deps.load = (() => { throw new Error('bad model'); }) as never;
+    expect((await runVoice({}, ctx(r.dataDir), r.deps)).exitCode).toBe(1);
+    expect(r.closed.bridge).toBe(1);
+    r.cleanup();
+  });
+  it('a server that cannot start is a clear failure and no agent is started', async () => {
+    const r = rig();
+    r.deps.startServer = async () => { throw new Error('spawn failed'); };
+    expect((await runVoice({}, ctx(r.dataDir), r.deps)).exitCode).toBe(1);
+    expect(r.lines.join('\n')).toMatch(/clawdcursor did not start: spawn failed/);
+    expect(r.newAgent).not.toHaveBeenCalled();
     r.cleanup();
   });
 });

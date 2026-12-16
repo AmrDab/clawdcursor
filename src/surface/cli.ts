@@ -215,8 +215,9 @@ program
   .option('--agent <agent>', 'claude | codex (default: Claude Code when installed, else Codex)')
   .option('--hotkey <keys>', 'Hold-to-talk keys, modifiers held together or with a key, e.g. Ctrl+Win (default; macOS: Ctrl+Cmd, Linux: Ctrl+Super), Ctrl+Alt+Space or Ctrl+Shift+F9')
   .option('--save-audio <dir>', 'Debugging only: also write each recording to this folder as a WAV (by default no audio is saved)')
+  .option('--no-instant', 'Send every request to the agent: no instant commands (open, close, scroll, back, type ... run directly with no model)')
   .option('--yes', 'Download the add-on, speech packages and model without asking')
-  .action(async (opts: { agent?: string; hotkey?: string; saveAudio?: string; yes?: boolean }) => {
+  .action(async (opts: { agent?: string; hotkey?: string; saveAudio?: string; yes?: boolean; instant?: boolean }) => {
     const { runVoiceCommand } = await import('./addons');
     process.exit(await runVoiceCommand(opts));
   });

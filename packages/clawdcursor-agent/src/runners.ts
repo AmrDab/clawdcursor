@@ -7,6 +7,11 @@ import { CLAUDE_ISOLATION, CODEX_ISOLATION, SERVER_NAME, hostSessionEnv, toml, t
 /** How the agent starts clawdcursor's stdio MCP server. `runId` reaches the server, which writes it in its session header. */
 export interface McpEntry { command: string; args: string[]; env: Record<string, string> }
 
+/** Or an MCP server already running on this machine (realtime's bridge): a URL and a bearer token. */
+export interface McpHttp { url: string; token: string }
+/** The environment variable Codex reads the bearer token from. */
+export const BRIDGE_TOKEN_ENV = 'CLAWDCURSOR_BRIDGE_TOKEN';
+
 export function mcpEntry(o: { node: string; coreEntry: string; runId: string; granular?: boolean }): McpEntry {
   return { command: o.node, args: [o.coreEntry, 'mcp', ...(o.granular ? [] : ['--compact'])], env: { CLAWDCURSOR_RUN_ID: o.runId } };
 }
@@ -20,7 +25,8 @@ export const SYSTEM_PROMPT = [
 ].join(' ');
 
 /** Claude Code's --mcp-config file: clawdcursor over stdio, nothing else. */
-export function claudeMcpConfig(entry: McpEntry): string {
+export function claudeMcpConfig(entry: McpEntry | McpHttp): string {
+  if ('url' in entry) return JSON.stringify({ mcpServers: { [SERVER_NAME]: { type: 'http', url: entry.url, headers: { Authorization: `Bearer ${entry.token}` } } } }, null, 2);
   return JSON.stringify({ mcpServers: { [SERVER_NAME]: { type: 'stdio', command: entry.command, args: entry.args, env: entry.env } } }, null, 2);
 }
 
@@ -58,16 +64,19 @@ export function claudeTaskCommand(o: { exe: string; model?: string; mcpConfigPat
  * codex exec --json with clawdcursor as its only MCP server: none of the owner's config.toml, plugins, shell tool or
  * AGENTS.md. Codex has no system prompt flag here, so the instructions lead the prompt on stdin. `model` unset = Codex's default.
  */
-export function codexTaskCommand(o: { exe: string; model?: string; entry: McpEntry; workDir: string; lastMessagePath: string; task: string; systemPrompt?: string }): CliCommand {
+export function codexTaskCommand(o: { exe: string; model?: string; entry: McpEntry | McpHttp; workDir: string; lastMessagePath: string; task: string; systemPrompt?: string }): CliCommand {
   const s = `mcp_servers.${SERVER_NAME}`;
+  const e = o.entry;
+  const server = 'url' in e
+    ? ['-c', `${s}.url=${toml(e.url)}`, '-c', `${s}.bearer_token_env_var=${toml(BRIDGE_TOKEN_ENV)}`]
+    : ['-c', `${s}.command=${toml(e.command)}`, '-c', `${s}.args=${toml(e.args)}`, ...Object.entries(e.env).flatMap(([k, v]) => ['-c', `${s}.env.${k}=${toml(v)}`])];
   return {
     cmd: o.exe,
+    ...('url' in e ? { env: { [BRIDGE_TOKEN_ENV]: e.token } } : {}),
     args: [
       'exec', '--json',
       ...CODEX_ISOLATION,
-      '-c', `${s}.command=${toml(o.entry.command)}`,
-      '-c', `${s}.args=${toml(o.entry.args)}`,
-      ...Object.entries(o.entry.env).flatMap(([k, v]) => ['-c', `${s}.env.${k}=${toml(v)}`]),
+      ...server,
       '-c', `${s}.startup_timeout_sec=60`,       // a cold start on Windows can take longer than the 10 s default
       '-c', `${s}.tool_timeout_sec=900`,         // pause_for_user waits for the person at the screen
       '-c', `${s}.default_tools_approval_mode=${toml('approve')}`,   // nobody is there to approve each call

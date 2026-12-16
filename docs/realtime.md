@@ -43,6 +43,32 @@ Ready (claude): hold Ctrl+Win to talk, release to send. Escape while held, or sa
 
 The hotkey is only observed, not swallowed: the key press also reaches the program that has focus. That is why the default is held modifiers alone: a chord such as Ctrl+Win types nothing, and some apps already own combinations like Ctrl+Alt+Space (the Claude desktop app does). While you hold a modifier-only chord, pressing any other key (for example Windows' own Ctrl+Win+D) abandons the recording without sending it, and Shift or Alt held as well are ignored. `clawdcursor realtime` sends no keys of its own while you hold the chord.
 
+## Instant commands
+
+A few plain spoken commands run straight through clawdcursor's tools with no model, in well under a second. Anything else goes to your agent as before. Leading "please" or "can you" and a trailing "please" are fine.
+
+- open / launch / start an app: "open Paint"
+- switch to / focus an app: "switch to Chrome"
+- close an app (a normal close, so it still asks to save): "close Notepad", "close this window"
+- minimize / maximize an app or this window: "maximize Excel"
+- scroll up / scroll down
+- go back / go forward
+- new tab / close tab
+- type some text: "type see you at noon"
+- go to a site: "go to youtube", "go to example.com" (a short built-in list of well-known names, or a domain)
+
+What never runs instantly, and always goes to the agent: anything with a second clause ("open Paint and draw a clock", "then", a comma); any wording about sending, deleting, paying, buying, submitting or confirming; pressing Enter or Delete; and anything the matcher is not sure of. A command that needs context ("now draw a clock in it") goes to the agent too.
+
+`--no-instant` turns them off: every request goes to the agent.
+
+If clawdcursor refuses an instant command or it fails, realtime says so in one line and gives the request to the agent once, with the refusal. It is not retried.
+
+## Certainty
+
+Realtime scores each step the agent takes from clawdcursor's own evidence, not from what the agent says: a failure or refusal is 0, a value read back is 95, a window confirmed in front is 90, typing or keys read back is 90, a step by name with no read-back is 70, a click or stroke by coordinates is 40. A screenshot or text read after the steps counts as checking them. The agent is told each step's score and to take one screenshot before finishing only when a step since its last look is under 80%. The task's certainty is its lowest unchecked step, and it is printed in the Done line, for example `Done in 4.1 s (certainty 95%): ...`, or `Done in 0.6 s (instant, certainty 90%): Opened Paint.` The numbers are in one table in `voice/certainty.ts`.
+
+One clawdcursor serves both the instant commands and the agent: realtime starts it and gives the agent a localhost-only connection (random port, a token made for this session). It is not the `clawdcursor agent` daemon, so a daemon you already run is not touched.
+
 ## How to stop
 
 - **Quit realtime:** Ctrl+C in the terminal. This kills the agent process it started and releases the microphone and keyboard hook.
