@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { matchInstant, matchMedia } from '../src/voice/instant';
 import { isInstruction, matchCard, startsMedia, stripWake } from '../src/voice/gate';
 import { Thread } from '../src/voice/thread';
 import type { CardInfo } from '../src/voice/link';
@@ -10,6 +11,38 @@ describe('stripWake', () => {
     expect(stripWake('Hey Realtime.')).toEqual({ text: '', woke: true });
     expect(stripWake('open paint')).toEqual({ text: 'open paint', woke: false });
     expect(stripWake('they realtime is great')).toEqual({ text: 'they realtime is great', woke: false });
+  });
+});
+
+describe('stripWake: what a transcriber makes of "hey realtime"', () => {
+  it('"in real time." and "real time," at the front are the wake phrase; a plain "real time" is not', () => {
+    expect(stripWake('In real time. Open uh paint and draw a clock.')).toEqual({ text: 'Open uh paint and draw a clock.', woke: true });
+    expect(stripWake('Real time, open paint')).toEqual({ text: 'open paint', woke: true });
+    expect(stripWake('real time stock prices please')).toEqual({ text: 'real time stock prices please', woke: false });
+    expect(stripWake('show me stocks in real time')).toEqual({ text: 'show me stocks in real time', woke: false });
+  });
+});
+
+describe('fillers do not defeat the instant and media matchers', () => {
+  const key = (c: { call: { args: Record<string, unknown> } } | null) => c?.call.args.combo;
+  it('leading fillers, mid-sentence uh/um, trailing please and thanks', () => {
+    expect(key(matchMedia('Okay, um pause.'))).toBe('playpause');
+    expect(key(matchMedia('Great play.'))).toBe('playpause');
+    expect(key(matchMedia('So, alright, next song please'))).toBe('nexttrack');
+    expect(key(matchMedia('Hey realtime, pause'))).toBe('playpause');
+    expect(matchInstant('Open uh chrome')?.call.args).toBeTruthy();
+    expect(JSON.stringify(matchInstant('Open uh chrome')?.call)).toBe(JSON.stringify(matchInstant('open chrome')?.call));
+    expect(JSON.stringify(matchInstant('Okay, um, open chrome, thanks.')?.call)).toBe(JSON.stringify(matchInstant('open chrome')?.call));
+    expect(matchInstant('Open uh chrome')).not.toBeNull();
+  });
+  it('still refuses what it refused', () => {
+    expect(matchMedia('okay yes pause')).toBeNull();
+    expect(matchInstant('okay open chrome and send it')).toBeNull();
+    expect(matchMedia('great play a song by Adele')).toBeNull();
+  });
+  it('the gate sees through them too', () => {
+    expect(isInstruction('Um, alright, open paint', { followUp: false })).toBe(true);
+    expect(isInstruction('um so yeah', { followUp: false })).toBe(false);
   });
 });
 

@@ -12,7 +12,8 @@ const norm = (t: string): string => t.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu
 
 /** "hey realtime" (or "hey real time") at the start of what was heard: taken off; true when it was there. */
 export function stripWake(text: string): { text: string; woke: boolean } {
-  const m = /^\s*(?:hey|hay|hi|okay|ok)[\s,.!-]+real[\s-]?time\b[\s,.!:-]*/i.exec(text);
+  // "in real time." and "real time," are how a transcriber often writes "hey realtime"; those two count only before a comma or period.
+  const m = /^\s*(?:(?:hey|hay|hi|okay|ok)[\s,.!-]+real[\s-]?time\b|(?:in\s+)?real[\s-]?time(?=\s*[,.]))[\s,.!:-]*/i.exec(text);
   return m ? { text: text.slice(m[0].length).trim(), woke: true } : { text, woke: false };
 }
 
@@ -33,7 +34,7 @@ const FOLLOW = new Set(['it', 'that', 'this', 'those', 'them', 'these', 'again',
 
 export const MAX_INSTRUCTION_WORDS = 25;
 export const MAX_FOLLOW_WORDS = 10;
-const FILLER = /^(?:(?:hey|ok|okay|um|uh|so|well|and|please|kindly)\s+)+/;
+const FILLER = /^(?:(?:hey|ok|okay|um+|uh+|uhm|erm|alright|great|so|well|and|please|kindly)\s+)+/;
 
 export interface GateContext {
   /** An agent request is running, or one finished a moment ago: a short remark may be about it. */
