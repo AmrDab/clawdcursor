@@ -34,6 +34,9 @@ const h = vi.hoisted(() => ({
   fast: null as null | (() => Promise<unknown>),
   /** Exit status of a spawned PowerShell (Start-Process): 0 = started. */
   spawnExit: 0,
+  /** What the bridge's activate-app answers; null = a bridge without the command. */
+  activate: null as null | ((c: Record<string, unknown>) => Promise<unknown>),
+  activated: false,
 }));
 vi.mock('../platform/ps-runner', () => ({
   psRunner: {
@@ -43,6 +46,7 @@ vi.mock('../platform/ps-runner', () => ({
         return Promise.resolve({ paths: Object.fromEntries((c.pids as number[]).map(p => [String(p), h.paths[String(p)] ?? ''])) });
       }
       if (c.cmd === 'list-windows' && h.fast) return h.fast();
+      if (c.cmd === 'activate-app' && h.activate) return h.activate(c);
       return Promise.resolve(null);
     },
     start: vi.fn(), stop: vi.fn(),
@@ -99,7 +103,7 @@ async function settle<T>(p: Promise<T>): Promise<T> {
 }
 
 beforeEach(() => {
-  spawns.length = 0; h.bridge.length = 0; h.paths = {}; h.installed = null; h.procs = []; h.fast = null; h.spawnExit = 0;
+  spawns.length = 0; h.bridge.length = 0; h.paths = {}; h.installed = null; h.procs = []; h.fast = null; h.spawnExit = 0; h.activate = null; h.activated = false;
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'clawd-sysroot-'));
   const exe = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   fs.mkdirSync(path.dirname(exe), { recursive: true }); fs.writeFileSync(exe, '');
@@ -567,5 +571,59 @@ describe('File Explorer on Windows — a folder window, and the desktop shell th
     bridge(DESKTOP);
     const res = await settle(adapter.launchApp('msedge.exe', { searchTerm: 'Edge', processNames: ['msedge'] }));
     expect(res).toEqual({ pid: 6001, processName: 'msedge', alreadyRunning: true });
+  });
+});
+
+describe('open_app of a packaged app — IApplicationActivationManager first, explorer as the fallback', () => {
+  const ID = CALC_ALIAS.uwpAppId;
+  const activations = () => h.bridge.filter(c => c.cmd === 'activate-app');
+  const shown = (pid: number) => {   // the app's window exists once it was activated or spawned
+    vi.spyOn(adapter, 'listWindows').mockImplementation(async () => (h.activated || spawns.length ? [...DESKTOP, CALC] : DESKTOP));
+    return pid;
+  };
+
+  it('activation answers with the pid: nothing is spawned, and the window is found', async () => {
+    h.activate = async () => { h.activated = true; return { success: true, pid: 400 }; };
+    shown(400);
+    const res = await settle(adapter.launchApp('Calculator', CALC_ALIAS));
+    expect(activations()).toEqual([{ cmd: 'activate-app', appId: ID }]);
+    expect(spawns).toHaveLength(0);
+    expect(res).toMatchObject({ pid: 400, title: 'Calculator' });
+  });
+
+  it('an activation that fails falls back to explorer shell:AppsFolder', async () => {
+    h.activate = async () => ({ success: false, hr: -2147024809 });
+    shown(400);
+    const res = await settle(adapter.launchApp('Calculator', CALC_ALIAS));
+    expect(spawns.map(s => s.args.join(' '))).toEqual([`shell:AppsFolder\\${ID}`]);
+    expect(res).toMatchObject({ pid: 400 });
+  });
+
+  it('a bridge without the command (or one that throws) falls back to explorer too', async () => {
+    h.activate = async () => { throw new Error('Unknown command'); };
+    shown(400);
+    await settle(adapter.launchApp('Calculator', CALC_ALIAS));
+    expect(spawns).toHaveLength(1);
+  });
+
+  it('an app id that is not a packaged app id is refused before anything is asked or started', async () => {
+    h.activate = async () => ({ success: true, pid: 1 });
+    desktop(DESKTOP);
+    await expect(adapter.launchApp('Calculator', { uwpAppId: 'Microsoft.Calc!App; calc.exe' })).rejects.toThrow(/illegal uwpAppId/);
+    expect(activations()).toHaveLength(0);
+    expect(spawns).toHaveLength(0);
+  });
+
+  it('a launched window that is already in front is not focused again; one that is not, is', async () => {
+    h.activate = async () => { h.activated = true; return { success: true, pid: 400 }; };
+    shown(400);
+    vi.spyOn(adapter, 'getActiveWindow').mockResolvedValue({ ...CALC } as never);
+    await settle(adapter.launchApp('Calculator', CALC_ALIAS));
+    expect(focus).not.toHaveBeenCalled();
+
+    h.activated = false;
+    vi.spyOn(adapter, 'getActiveWindow').mockResolvedValue({ ...GMAIL } as never);
+    await settle(adapter.launchApp('Calculator', CALC_ALIAS));
+    expect(focusedPids()).toEqual([400]);
   });
 });
