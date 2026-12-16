@@ -1726,13 +1726,39 @@ export class WindowsAdapter implements PlatformAdapter {
     // The desktop shell (explorer.exe, always running) is never the app a launch started or handed off to: claimed as one,
     // `open_app "File Explorer"` that opened nothing read "handed off to the running explorer.exe, which has no window
     // up yet", and its window, never coming, could not be focused (live 2026-11-14).
-    const procs = (await findWindowsProcesses([...app.identity.processNames]))
+    const procs = (await this.findProcesses([...app.identity.processNames]))
       .filter(p => !isOwnUiPid(p.pid) && p.pid !== this.shellPid)
       .sort((x, y) => y.started - x.started);
+    // The windows once more, after the process lookup: a slow shell (explorer.exe's window on a loaded machine) shows its
+    // window while the lookup runs, and a window that is there must not send the launch to the Start menu.
+    const late = await within(this.launchWindows(), 800);
+    if (late !== TIMED_OUT && late !== null) {
+      const known = new Set(windowsBefore.map(w => (w.handle !== undefined ? String(w.handle) : `pid:${w.processId}`)));
+      const arrived = late.find(w => !w.isMinimized && !known.has(w.handle !== undefined ? String(w.handle) : `pid:${w.processId}`)
+        && (owns(w) || w.processId === pid));
+      if (arrived) return { pid: arrived.processId, title: arrived.title, handle: arrived.handle };
+    }
     const begun = procs.find(p => launch?.since === undefined || p.started >= launch.since);
     if (begun) return { pid: begun.pid, processName: begun.processName };
     // Start-Process succeeded and only an older process exists: the app handed the launch to it. Running, not started.
     return started === true && procs[0] ? { pid: procs[0].pid, processName: procs[0].processName, alreadyRunning: true } : {};
+  }
+
+  /**
+   * The running processes with these names. In the bridge that is already running (`find-processes`): the one-shot PowerShell
+   * of win-processes.ts costs 2-6 s to start on a loaded machine. That one answers when the bridge does not know the command,
+   * fails, or is busy past a short wait (a stuck accessibility read on the app that is starting: the reason it is a separate
+   * process at all).
+   */
+  private async findProcesses(names: readonly string[]): Promise<Array<{ pid: number; processName: string; started: number }>> {
+    const reply = await within(Promise.resolve().then(() => psRunner.run({ cmd: 'find-processes', names: [...names] })), 1_500);
+    const rows = reply !== TIMED_OUT && reply !== null ? (reply as { processes?: unknown }).processes : undefined;
+    if (Array.isArray(rows)) {
+      return rows
+        .map((r: any) => ({ pid: Number(r?.pid), processName: String(r?.name ?? ''), started: Number(r?.started) || 0 }))
+        .filter(r => Number.isInteger(r.pid) && r.pid > 0);
+    }
+    return findWindowsProcesses(names);
   }
 
   /**

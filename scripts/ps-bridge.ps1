@@ -1081,6 +1081,24 @@ function Cmd-GetProcessPaths {
     return @{ paths = $paths }
 }
 
+# -- Command: find-processes ---------------------------------------------------
+# The running processes with one of these exact names: pid, name, start time (Unix ms, 0 when it may not be read). A launch asks
+# when the app has shown no window within its wait; a fresh powershell.exe for it cost 2-6 s on a loaded machine.
+function Cmd-FindProcesses {
+    param($cmd)
+    $out = @()
+    foreach ($n in @($cmd.names)) {
+        $name = [string]$n
+        if (-not $name) { continue }
+        foreach ($p in @(Get-Process -Name ([System.Management.Automation.WildcardPattern]::Escape($name)) -ErrorAction SilentlyContinue)) {
+            $s = 0
+            try { $s = ([DateTimeOffset]$p.StartTime).ToUnixTimeMilliseconds() } catch {}
+            $out += @{ pid = [int]$p.Id; name = [string]$p.ProcessName; started = [int64]$s }
+        }
+    }
+    return @{ processes = @($out) }
+}
+
 # -- Command: list-windows -----------------------------------------------------
 # The visible top-level windows, read with Win32 alone: no UI Automation. get-screen-context asks every window's
 # UIA provider, and an app that is starting does not answer - the read blocks until the bridge's call timeout,
@@ -2807,6 +2825,7 @@ while ($true) {
             "get-screen-context"    { Cmd-GetScreenContext $cmd }
             "get-foreground-window" { Cmd-GetForegroundWindow }
             "get-process-paths"     { Cmd-GetProcessPaths $cmd }
+            "find-processes"        { Cmd-FindProcesses $cmd }
             "list-windows"          { Cmd-ListWindows }
             "wait-window-change"    { Cmd-WaitWindowChange $cmd }
             "set-window-state"      { Cmd-SetWindowState $cmd }

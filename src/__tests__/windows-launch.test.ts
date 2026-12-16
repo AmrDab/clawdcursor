@@ -37,6 +37,8 @@ const h = vi.hoisted(() => ({
   /** What the bridge's activate-app answers; null = a bridge without the command. */
   activate: null as null | ((c: Record<string, unknown>) => Promise<unknown>),
   activated: false,
+  /** What the bridge's find-processes answers; null = a bridge without the command. */
+  findProcesses: null as null | ((c: Record<string, unknown>) => Promise<unknown>),
 }));
 vi.mock('../platform/ps-runner', () => ({
   psRunner: {
@@ -47,6 +49,7 @@ vi.mock('../platform/ps-runner', () => ({
       }
       if (c.cmd === 'list-windows' && h.fast) return h.fast();
       if (c.cmd === 'activate-app' && h.activate) return h.activate(c);
+      if (c.cmd === 'find-processes' && h.findProcesses) return h.findProcesses(c);
       return Promise.resolve(null);
     },
     start: vi.fn(), stop: vi.fn(),
@@ -103,7 +106,7 @@ async function settle<T>(p: Promise<T>): Promise<T> {
 }
 
 beforeEach(() => {
-  spawns.length = 0; h.bridge.length = 0; h.paths = {}; h.installed = null; h.procs = []; h.fast = null; h.spawnExit = 0; h.activate = null; h.activated = false;
+  spawns.length = 0; h.bridge.length = 0; h.paths = {}; h.installed = null; h.procs = []; h.fast = null; h.spawnExit = 0; h.activate = null; h.activated = false; h.findProcesses = null;
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'clawd-sysroot-'));
   const exe = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   fs.mkdirSync(path.dirname(exe), { recursive: true }); fs.writeFileSync(exe, '');
@@ -663,5 +666,46 @@ describe('open_url on Windows — a browser that is already open shows the page 
     const t0 = Date.now();
     await settle(adapter.launchApp(CHROME_EXE, { alwaysNewInstance: true, noStartMenuFallback: true }));
     expect(Date.now() - t0).toBeGreaterThanOrEqual(3_900);
+  });
+});
+
+describe('open_app "File Explorer" on Windows — a window that shows late is the launch, found without a cold PowerShell or the Start menu', () => {
+  const EXPLORER_OPTS = { searchTerm: 'File Explorer', processNames: ['explorer'] };
+  const home = { ...W('Home', 'explorer', 8888), handle: 5150 };
+  const BASE = [OUTLOOK, GMAIL];
+
+  it('a new window of the shell\'s explorer.exe counts as the launch (an Explorer window already open is the already-running case)', async () => {
+    desktop(BASE, [...BASE, home]);
+    const res = await settle(adapter.launchApp('explorer.exe', EXPLORER_OPTS));
+    expect(res).toMatchObject({ pid: 8888, title: 'Home' });
+    expect(adapter.typeText).not.toHaveBeenCalled();
+  });
+
+  it('a window that appears only after the wait ran out is found before any process lookup or typing', async () => {
+    // The window list shows it only 4.5 s after the start: after the 4 s wait, as on a slow machine.
+    const t0 = Date.now();
+    h.findProcesses = () => new Promise(r => setTimeout(() => r({ processes: [] }), 1_000));   // the lookup takes a second
+    vi.spyOn(adapter, 'listWindows').mockImplementation(async () => (spawns.length && Date.now() - t0 > 4_500 ? [...BASE, home] : BASE));
+    const res = await settle(adapter.launchApp('explorer.exe', EXPLORER_OPTS));
+    expect(res).toMatchObject({ pid: 8888, title: 'Home' });
+    expect(adapter.typeText).not.toHaveBeenCalled();
+    expect(adapter.keyPress).not.toHaveBeenCalled();
+  });
+
+  it('the process lookup goes to the warm bridge (find-processes), not a fresh PowerShell', async () => {
+    desktop(DESKTOP);
+    const started = Date.now();
+    const procRun = vi.fn();
+    h.findProcesses = async (c: Record<string, unknown>) => { procRun(c); return { processes: [{ pid: 7002, name: 'ugraf', started: started + 200 }] }; };
+    const res = await settle(adapter.launchApp('ugraf.exe', { processNames: ['ugraf'], noStartMenuFallback: true }));
+    expect(procRun).toHaveBeenCalledTimes(1);
+    expect(res).toEqual({ pid: 7002, processName: 'ugraf' });
+  });
+
+  it('a bridge that does not know find-processes leaves it to the one-shot PowerShell, as before', async () => {
+    desktop(DESKTOP);
+    h.procs = [{ pid: 7003, name: 'ugraf', started: Date.now() + 100 }];
+    const res = await settle(adapter.launchApp('ugraf.exe', { processNames: ['ugraf'], noStartMenuFallback: true }));
+    expect(res).toEqual({ pid: 7003, processName: 'ugraf' });
   });
 });
