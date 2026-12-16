@@ -37,10 +37,10 @@ export interface VoiceAgent {
   /** The CLAWDCURSOR_RUN_ID of the MCP server this agent starts (same for every process it starts). */
   readonly runId: string;
   /**
-   * Start the agent now, with its clawdcursor server connected, so the first request does not pay for it. Makes no model
+   * Start the agent now, so its clawdcursor server connects before the first request instead of during it. Makes no model
    * call. Absent when there is nothing to keep warm (Codex runs a process per request).
    */
-  warm?(timeoutMs?: number): Promise<{ ok: boolean; note?: string }>;
+  warm?(settleMs?: number): Promise<{ ok: boolean; note?: string }>;
 }
 
 export type Spawn = typeof start;
@@ -131,10 +131,13 @@ export class ClaudeVoiceAgent implements VoiceAgent {
     w?.(r);
   }
 
-  /** Start `claude -p` waiting on stdin and resolve once its init line says the clawdcursor server is connected (or after `timeoutMs`). */
-  warm(timeoutMs = 20_000): Promise<{ ok: boolean; note?: string }> {
+  /**
+   * Start `claude -p` waiting on stdin: warm once it has stayed alive for `settleMs`. Its init line only comes after the
+   * first user message, so it is not waited for; a process that exits within that time is reported with why.
+   */
+  warm(settleMs = 1000): Promise<{ ok: boolean; note?: string }> {
     return new Promise(resolve => {
-      const timer = setTimeout(() => this.warmed({ ok: true, note: 'the agent is still starting' }), timeoutMs);
+      const timer = setTimeout(() => this.warmed({ ok: true }), settleMs);
       this.warming = r => { clearTimeout(timer); resolve(r); };
       this.child ??= this.launch();
     });

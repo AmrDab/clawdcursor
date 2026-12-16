@@ -25,7 +25,7 @@ clawdcursor voice
 Ready (claude): hold Ctrl+Win to talk, release to send. Escape while held, or saying "stop", cancels. Ctrl+C to quit.
 ```
 
-`clawdcursor voice` starts your agent and loads the speech model first, in parallel, and prints Ready only when both are up, so the first request does not pay for the agent starting (no request is sent to the model until you speak). Hold the hotkey, speak, release. The transcript is printed in the terminal (`You: ...  (0.4 s)`, the time from release to text), the request goes to the agent, and the agent's one-line result is printed when it finishes (`Done in 12.3 s: ...`).
+`clawdcursor voice` starts your agent and loads the speech model first, in parallel, and prints Ready once the model is loaded and the agent process has stayed up, so the first request does not pay for the agent starting (no request is sent to the model until you speak). Hold the hotkey, speak, release. The transcript is printed in the terminal (`You: ...  (0.4 s)`, the time from release to text), the request goes to the agent, and the agent's one-line result is printed when it finishes (`Done in 12.3 s: ...`).
 
 - **Follow-ups work.** With Claude Code every request goes to one long-running conversation, so "now the second one" refers to what you just did. Codex takes one prompt per run, so with Codex each request starts a new run and has no memory of the last one; the ready line says so.
 - **One request at a time.** If you hold the hotkey while a request is running, your next request is recorded and queued (`queued`), then runs when the first one finishes.
