@@ -1,0 +1,125 @@
+import { describe, it, expect } from 'vitest';
+import { Certainty, SCORE, SURE, scoreStep } from '../src/voice/certainty';
+
+const act = (tool: string, args: Record<string, unknown>, text: string, isError = false) => scoreStep({ tool, args }, text, isError);
+
+describe('scoreStep: the table', () => {
+  it('an error, a refusal or a failure is 0', () => {
+    expect(act('accessibility', { action: 'invoke' }, 'boom', true)).toEqual({ score: 0, why: 'failed' });
+    expect(act('accessibility', { action: 'invoke' }, 'Invoked "OK"\n[failed · NOT_FOUND · hint: x]')).toMatchObject({ score: 0 });
+    expect(act('computer', { action: 'click' }, 'FENCED\n[refused · FENCED]')).toMatchObject({ score: 0 });
+  });
+  it('by name with a read-back is 95, without is 70', () => {
+    expect(act('accessibility', { action: 'invoke' }, 'Invoked (read back ✓) "Save"')).toEqual({ score: SCORE.readBack, why: 'read back' });
+    expect(act('accessibility', { action: 'set_value' }, 'Set (read back ✓) "Name"')).toMatchObject({ score: 95 });
+    expect(act('accessibility', { action: 'set_value' }, 'Set "Name" — NOT verified. Read it to check.')).toMatchObject({ score: 70 });
+    expect(act('accessibility', { action: 'smart_click' }, 'Clicked "Save"')).toMatchObject({ score: 70 });
+    expect(act('accessibility', { action: 'invoke' }, 'Invoked (read back ✓) "x" NOT verified')).toMatchObject({ score: 70 });
+  });
+  it('open_app and focus are 90 when the window is confirmed, else 70', () => {
+    expect(act('window', { action: 'open_app' }, 'Opened "paint" (pid=12, window="Untitled - Paint")')).toEqual({ score: 90, why: 'window confirmed' });
+    expect(act('window', { action: 'focus' }, 'Focused matching window.')).toMatchObject({ score: 90 });
+    expect(act('window', { action: 'open_app' }, 'Started "outlook" (pid=3) but no window yet')).toMatchObject({ score: 70 });
+  });
+  it('keys and typing are 90 with a read-back, else 70', () => {
+    expect(act('computer', { action: 'type' }, 'Typed 5 chars (keys, read back ✓)')).toMatchObject({ score: 90 });
+    expect(act('computer', { action: 'type' }, 'Typed 5 chars')).toMatchObject({ score: 70 });
+    expect(act('computer', { action: 'key', combo: 'alt+Left' }, 'Pressed alt+Left')).toMatchObject({ score: 70 });
+  });
+  it('pixel actions, and anything on an opaque area, are 40', () => {
+    for (const a of ['click', 'double_click', 'right_click', 'drag', 'drag_path', 'mouse_down', 'mouse_up']) {
+      expect(act('computer', { action: a }, 'done')).toEqual({ score: 40, why: 'pixel drawing, not checked' });
+    }
+    expect(act('mouse_click', {}, 'Clicked')).toMatchObject({ score: 40 });
+    expect(act('accessibility', { action: 'invoke' }, 'Invoked (read back ✓) in an Opaque area')).toMatchObject({ score: 40 });
+  });
+  it('a scroll is 70', () => { expect(act('computer', { action: 'scroll' }, 'Scrolled down')).toMatchObject({ score: 70 }); });
+  it('looks are not acts', () => {
+    for (const [t, a] of [['accessibility', 'read_tree'], ['system', 'copy_all_text'], ['computer', 'screenshot'], ['computer', 'screenshot_region'], ['system', 'ocr']]) {
+      expect(act(t, { action: a }, 'text')).toBe('look');
+    }
+    expect(act('desktop_screenshot', {}, 'img')).toBe('look');
+  });
+  it('waiting and finding are neither', () => {
+    expect(act('computer', { action: 'wait' }, 'ok')).toBe('neutral');
+    expect(act('window', { action: 'list' }, 'ok')).toBe('neutral');
+  });
+  it('the numbers are in one place and 80 is the bar', () => {
+    expect(SURE).toBe(80);
+    expect(SCORE.unverified).toBeLessThan(SURE);
+    expect(SCORE.pixel).toBeLessThan(SURE);
+    expect(SCORE.windowFront).toBeGreaterThanOrEqual(SURE);
+  });
+});
+
+describe('Certainty: runs of unchecked steps', () => {
+  const c = () => new Certainty();
+  const click = (x: Certainty) => x.record({ tool: 'computer', args: { action: 'click' } }, 'Clicked', false);
+  const named = (x: Certainty) => x.record({ tool: 'accessibility', args: { action: 'invoke' } }, 'Invoked (read back ✓) "OK"', false);
+  const look = (x: Certainty) => x.record({ tool: 'computer', args: { action: 'screenshot_region' } }, 'img', false);
+
+  it('nothing done is null', () => { expect(c().value()).toBeNull(); });
+  it('the lowest unchecked step is the task certainty', () => {
+    const x = c(); named(x); click(x); named(x);
+    expect(x.value()).toBe(40);
+  });
+  it('a look after the acts counts as checking them', () => {
+    const x = c(); click(x); click(x); look(x);
+    expect(x.value()).toBe(100);
+  });
+  it('an act after a look starts a new run', () => {
+    const x = c(); click(x); look(x); named(x);
+    expect(x.value()).toBe(95);
+    click(x);
+    expect(x.value()).toBe(40);
+  });
+  it('a look with nothing before it is still null (nothing was done)', () => {
+    const x = c(); look(x);
+    expect(x.value()).toBeNull();
+  });
+  it('neutral calls change nothing', () => {
+    const x = c(); named(x);
+    x.record({ tool: 'computer', args: { action: 'wait' } }, 'ok', false);
+    expect(x.value()).toBe(95);
+  });
+  it('reset starts a new request', () => {
+    const x = c(); click(x); x.reset();
+    expect(x.value()).toBeNull();
+  });
+  it('a failure is 0 until a look', () => {
+    const x = c(); x.record({ tool: 'accessibility', args: { action: 'invoke' } }, 'nope', true);
+    expect(x.value()).toBe(0);
+    look(x);
+    expect(x.value()).toBe(100);
+  });
+});
+
+describe('Certainty: the line appended to a result', () => {
+  it('one line per result', () => {
+    const x = new Certainty();
+    expect(x.record({ tool: 'accessibility', args: { action: 'invoke' } }, 'Invoked (read back ✓) "OK"', false)).toBe('certainty: 95% (read back)');
+    expect(x.record({ tool: 'computer', args: { action: 'drag_path' } }, 'ok', false)).toBe('certainty: 40% (pixel drawing, not checked)');
+    expect(x.record({ tool: 'computer', args: { action: 'screenshot_region' } }, 'img', false)).toMatch(/^certainty: checked/);
+    expect(x.record({ tool: 'accessibility', args: { action: 'invoke' } }, 'bad', true)).toBe('certainty: 0% (failed)');
+  });
+  it('a batch is scored by its steps in order, a look in it resets', () => {
+    const x = new Certainty();
+    const line = x.record({ tool: 'batch', args: { steps: [
+      { name: 'computer', arguments: { action: 'drag_path' } },
+      { name: 'computer', arguments: { action: 'drag_path' } },
+    ] } }, 'step 1 ok\nstep 2 ok', false);
+    expect(line).toBe('certainty: 40% (lowest step since you last looked)');
+    expect(x.value()).toBe(40);
+    x.record({ tool: 'batch', args: { steps: [
+      { name: 'computer', arguments: { action: 'click' } },
+      { name: 'computer', arguments: { action: 'screenshot_region' } },
+      { name: 'accessibility', args: { action: 'invoke' } },
+    ] } }, 'ok (read back ✓)', false);
+    expect(x.value()).toBe(95);
+  });
+  it('a batch that errors is a failure', () => {
+    const x = new Certainty();
+    x.record({ tool: 'batch', args: { steps: [{ name: 'computer', arguments: { action: 'key' } }] } }, 'step 1 errored', true);
+    expect(x.value()).toBe(0);
+  });
+});

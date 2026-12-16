@@ -43,6 +43,8 @@ const SITES: Record<string, string> = {
   linkedin: 'https://www.linkedin.com', instagram: 'https://www.instagram.com', twitch: 'https://www.twitch.tv',
   spotify: 'https://open.spotify.com', chatgpt: 'https://chatgpt.com',
 };
+/** Names that are also an installed app: "open spotify" opens the app, not the site. */
+const ALSO_AN_APP = new Set(['spotify', 'chatgpt']);
 const DOMAIN = /^(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|co|app|ai|edu|gov|uk|de|fr|tv|me|info)$/;
 
 const MAX_TYPED = 160;
@@ -128,6 +130,7 @@ export function matchInstant(text: string): InstantCommand | null {
   if (open) {
     const app = appName(open);
     if (!app) return null;
+    if (SITES[app] && !PROCESS[app] && !ALSO_AN_APP.has(app)) return { call: { tool: 'window', args: { action: 'open_url', url: SITES[app] } }, done: `Opened ${SITES[app].replace(/^https:\/\/(?:www\.)?/, '')}.` };
     const shown = cap(app);
     return { call: { tool: 'window', args: { action: 'open_app', name: app } }, done: `Opened ${shown}.` };
   }
