@@ -16,7 +16,7 @@ describe.runIf(process.platform === 'win32')('ps-bridge Get-HostedApp (run for r
 $script:AppNames = @{}
 [LaunchWin]::Cores[7003] = 9001; [LaunchWin]::Cores[7005] = 9002
 function Hosted($h, $cls, $wpid) { [Win32UIA]::Pids[9001] = $PID; [Win32UIA]::Pids[9002] = 38636; ConvertTo-Json -InputObject @{ hosted = (Get-HostedApp ([IntPtr]$h) $cls $wpid) } -Compress }`;
-    const out = runPsJson(['Get-HostedApp', 'Use-LaunchWin', 'Get-AppName'], setup, [
+    const out = runPsJson(['Get-HostedApp', 'Use-LaunchWin', 'Get-AppName', 'Get-ProcName'], setup, [
       'Hosted 7003 ApplicationFrameWindow 38636',   // a frame whose CoreWindow belongs to another process: that app
       'Hosted 7003 Notepad 38636',                  // not a frame: none
       'Hosted 7004 ApplicationFrameWindow 38636',   // a frame whose app has not come up (no CoreWindow): none

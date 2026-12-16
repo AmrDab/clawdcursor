@@ -151,6 +151,10 @@ async function serveStdio(opts: ServeOptions): Promise<void> {
 
   chooseDisplayForHost();
 
+  // The Windows UIA bridge (a PowerShell) takes ~1.5-3 s to boot, and the first tool call used to wait for all of it: start it now,
+  // before anything else loads, so it boots while this process loads its modules. A failed warm-up shows on the first real call.
+  if (process.platform === 'win32') void import('../platform/ps-runner').then(m => m.psRunner.start()).catch(() => undefined);
+
   // Consent gate — REQUIRED before any tool runs, but NON-FATAL to startup.
   // Exiting here made the host show an opaque "MCP server failed" with no
   // reason: the message only goes to stderr, which most editor hosts hide.

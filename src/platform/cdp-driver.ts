@@ -31,7 +31,7 @@
  *   const results = await cdp.querySelectorAll('button');
  */
 
-import { chromium, type Browser, type ElementHandle, type Frame, type Locator, type Page } from 'playwright-core';
+import type { Browser, ElementHandle, Frame, Locator, Page } from 'playwright-core';   // the runtime import is lazy (connect): ~0.4 s off every server start
 import { spawn } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
@@ -400,6 +400,7 @@ export class CDPDriver {
       return false;
     }
     try {
+      const { chromium } = await import('playwright-core');
       this.browser = await chromium.connectOverCDP(
         `http://127.0.0.1:${targetPort}`,
         { timeout: opts.timeoutMs ?? 15000 },

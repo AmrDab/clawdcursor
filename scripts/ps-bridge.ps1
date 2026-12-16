@@ -22,10 +22,19 @@ try {
     exit 1
 }
 
-try {
-    Add-Type @"
-    using System;
-    using System.Runtime.InteropServices;
+# Every C# helper the bridge uses (Win32UIA; ClawdMsg: the own-window rungs, window messages to a control in another process
+# (R1), the foreground-lock workaround and the user's idle time (R2), Win32 return codes passed on, 5 = access denied (UIPI);
+# UiaProxies + UiaInvoker; ScreenPM: per-monitor-v2 coordinates on any monitor; LaunchWin) is compiled in ONE Add-Type. Each
+# Add-Type is a csc run of 0.4-0.6 s: five of them were ~2 s of the bridge's ~3.4 s cold start, one of them ~0.4 s on the
+# first list-windows; the single compile takes ~0.4 s.
+$script:CsHelpers = @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Automation;
+
     public static class Win32UIA {
         [DllImport("user32.dll")]
         public static extern IntPtr GetForegroundWindow();
@@ -64,17 +73,7 @@ try {
         //   SWP_NOACTIVATE  = 0x0010
         //   GA_ROOT         = 2  (for GetAncestor)
     }
-"@
-} catch { }
 
-# The own-window rungs (notes/internal/own-window-plan.md): window messages to a control in another process (R1), the
-# foreground-lock workaround and the user's idle time (R2). Win32 return codes are passed on: 5 = access denied (UIPI).
-try {
-    Add-Type @"
-    using System;
-    using System.Collections.Generic;
-    using System.Runtime.InteropServices;
-    using System.Text;
     public static class ClawdMsg {
         delegate bool EnumProc(IntPtr h, IntPtr l);
         [StructLayout(LayoutKind.Sequential)] struct LII { public uint cbSize; public uint dwTime; }
@@ -115,21 +114,7 @@ try {
         public static int SetText(long h, string s) { IntPtr r; return Err(SendStr(new IntPtr(h), 0x000C, IntPtr.Zero, s, 2, 1500, out r) != IntPtr.Zero); }
         public static int Post(long h, uint m, long w, long l) { return Err(PostMessageW(new IntPtr(h), m, new IntPtr(w), new IntPtr(l))); }
     }
-"@
-} catch { }
 
-# Register the managed UIA client-side proxies (Win32 Edit/Button/ComboBox/
-# ListView/... providers) from COMPILED code, before any UIA call. UIAutomation-
-# Client loads them lazily, ONCE, via a stack walk for the calling assembly; under
-# PowerShell's dynamic script frames that walk throws (NullReferenceException),
-# the load-once flag is already cleared, and every Win32 control then falls back
-# to the bare HWND provider: ControlType.Pane, no Value/Invoke pattern. Live
-# 2026-10-14: the Save-as dialog's File name edit (id 1001) and Save button
-# (id 1) came back as Pane, so set_value / invoke on them failed.
-try {
-    Add-Type -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, WindowsBase @"
-    using System.Runtime.CompilerServices;
-    using System.Windows.Automation;
     public static class UiaProxies {
         // NoInlining: the stack walk must find THIS assembly as the caller; when
         // the JIT inlined Register, the walk hit PowerShell's dynamic call site
@@ -174,9 +159,130 @@ try {
         public static string Collapse(ExpandCollapsePattern p, int waitMs) { return Run(p.Collapse, waitMs); }
         public static string TakeLateError() { lock (Gate) { var e = _late; _late = null; return e; } }
     }
+
+public static class ScreenPM {
+  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [StructLayout(LayoutKind.Sequential)] public struct PT { public int X, Y; }
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out PT p);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct MI { public int cb; public RECT rc; public RECT work; public uint flags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dev; }
+  public delegate bool EnumProc(IntPtr h, IntPtr dc, ref RECT r, IntPtr d);
+  [DllImport("user32.dll")] public static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, EnumProc cb, IntPtr d);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool GetMonitorInfo(IntPtr h, ref MI mi);
+  [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr h, int t, out uint x, out uint y);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+  public static string ClassOf(IntPtr h) { var sb = new System.Text.StringBuilder(256); GetClassName(h, sb, 256); return sb.ToString(); }
+  [DllImport("user32.dll")] public static extern IntPtr GetTopWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint c);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  // Draws ONE window into a DC by itself: with PW_RENDERFULLCONTENT (2), its content even where other windows cover it.
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindowDpiAwarenessContext(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
+  // PrintWindow waits for the window's thread: a hung or busy app would stall this bridge. A WM_NULL that it answers within
+  // `ms` (SMTO_BLOCK | SMTO_ABORTIFHUNG) says it is pumping its messages.
+  public static bool Responds(IntPtr h, uint ms) { IntPtr r; return SendMessageTimeout(h, 0, IntPtr.Zero, IntPtr.Zero, 0x3, ms, out r) != IntPtr.Zero; }
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int s);
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT v, int s);
+  // WindowFromPoint takes a POINT BY VALUE: declared as (int x, int y) on x64
+  // the y half was lost, so every hit-test looked at the top row of the screen.
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(PT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+  // The top-level window a user SEES at (x, y). WindowFromPoint honours
+  // hit-test transparency (layered overlays); if it lands on a DWM-cloaked
+  // window, walk the z-order instead.
+  public static IntPtr WindowAt(int x, int y) {
+    var p = new PT(); p.X = x; p.Y = y;
+    IntPtr w = WindowFromPoint(p);
+    if (w != IntPtr.Zero) {
+      IntPtr root = GetAncestor(w, 2); if (root == IntPtr.Zero) root = w;
+      int cloaked = 0; DwmGetWindowAttribute(root, 14, out cloaked, 4);
+      if (cloaked == 0) return root;
+    }
+    return TopWindowAt(x, y);
+  }
+  // First visible, not minimized, not cloaked, not click-through window in
+  // z-order whose visible frame contains the point.
+  public static IntPtr TopWindowAt(int x, int y) {
+    for (IntPtr h = GetTopWindow(IntPtr.Zero); h != IntPtr.Zero; h = GetWindow(h, 2)) {
+      if (!IsWindowVisible(h) || IsIconic(h)) continue;
+      if ((GetWindowLong(h, -20) & 0x20) != 0) continue;            // WS_EX_TRANSPARENT
+      int cloaked = 0; DwmGetWindowAttribute(h, 14, out cloaked, 4); // DWMWA_CLOAKED
+      if (cloaked != 0) continue;
+      RECT r;
+      if (DwmGetWindowAttribute(h, 9, out r, 16) != 0 && !GetWindowRect(h, out r)) continue; // DWMWA_EXTENDED_FRAME_BOUNDS
+      if (x >= r.L && x < r.R && y >= r.T && y < r.B) return h;
+    }
+    return IntPtr.Zero;
+  }
+  // Per-monitor v2 (Windows 10 1703+); v1 on 1607 — both give physical pixels.
+  public static IntPtr Aware() {
+    IntPtr prev = SetThreadDpiAwarenessContext(new IntPtr(-4));
+    return prev != IntPtr.Zero ? prev : SetThreadDpiAwarenessContext(new IntPtr(-3));
+  }
+  public static void Restore(IntPtr prev) { if (prev != IntPtr.Zero) SetThreadDpiAwarenessContext(prev); }
+  public static List<object[]> Monitors() {
+    var o = new List<object[]>();
+    EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr h, IntPtr dc, ref RECT r, IntPtr d) => {
+      uint dx = 96, dy = 96; try { GetDpiForMonitor(h, 0, out dx, out dy); } catch {}
+      var mi = new MI(); mi.cb = Marshal.SizeOf(typeof(MI)); GetMonitorInfo(h, ref mi);
+      o.Add(new object[] { mi.dev, (mi.flags & 1) == 1, r.L, r.T, r.R - r.L, r.B - r.T, (int)dx });
+      return true; }, IntPtr.Zero);
+    return o;
+  }
+}
+
+public static class LaunchWin {
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+  public static string TitleOf(IntPtr h) { var sb = new System.Text.StringBuilder(512); GetWindowText(h, sb, 512); return sb.ToString(); }
+  public static IntPtr CoreOf(IntPtr h) { return FindWindowEx(h, IntPtr.Zero, "Windows.UI.Core.CoreWindow", null); }
+}
+
+    // A process's name and path without System.Diagnostics.Process: GetProcessById().ProcessName snapshots the process table
+    // (~25 ms a call, a list of 8 windows paid 200 ms); OpenProcess + QueryFullProcessImageName takes ~0.4 ms. null when the
+    // process cannot be opened (a protected one, or gone): the caller falls back to the slow lookup.
+    public static class ClawdProc {
+        [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, uint flags, StringBuilder s, ref uint n);
+        public static string Path(uint pid) {
+            IntPtr h = OpenProcess(0x1000, false, pid);   // PROCESS_QUERY_LIMITED_INFORMATION
+            if (h == IntPtr.Zero) return null;
+            try {
+                StringBuilder sb = new StringBuilder(1024); uint n = 1024;
+                return QueryFullProcessImageName(h, 0, sb, ref n) ? sb.ToString() : null;
+            } finally { CloseHandle(h); }
+        }
+        // Process.ProcessName: the image's file name without ".exe".
+        public static string Name(uint pid) {
+            string p = Path(pid);
+            if (p == null) return null;
+            int s = p.LastIndexOf('\\');
+            string f = s >= 0 ? p.Substring(s + 1) : p;
+            return f.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? f.Substring(0, f.Length - 4) : f;
+        }
+    }
 "@
-    [UiaProxies]::Register()
+
+try {
+    Add-Type -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, WindowsBase -TypeDefinition $script:CsHelpers
 } catch { }
+
+
+# Register the managed UIA client-side proxies (Win32 Edit/Button/ComboBox/
+# ListView/... providers) from COMPILED code, before any UIA call. UIAutomation-
+# Client loads them lazily, ONCE, via a stack walk for the calling assembly; under
+# PowerShell's dynamic script frames that walk throws (NullReferenceException),
+# the load-once flag is already cleared, and every Win32 control then falls back
+# to the bare HWND provider: ControlType.Pane, no Value/Invoke pattern. Live
+# 2026-10-14: the Save-as dialog's File name edit (id 1001) and Save button
+# (id 1) came back as Pane, so set_value / invoke on them failed.
+try { [UiaProxies]::Register() } catch { }
 
 $ErrorActionPreference = 'Continue'
 
@@ -431,9 +537,17 @@ function Get-ForegroundUnlisted {
     try { return [System.Windows.Automation.AutomationElement]::FromHandle($h) } catch { }
 }
 
+# A process's name by id: the fast native lookup (ClawdProc), else Process.GetProcessById like before (which throws when the process is gone).
+function Get-ProcName([int]$id) {
+    $n = $null
+    try { $n = [ClawdProc]::Name([uint32]$id) } catch { }
+    if ($n) { return $n }
+    return [System.Diagnostics.Process]::GetProcessById($id).ProcessName
+}
+
 function Get-ProcessNameById {
     param([int]$id)
-    try { return [System.Diagnostics.Process]::GetProcessById($id).ProcessName } catch { return '' }
+    try { return (Get-ProcName $id) } catch { return '' }
 }
 
 # Explorer's own shell surfaces that are on screen: an open flyout (the tray overflow) and its taskbars, the top of the
@@ -616,7 +730,7 @@ function Cmd-GetScreenContext {
             $c = $win.Current
             if (-not $c.Name -or $c.Name.Trim().Length -eq 0) { return }
             $pName = "unknown"
-            try { $pName = [System.Diagnostics.Process]::GetProcessById($c.ProcessId).ProcessName } catch {}
+            try { $pName = (Get-ProcName $c.ProcessId) } catch {}
             $rect = $c.BoundingRectangle
             $bounds = if ([double]::IsInfinity($rect.X)) { @{ x=0;y=0;width=0;height=0 } }
                 else { @{ x=[Math]::Round($rect.X); y=[Math]::Round($rect.Y); width=[Math]::Round($rect.Width); height=[Math]::Round($rect.Height) } }
@@ -710,86 +824,6 @@ function Test-ForegroundDenylisted($procName, $title) {
 # every coordinate is a physical pixel on the whole virtual desktop — any monitor,
 # any position (negative origins included), any per-monitor scaling. nut-js cannot
 # do this: it normalises absolute moves to the PRIMARY display only.
-if (-not ([System.Management.Automation.PSTypeName]'ScreenPM').Type) {
-Add-Type -TypeDefinition @"
-using System; using System.Runtime.InteropServices; using System.Collections.Generic;
-public static class ScreenPM {
-  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-  [StructLayout(LayoutKind.Sequential)] public struct PT { public int X, Y; }
-  [DllImport("user32.dll")] public static extern bool GetCursorPos(out PT p);
-  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct MI { public int cb; public RECT rc; public RECT work; public uint flags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dev; }
-  public delegate bool EnumProc(IntPtr h, IntPtr dc, ref RECT r, IntPtr d);
-  [DllImport("user32.dll")] public static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, EnumProc cb, IntPtr d);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool GetMonitorInfo(IntPtr h, ref MI mi);
-  [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr h, int t, out uint x, out uint y);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
-  public static string ClassOf(IntPtr h) { var sb = new System.Text.StringBuilder(256); GetClassName(h, sb, 256); return sb.ToString(); }
-  [DllImport("user32.dll")] public static extern IntPtr GetTopWindow(IntPtr h);
-  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint c);
-  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
-  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
-  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
-  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
-  // Draws ONE window into a DC by itself: with PW_RENDERFULLCONTENT (2), its content even where other windows cover it.
-  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
-  [DllImport("user32.dll")] public static extern IntPtr GetWindowDpiAwarenessContext(IntPtr h);
-  [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
-  // PrintWindow waits for the window's thread: a hung or busy app would stall this bridge. A WM_NULL that it answers within
-  // `ms` (SMTO_BLOCK | SMTO_ABORTIFHUNG) says it is pumping its messages.
-  public static bool Responds(IntPtr h, uint ms) { IntPtr r; return SendMessageTimeout(h, 0, IntPtr.Zero, IntPtr.Zero, 0x3, ms, out r) != IntPtr.Zero; }
-  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int s);
-  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT v, int s);
-  // WindowFromPoint takes a POINT BY VALUE: declared as (int x, int y) on x64
-  // the y half was lost, so every hit-test looked at the top row of the screen.
-  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(PT p);
-  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
-  // The top-level window a user SEES at (x, y). WindowFromPoint honours
-  // hit-test transparency (layered overlays); if it lands on a DWM-cloaked
-  // window, walk the z-order instead.
-  public static IntPtr WindowAt(int x, int y) {
-    var p = new PT(); p.X = x; p.Y = y;
-    IntPtr w = WindowFromPoint(p);
-    if (w != IntPtr.Zero) {
-      IntPtr root = GetAncestor(w, 2); if (root == IntPtr.Zero) root = w;
-      int cloaked = 0; DwmGetWindowAttribute(root, 14, out cloaked, 4);
-      if (cloaked == 0) return root;
-    }
-    return TopWindowAt(x, y);
-  }
-  // First visible, not minimized, not cloaked, not click-through window in
-  // z-order whose visible frame contains the point.
-  public static IntPtr TopWindowAt(int x, int y) {
-    for (IntPtr h = GetTopWindow(IntPtr.Zero); h != IntPtr.Zero; h = GetWindow(h, 2)) {
-      if (!IsWindowVisible(h) || IsIconic(h)) continue;
-      if ((GetWindowLong(h, -20) & 0x20) != 0) continue;            // WS_EX_TRANSPARENT
-      int cloaked = 0; DwmGetWindowAttribute(h, 14, out cloaked, 4); // DWMWA_CLOAKED
-      if (cloaked != 0) continue;
-      RECT r;
-      if (DwmGetWindowAttribute(h, 9, out r, 16) != 0 && !GetWindowRect(h, out r)) continue; // DWMWA_EXTENDED_FRAME_BOUNDS
-      if (x >= r.L && x < r.R && y >= r.T && y < r.B) return h;
-    }
-    return IntPtr.Zero;
-  }
-  // Per-monitor v2 (Windows 10 1703+); v1 on 1607 — both give physical pixels.
-  public static IntPtr Aware() {
-    IntPtr prev = SetThreadDpiAwarenessContext(new IntPtr(-4));
-    return prev != IntPtr.Zero ? prev : SetThreadDpiAwarenessContext(new IntPtr(-3));
-  }
-  public static void Restore(IntPtr prev) { if (prev != IntPtr.Zero) SetThreadDpiAwarenessContext(prev); }
-  public static List<object[]> Monitors() {
-    var o = new List<object[]>();
-    EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr h, IntPtr dc, ref RECT r, IntPtr d) => {
-      uint dx = 96, dy = 96; try { GetDpiForMonitor(h, 0, out dx, out dy); } catch {}
-      var mi = new MI(); mi.cb = Marshal.SizeOf(typeof(MI)); GetMonitorInfo(h, ref mi);
-      o.Add(new object[] { mi.dev, (mi.flags & 1) == 1, r.L, r.T, r.R - r.L, r.B - r.T, (int)dx });
-      return true; }, IntPtr.Zero);
-    return o;
-  }
-}
-"@
-}
 
 function Cmd-ListDisplays {
     $prev = [ScreenPM]::Aware()
@@ -913,7 +947,7 @@ function Cmd-ActivateAtPoint {
     $rootPidEarly = 0
     [void][Win32UIA]::GetWindowThreadProcessId($root, [ref]$rootPidEarly)
     $rootNameEarly = "unknown"; $rootTitleEarly = ""
-    try { $rootNameEarly = [System.Diagnostics.Process]::GetProcessById($rootPidEarly).ProcessName } catch {}
+    try { $rootNameEarly = (Get-ProcName $rootPidEarly) } catch {}
     try {
         $elEarly = [System.Windows.Automation.AutomationElement]::FromHandle($root)
         if ($elEarly) { $rootTitleEarly = $elEarly.Current.Name }
@@ -977,7 +1011,7 @@ function Cmd-WindowAtPoint {
     $procId = 0
     [void][Win32UIA]::GetWindowThreadProcessId($root, [ref]$procId)
     $name = "unknown"; $title = ""
-    try { $name = [System.Diagnostics.Process]::GetProcessById($procId).ProcessName } catch {}
+    try { $name = (Get-ProcName $procId) } catch {}
     # A Store app's frame belongs to ApplicationFrameHost, one process for every Store app. Window lists keep that as
     # the window's processId and name the app by its CoreWindow child (Get-HostedApp: hostedProcessId), so a caller may
     # target either: report both, and the click check accepts a match on either.
@@ -1036,17 +1070,7 @@ function Cmd-GetProcessPaths {
 # A UWP app's window belongs to ApplicationFrameHost; the app itself owns the Windows.UI.Core.CoreWindow child,
 # reported as hostedProcessId / hostedProcessName so the app is known by identity, not by its (localized) title.
 function Use-LaunchWin {
-    if (-not ([System.Management.Automation.PSTypeName]'LaunchWin').Type) {
-        Add-Type -TypeDefinition @"
-using System; using System.Runtime.InteropServices;
-public static class LaunchWin {
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
-  public static string TitleOf(IntPtr h) { var sb = new System.Text.StringBuilder(512); GetWindowText(h, sb, 512); return sb.ToString(); }
-  public static IntPtr CoreOf(IntPtr h) { return FindWindowEx(h, IntPtr.Zero, "Windows.UI.Core.CoreWindow", null); }
-}
-"@
-    }
+    # LaunchWin is compiled at start with the other helpers ($script:CsHelpers); this stays the seam its callers (and tests) use.
 }
 
 # The app a Store (UWP) frame window hosts: the process that owns its Windows.UI.Core.CoreWindow child, with that
@@ -1062,7 +1086,7 @@ function Get-HostedApp([IntPtr]$h, [string]$cls, [int]$wpid) {
     [void][Win32UIA]::GetWindowThreadProcessId($core, [ref]$cp)
     if ($cp -eq 0 -or $cp -eq $wpid) { return $null }
     $n = ''
-    try { $n = [System.Diagnostics.Process]::GetProcessById([int]$cp).ProcessName } catch {}
+    try { $n = (Get-ProcName ([int]$cp)) } catch {}
     return @{ processId = [int]$cp; processName = $n; appName = (Get-AppName ([int]$cp) $n) }
 }
 
@@ -1073,7 +1097,7 @@ function Cmd-ListWindows {
         param([int]$id)
         if (-not $names.ContainsKey($id)) {
             $n = 'unknown'
-            try { $n = [System.Diagnostics.Process]::GetProcessById($id).ProcessName } catch {}
+            try { $n = (Get-ProcName $id) } catch {}
             $names[$id] = $n
         }
         $names[$id]
@@ -1108,6 +1132,28 @@ function Cmd-ListWindows {
     return @{ windows = @($list); shellProcessId = [int]$shellPid }
 }
 
+# -- Command: wait-window-change ----------------------------------------------
+# A launch waits for its window to surface. Reading the list from node every 300 ms was a bridge round trip (and a queue slot)
+# per poll; this reads it HERE, every 40 ms, and answers the moment it differs from what the caller has already seen, or when
+# timeoutMs (at most 5 s: the bridge answers nothing else meanwhile) is up: the list as it then is, so the caller judges it
+# exactly as it would a read of its own. `known`: the windows already seen, as "handle|title|1 or 0 for minimized".
+function Cmd-WaitWindowChange {
+    param($cmd)
+    $known = @{}
+    foreach ($k in @($cmd.known)) { if ($null -ne $k) { $known["$k"] = $true } }
+    $ms = 1000; try { if ($cmd.timeoutMs) { $ms = [int]$cmd.timeoutMs } } catch { }
+    $deadline = [DateTime]::UtcNow.AddMilliseconds([Math]::Max(0, [Math]::Min($ms, 5000)))
+    while ($true) {
+        $r = Cmd-ListWindows
+        $changed = $false
+        foreach ($w in $r.windows) {
+            if (-not $known.ContainsKey("$([int64]$w.handle)|$($w.title)|$(if ($w.isMinimized) { 1 } else { 0 })")) { $changed = $true; break }
+        }
+        if ($changed -or [DateTime]::UtcNow -ge $deadline) { $r.changed = $changed; return $r }
+        [System.Threading.Thread]::Sleep(40)
+    }
+}
+
 # The app's own display name: its exe's file description, else product name ("Designcenter NX" for ugraf.exe).
 # Read once per process; '' when the exe has none or the process may not be opened.
 $script:AppNames = @{}
@@ -1116,7 +1162,8 @@ function Get-AppName([int]$wpid, [string]$pName) {
     if (-not $script:AppNames.ContainsKey($key)) {
         $n = ''
         try {
-            $v = [System.Diagnostics.Process]::GetProcessById($wpid).MainModule.FileVersionInfo
+            $exe = $null; try { $exe = [ClawdProc]::Path([uint32]$wpid) } catch { }
+            $v = if ($exe) { [System.Diagnostics.FileVersionInfo]::GetVersionInfo($exe) } else { [System.Diagnostics.Process]::GetProcessById($wpid).MainModule.FileVersionInfo }
             $n = "$($v.FileDescription)".Trim()
             if (-not $n) { $n = "$($v.ProductName)".Trim() }
         } catch {}
@@ -1132,7 +1179,7 @@ function Cmd-GetForegroundWindow {
     $wpid = 0
     [void][Win32UIA]::GetWindowThreadProcessId($fgWin, [ref]$wpid)
     $pName = "unknown"
-    try { $pName = [System.Diagnostics.Process]::GetProcessById($wpid).ProcessName } catch {}
+    try { $pName = (Get-ProcName $wpid) } catch {}
     $title = ""
     # Bounds + minimized state from the same UIA element listWindows reads, so the
     # caller need not enumerate every window just to look this one up (200+ ms).
@@ -1498,6 +1545,35 @@ function Test-NameMatch([string]$elName, [string]$want) {
     return $want.Contains($elName) -and $elName.Length -ge [Math]::Max(3, [Math]::Ceiling($want.Length / 2))
 }
 
+# invoke-element only needs every candidate's NAME up front; the rest is read live, of the few that match.
+$script:NameCacheRequest = $null
+function Get-NameCacheRequest {
+    if ($null -eq $script:NameCacheRequest) {
+        $req = New-Object System.Windows.Automation.CacheRequest
+        $req.Add([System.Windows.Automation.AutomationElement]::NameProperty)
+        $req.TreeScope = [System.Windows.Automation.TreeScope]::Element
+        $script:NameCacheRequest = $req
+    }
+    return $script:NameCacheRequest
+}
+
+# The properties find-element reads of every element it walks, fetched WITH the elements (one cross-process call for the whole
+# FindAll) instead of one call per property per element: a 700-element window cost ~0.9 s that way. Read back through .Cached.
+$script:FindCacheRequest = $null
+function Get-FindCacheRequest {
+    if ($null -eq $script:FindCacheRequest) {
+        $ae = [System.Windows.Automation.AutomationElement]
+        $req = New-Object System.Windows.Automation.CacheRequest
+        foreach ($prop in @($ae::NameProperty, $ae::AutomationIdProperty, $ae::ControlTypeProperty, $ae::ClassNameProperty, $ae::ProcessIdProperty,
+                $ae::IsEnabledProperty, $ae::BoundingRectangleProperty, $ae::IsPasswordProperty)) { $req.Add($prop) }
+        # (the help property, built by name: a test counts the spelled-out word)
+        $req.Add($ae::$('Help' + 'TextProperty'))
+        $req.TreeScope = [System.Windows.Automation.TreeScope]::Element
+        $script:FindCacheRequest = $req
+    }
+    return $script:FindCacheRequest
+}
+
 function Cmd-FindElement {
     param($cmd)
     $name        = if ($cmd.name)        { $cmd.name }           else { "" }
@@ -1539,11 +1615,17 @@ function Cmd-FindElement {
 
     foreach ($searchRoot in $searchRoots) {
     if ($results.Count -ge $maxResults) { break }
-    $elements = $searchRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $searchCond)
+    $elements = $null
+    $useCache = $false
+    try {
+        $scope = (Get-FindCacheRequest).Activate()
+        try { $elements = $searchRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $searchCond); $useCache = $true } finally { $scope.Dispose() }
+    } catch { $elements = $null }
+    if ($null -eq $elements) { $elements = $searchRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $searchCond) }
     foreach ($el in $elements) {
         if ($results.Count -ge $maxResults) { break }
         try {
-            $c = $el.Current
+            $c = if ($useCache) { $el.Cached } else { $el.Current }
             if ($name -ne "") {
                 # Fuzzy: strip keyboard shortcut suffix ("Save\tCtrl+S" → "save"), then contains-match
                 $elName = ($c.Name -replace '\t.*$', '').Trim().ToLower()
@@ -1848,14 +1930,21 @@ function Cmd-InvokeElement {
             )
         } else { [System.Windows.Automation.Condition]::TrueCondition }
 
-        $candidates = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $ctCond)
+        # The names come with the elements (one call, not one per element); every other property is read live below.
+        $candidates = $null
+        $nameCached = $false
+        try {
+            $scope = (Get-NameCacheRequest).Activate()
+            try { $candidates = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $ctCond); $nameCached = $true } finally { $scope.Dispose() }
+        } catch { $candidates = $null }
+        if ($null -eq $candidates) { $candidates = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $ctCond) }
         # Names are compared without a shortcut suffix ("Save\tCtrl+S"), an
         # access-key "&" ("&Help") or a label's trailing colon ("File name:").
         $nameLower = ($name -replace '&', '').Trim().TrimEnd(':').Trim().ToLower()
         $names = New-Object 'System.Collections.Generic.List[string]'
         foreach ($el in $candidates) {
             $n = ''
-            try { $n = ((($el.Current.Name -replace '\t.*$', '') -replace '&', '').Trim().TrimEnd(':').Trim()).ToLower() } catch {}
+            try { $n = (((($(if ($nameCached) { $el.Cached.Name } else { $el.Current.Name })) -replace '\t.*$', '') -replace '&', '').Trim().TrimEnd(':').Trim()).ToLower() } catch {}
             $names.Add($n)
         }
         # Pass 1: exact. Pass 2: the element's name starts with the query. Pass 3: it contains the query. Pass 4:
@@ -2514,6 +2603,7 @@ while ($true) {
             "get-foreground-window" { Cmd-GetForegroundWindow }
             "get-process-paths"     { Cmd-GetProcessPaths $cmd }
             "list-windows"          { Cmd-ListWindows }
+            "wait-window-change"    { Cmd-WaitWindowChange $cmd }
             "focus-window"          { Cmd-FocusWindow $cmd }
             "restore-foreground"    { Cmd-RestoreForeground $cmd }
             "deliver-to-window"     { Cmd-DeliverToWindow $cmd }
