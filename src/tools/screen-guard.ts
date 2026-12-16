@@ -55,11 +55,28 @@ export async function imagePointerRefusal(ctx: ToolContext, args: Record<string,
   return checkImagePointer(args.shot, await frontWindow(ctx));
 }
 
+type ShotRead = [Awaited<ReturnType<NonNullable<ToolContext['platform']>['listWindows']>> | null, ShotWindow | null];
+const readShotWindows = (ctx: ToolContext): Promise<ShotRead> => Promise.all([bounded(ctx.platform?.listWindows()), frontWindow(ctx)]);
+
+/**
+ * The window reads noteScreenshot needs, started when the screenshot starts instead of after it: they are PowerShell-bridge
+ * reads (~0.2 s of a ~0.45 s call) and the capture is node's own work, so the two overlap. Taken by the next noteScreenshot of
+ * the same context; one that never comes (the call failed) leaves a read that goes stale and is dropped.
+ */
+let prefetched: { ctx: ToolContext; at: number; read: Promise<ShotRead> } | null = null;
+const PREFETCH_FRESH_MS = 5_000;
+export function prefetchShotWindows(ctx: ToolContext): void {
+  prefetched = { ctx, at: Date.now(), read: readShotWindows(ctx) };
+  prefetched.read.catch(() => undefined);
+}
+
 /** After a full screenshot: record it with the windows that exist now, and return the line naming it. */
 export async function noteScreenshot(ctx: ToolContext): Promise<string> {
   // The window in front at capture is on the screenshot too: an untitled one (frameless app, picture-in-picture) is
   // never in a window list, and without it every click on it would be refused, screenshot after screenshot.
-  const [list, front] = await Promise.all([bounded(ctx.platform?.listWindows()), frontWindow(ctx)]);
+  const early = prefetched && prefetched.ctx === ctx && Date.now() - prefetched.at < PREFETCH_FRESH_MS ? prefetched.read : null;
+  prefetched = null;
+  const [list, front] = await (early ?? readShotWindows(ctx));
   const windows = (list ?? []).map(w => toShot(w as { processId?: number; title?: string; handle?: number | string }));
   if (front && windows.length > 0) windows.push(front);
   const id = recordShot(windows);
