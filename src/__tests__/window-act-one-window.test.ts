@@ -130,6 +130,20 @@ describe('WindowsAdapter — close, minimize and focus act on one named window',
     } finally { resetTarget(); }
   });
 
+  it('maximize goes to the running bridge (set-window-state) with the resolved handle, and no fresh PowerShell is started', async () => {
+    run.mockResolvedValue({ result: 'ok' });
+    expect(await adapter.setWindowState('maximize', { processName: 'chrome', title: 'Inbox' })).toBe(true);
+    expect(run).toHaveBeenCalledWith({ cmd: 'set-window-state', state: 'maximize', handle: 1001, title: '' });
+    expect(psCalls()).toHaveLength(0);
+    expect(adapter.takeWindowNote()).toBe('Maximized window "Inbox - Google Chrome" [chrome] pid:10.');
+  });
+
+  it('a bridge that does not know the command leaves the fresh PowerShell to do it, as before', async () => {
+    run.mockResolvedValue({ error: 'Unknown command' });
+    await adapter.setWindowState('maximize', { processName: 'chrome', title: 'Inbox' });
+    expect(psCalls()).toHaveLength(1);
+  });
+
   it('focus by an app name alone brings up its first window and names it (not an error)', async () => {
     run.mockResolvedValue({ success: true, foreground: true, processId: 10, title: 'Inbox - Google Chrome' });
     expect(await adapter.focusWindow({ processName: 'chrome' })).toBe(true);

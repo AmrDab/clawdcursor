@@ -87,6 +87,8 @@ using System.Windows.Automation;
         static extern IntPtr SendBuf(IntPtr h, uint m, IntPtr w, StringBuilder l, uint flags, uint timeout, out IntPtr res);
         [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
         [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LII p);
+        [DllImport("user32.dll", EntryPoint = "ShowWindowAsync")] static extern bool ShowWindowAsyncNative(IntPtr h, int cmd);
+        public static bool ShowAsync(IntPtr h, int cmd) { return ShowWindowAsyncNative(h, cmd); }
         [DllImport("kernel32.dll")] static extern uint GetTickCount();
 
         // A key event from this process lifts the foreground lock for its next SetForegroundWindow.
@@ -1214,6 +1216,44 @@ function Cmd-StartApp {
     } catch { return @{ success = $false; error = $_.Exception.Message } }
 }
 
+# -- Command: set-window-state -----------------------------------------------
+# maximize / minimize / restore through the UIA WindowPattern, falling back to ShowWindowAsync: the same steps the adapter ran in a
+# fresh powershell.exe (compiling a helper type each time, ~1.5 s), here in the running bridge. The window is, in order: the one
+# whose title contains `title` (only when the caller resolved no handle), the handle, the window in front.
+function Cmd-SetWindowState {
+    param($cmd)
+    $state = [string]$cmd.state
+    $visual = switch ($state) { 'maximize' { 'Maximized' } 'minimize' { 'Minimized' } 'normal' { 'Normal' } default { $null } }
+    if ($null -eq $visual) { return @{ result = 'bad-state' } }
+    $show = switch ($state) { 'maximize' { 3 } 'minimize' { 6 } default { 9 } }
+    $title = [string]$cmd.title
+    $el = $null
+    if ($title -ne '') {
+        $root = [System.Windows.Automation.AutomationElement]::RootElement
+        $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
+        foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $cond)) {
+            $n = ConvertTo-TitleKey ([string]$w.Current.Name)
+            if ($n -and $n.Contains($title)) { $el = $w; break }
+        }
+    }
+    $h = [IntPtr]::Zero
+    if ($cmd.handle) { $h = [IntPtr][int64]$cmd.handle }
+    if ($null -eq $el -and $h -ne [IntPtr]::Zero) { try { $el = [System.Windows.Automation.AutomationElement]::FromHandle($h) } catch { } }
+    if ($null -eq $el) { $fg = [Win32UIA]::GetForegroundWindow(); if ($fg -ne [IntPtr]::Zero) { try { $el = [System.Windows.Automation.AutomationElement]::FromHandle($fg) } catch { } } }
+    if ($null -eq $el) { return @{ result = 'no-window' } }
+    $ok = $false
+    try { $wp = $el.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern); $wp.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::$visual); $ok = $true } catch { $ok = $false }
+    if (-not $ok) {
+        $nwh = [IntPtr]$el.Current.NativeWindowHandle
+        if ($nwh -ne [IntPtr]::Zero) {
+            [ClawdMsg]::ShowAsync($nwh, $show) | Out-Null
+            if ($state -eq 'minimize') { [ClawdMsg]::ShowAsync($nwh, 11) | Out-Null }
+            $ok = $true
+        }
+    }
+    return @{ result = $(if ($ok) { 'ok' } else { 'no-window' }) }
+}
+
 # -- Command: wait-window-change ----------------------------------------------
 # A launch waits for its window to surface. Reading the list from node every 300 ms was a bridge round trip (and a queue slot)
 # per poll; this reads it HERE, every 40 ms, and answers the moment it differs from what the caller has already seen, or when
@@ -1302,17 +1342,52 @@ function Get-PidWindowElement {
 }
 
 # ── Command: focus-window ─────────────────────────────────────────────────────
+# The reply of focus-window for a window that is the foreground window.
+function Get-FocusedReply($el, $hwnd) {
+    $c = $el.Current
+    return [ordered]@{
+        success = $true; foreground = $true; title = $c.Name; processId = $c.ProcessId; handle = $c.NativeWindowHandle
+        owned  = ([ScreenPM]::GetWindow($hwnd, 4) -ne [IntPtr]::Zero)
+        bounds = $(if ($c.BoundingRectangle.IsEmpty) { $null } else { @{ x = [int]$c.BoundingRectangle.X; y = [int]$c.BoundingRectangle.Y; width = [int]$c.BoundingRectangle.Width; height = [int]$c.BoundingRectangle.Height } })
+    }
+}
+
+# A top-level window by its handle, asked of UIA directly (a few ms) instead of listing every window of the desktop (a few
+# hundred): null when it is not a top-level Window element, and the caller then does the full search.
+function Get-TopLevelByHandle([int64]$handle) {
+    if ($handle -eq 0) { return $null }
+    try {
+        $h = [IntPtr]$handle
+        if ([Win32UIA]::GetAncestor($h, 2) -ne $h) { return $null }
+        $el = [System.Windows.Automation.AutomationElement]::FromHandle($h)
+        if ($null -ne $el -and $el.Current.ControlType -eq [System.Windows.Automation.ControlType]::Window) { return $el }
+    } catch { }
+    return $null
+}
+
 function Cmd-FocusWindow {
     param($cmd)
     $title   = if ($cmd.title)     { $cmd.title }           else { "" }
     $wpid    = if ($cmd.processId) { [int]$cmd.processId }  else { 0 }
     $restore = if ($cmd.restore)   { $true }                else { $false }
 
+    # The window asked for by handle is already the one in front (not minimized): nothing to raise, so none of the raising
+    # below (a UIA SetFocus that waits on the app, the topmost toggle, the sleeps) is run. Verified by reading the foreground.
+    $byHandle = if ($cmd.handle) { [int64]$cmd.handle } else { 0 }
+    $quick = Get-TopLevelByHandle $byHandle
+    if ($null -ne $quick) {
+        $qh = [IntPtr]$byHandle
+        if ([Win32UIA]::GetForegroundWindow() -eq $qh -and -not [ScreenPM]::IsIconic($qh)) { return Get-FocusedReply $quick $qh }
+    }
+
     $root = [System.Windows.Automation.AutomationElement]::RootElement
     $winCond = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
         [System.Windows.Automation.ControlType]::Window
     )
+    $allWins = @()
+    $front = @()
+    if ($null -eq $quick) {
     $allWins = @($root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond))
     # Owned dialogs too, AFTER the desktop children so a pid-only match still
     # picks the main window.
@@ -1324,6 +1399,7 @@ function Cmd-FocusWindow {
     foreach ($w in $allWins) { try { $listed[[int64]$w.Current.NativeWindowHandle] = $true } catch {} }
     $front = @(Get-ForegroundUnlisted $listed)
     $allWins += $front
+    }
 
     $target = $null
     # An exact window handle (the test fence pins a window this way): that window and no other. No title search, no
@@ -1331,8 +1407,11 @@ function Cmd-FocusWindow {
     # of every Store app.
     $handle = if ($cmd.handle) { [int64]$cmd.handle } else { 0 }
     if ($handle -ne 0) {
+        if ($null -ne $quick) { $target = $quick }   # the same window the full list would hold: a top-level Window element of that handle
+        else {
         foreach ($w in $allWins) {
             try { if ([int64]$w.Current.NativeWindowHandle -eq $handle) { $target = $w; break } } catch {}
+        }
         }
         if ($null -eq $target) { return @{ success=$false; error="Window not found: handle=$handle" } }
     }
@@ -1387,6 +1466,11 @@ function Cmd-FocusWindow {
     # but the daemon's launching terminal kept the foreground, so mod+n and
     # type_text landed on PowerShell, not Outlook.
     $hwnd = [IntPtr]$target.Current.NativeWindowHandle
+
+    # Already the window in front (and not minimized): nothing to raise.
+    if ($hwnd -ne [IntPtr]::Zero -and [Win32UIA]::GetForegroundWindow() -eq $hwnd -and -not [ScreenPM]::IsIconic($hwnd) -and $front -notcontains $target) {
+        return Get-FocusedReply $target $hwnd
+    }
 
     # That flyout is the window in front already: nothing to raise. The steps below would take its topmost state away
     # (the topmost toggle ends on NOTOPMOST) and can close it.
@@ -2694,6 +2778,7 @@ while ($true) {
             "get-process-paths"     { Cmd-GetProcessPaths $cmd }
             "list-windows"          { Cmd-ListWindows }
             "wait-window-change"    { Cmd-WaitWindowChange $cmd }
+            "set-window-state"      { Cmd-SetWindowState $cmd }
             "resolve-app"           { Cmd-ResolveApp $cmd }
             "start-app"             { Cmd-StartApp $cmd }
             "focus-window"          { Cmd-FocusWindow $cmd }

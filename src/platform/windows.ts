@@ -601,6 +601,20 @@ export class WindowsAdapter implements PlatformAdapter {
       }
 
       if (showCmd !== null) {
+        // In the running bridge (set-window-state), not a fresh powershell.exe that compiles a helper type first (~1.5 s). A bridge
+        // that does not know the command or fails the call leaves the fresh PowerShell below to do it, as before.
+        try {
+          const reply = await psRunner.run({
+            cmd: 'set-window-state', state,
+            ...(hwnd !== undefined ? { handle: hwnd } : {}),
+            title: hwnd !== undefined && named ? '' : normalizeWindowText(query?.title),
+          }) as { result?: unknown } | null;
+          if (reply && (reply.result === 'ok' || reply.result === 'no-window')) {
+            const done = reply.result === 'ok';
+            if (done && named) this.windowNote = `${state === 'minimize' ? 'Minimized' : state === 'maximize' ? 'Maximized' : 'Restored'} window ${describeWindow(named)}.`;
+            return done;
+          }
+        } catch { /* fall through to the fresh PowerShell */ }
         // UWP windows hosted by ApplicationFrameHost ignore a cross-process
         // Win32 ShowWindow(SW_MINIMIZE) — it silently no-ops (#153: minimize
         // failed for Calculator/Settings while maximize/restore worked). Drive
