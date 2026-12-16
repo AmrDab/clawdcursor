@@ -37,7 +37,7 @@ class FakeAgent implements VoiceAgent {
   close() { this.closed = true; }
 }
 
-function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; certainty?: { reset(): void; describe(): string } } = {}) {
+function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; media?: ToolCaller; certainty?: { reset(): void; describe(): string } } = {}) {
   const lines: string[] = [];
   const mics: FakeMic[] = [];
   const agent = new FakeAgent();
@@ -45,7 +45,7 @@ function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolC
   const hook: Hook & { stopped: boolean } = { stopped: false, start() { /* the test calls onKey */ }, stop() { this.stopped = true; } };
   const recognizer = { transcribe: vi.fn(async () => heard.shift() ?? '') };
   const session = new VoiceSession({ postRollMs: 0,
-    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, certainty: opts.certainty, out: l => lines.push(l),
+    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, certainty: opts.certainty, out: l => lines.push(l),
     saveAudio: opts.saveAudio, now: () => new Date('2026-12-15T12:00:00Z'),
   });
   /** hold, speak `s` seconds, release */
@@ -668,5 +668,43 @@ describe('telling the agent what instant commands did', () => {
     await r.speak(1); await tick();
     await r.speak(1);
     expect(r.agent.sent[0]).toMatch(/^\(Since your last turn, done directly: scrolled down\.\)\n\ndraw a clock$/);
+  });
+});
+
+describe('media commands', () => {
+  const caller = (reply: { ok: boolean; text: string }) => {
+    const calls: [string, unknown][] = [];
+    const c: ToolCaller = { async call(tool, args) { calls.push([tool, args]); return reply; } };
+    return { c, calls };
+  };
+  it('run at once while the agent is busy, on the unscored caller, and print certainty 70%', async () => {
+    const instant = caller({ ok: true, text: 'ok' });
+    const media = caller({ ok: true, text: 'ok' });
+    const certainty = { reset: vi.fn(), describe: () => '' };
+    const r = rig({ transcripts: ['write a poem about rain', 'pause'], instant: instant.c, media: media.c, certainty });
+    await r.speak(1);          // the agent now works on the first request and does not finish
+    const resets = certainty.reset.mock.calls.length;
+    await r.speak(1);
+    await tick();
+    expect(media.calls).toEqual([['computer', { action: 'key', combo: 'playpause' }]]);
+    expect(instant.calls).toEqual([]);
+    expect(certainty.reset.mock.calls.length).toBe(resets);
+    expect(r.agent.sent).toHaveLength(1);
+    expect(r.lines.some(l => /^Done in \d+\.\d s \(instant, certainty 70%\): Paused\.$/.test(l))).toBe(true);
+    expect(r.lines).not.toContain('queued');
+  });
+  it('a refused media key passes the request to the agent once, with the reason', async () => {
+    const media = caller({ ok: false, text: 'Unknown key: "playpause"' });
+    const r = rig({ transcripts: ['pause'], media: media.c });
+    await r.speak(1);
+    await tick(); await tick();
+    expect(r.agent.sent).toHaveLength(1);
+    expect(r.agent.sent[0]).toMatch(/^pause\n\n\(Tried directly first and clawdcursor answered: Unknown key/);
+    expect(r.lines.some(l => /^Instant command failed \(Unknown key/.test(l))).toBe(true);
+  });
+  it('with no media caller (--no-instant) the words go to the agent', async () => {
+    const r = rig({ transcripts: ['pause'] });
+    await r.speak(1);
+    expect(r.agent.sent).toEqual(['pause']);
   });
 });

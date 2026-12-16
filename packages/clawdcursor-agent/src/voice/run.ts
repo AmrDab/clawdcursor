@@ -187,12 +187,18 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
       return (await serverP).caller.call(tool, args);
     },
   };
+  const media = instant && {
+    async call(tool: string, args: Record<string, unknown>) {
+      if (!server) once('server', 'Still starting clawdcursor ...');
+      return (await serverP).direct.call(tool, args);
+    },
+  };
   const certainty = { reset: () => (server as Bridge | null)?.certainty.reset(), describe: () => (server as Bridge | null)?.certainty.describe() ?? '' };
 
   try {
     sweepStaleHandoffs(ctx.dataDir);
     session = new VoiceSession({ hook: native.hook, newMic: native.newMic, recognizer, agent: lazyAgent, out, saveAudio: opts.saveAudio,
-      instant, certainty, handoff: createHandoff(ctx.dataDir, runId) });
+      instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId) });
     session.start();
   } catch (e) {
     stopping = true;

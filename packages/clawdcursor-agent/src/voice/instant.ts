@@ -165,3 +165,39 @@ export function matchInstant(text: string): InstantCommand | null {
 
   return null;
 }
+
+/** One Windows volume press is 2%; "volume up" is five of them. */
+const VOLUME_STEPS = 5;
+const MAX_VOLUME_PRESSES = 50;
+
+/**
+ * Media commands: the media keys, pressed at once, even while the agent is working (session.ts runs them before the queue).
+ * Same refusals as matchInstant (second clauses, never-words), and only these exact phrasings; "pause the download",
+ * "play a song by X" and "skip two minutes" are not here and go to the agent.
+ */
+export function matchMedia(text: string): InstantCommand | null {
+  const w = words(core(text));
+  if (!w || w.some(x => NEVER.has(x) || JOINERS.has(x))) return null;
+  const s = w.join(' ');
+  const press = (combo: string, done: string): InstantCommand => ({ call: { tool: 'computer', args: { action: 'key', combo } }, done });
+  const THING = '(?:the )?(?:music|song|track|video|media|playback|audio)';
+
+  if (/^pause$/.test(s) || new RegExp(`^(?:pause|stop) ${THING}$`).test(s)) return press('playpause', 'Paused.');
+  if (/^(?:play pause|play\/pause|play or pause|toggle playback)$/.test(s)) return press('playpause', 'Toggled play and pause.');
+  if (/^(?:play|resume|continue)$/.test(s) || /^(?:resume|continue) playing$/.test(s) || new RegExp(`^(?:resume|continue) ${THING}$`).test(s) || /^play the (?:music|song|track|video|media|playback|audio)$/.test(s)) {
+    return press('playpause', s.startsWith('play') ? 'Played.' : 'Resumed.');
+  }
+  if (/^skip(?: (?:this|the))?(?: (?:song|track))?$/.test(s) || /^(?:(?:go|skip) to |play )?(?:the )?next (?:song|track)$/.test(s)) return press('nexttrack', 'Next track.');
+  if (/^(?:(?:go|skip) (?:back )?to |play )?(?:the )?(?:previous|last) (?:song|track)$/.test(s) || /^go back (?:a|one) (?:song|track)$/.test(s)) return press('prevtrack', 'Previous track.');
+  if (/^(?:mute|unmute)(?: (?:the|my))?(?: (?:sound|volume|audio|computer|pc|speakers))?$/.test(s)) return press('mute', s.startsWith('un') ? 'Unmute (toggled).' : 'Mute (toggled).');
+
+  const vol = /^(?:turn |put |bring )?(?:the )?volume (up|down)(?: by (\d{1,3}))?$/.exec(s) ?? /^(?:turn|bring) (up|down) the volume(?: by (\d{1,3}))?$/.exec(s) ??
+    /^(raise|lower|increase|decrease|turn up|turn down) the volume(?: by (\d{1,3}))?$/.exec(s) ?? /^(louder|quieter)$/.exec(s);
+  if (vol) {
+    const up = ['up', 'raise', 'increase', 'turn up', 'louder'].includes(vol[1]);
+    const by = vol[2] ? Math.max(1, Math.min(MAX_VOLUME_PRESSES, Math.round(Number(vol[2]) / 2))) : VOLUME_STEPS;
+    const key = up ? 'volumeup' : 'volumedown';
+    return press(Array(by).fill(key).join(' '), `Volume ${up ? 'up' : 'down'}${vol[2] ? ` by ${vol[2]}` : ''}.`);
+  }
+  return null;
+}

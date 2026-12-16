@@ -62,6 +62,7 @@ A few plain spoken commands run straight through clawdcursor's tools with no mod
 - new tab / close tab
 - type some text: "type see you at noon"
 - go to a site: "go to youtube", "go to example.com" (a short built-in list of well-known names, or a domain)
+- **media keys**: "pause", "play", "resume", "play/pause", "next song" / "skip", "previous track", "mute" / "unmute" (the key toggles), "volume up" / "volume down" (five presses, about 10%; "by 20" is that many percent). These run the moment you say them, even while the agent is working on something else. "Pause the download", "play a song by Adele" and "skip two minutes" go to the agent. Windows and Linux; macOS has no media key names, so there they go to the agent.
 
 What never runs instantly, and always goes to the agent: anything with a second clause ("open Paint and draw a clock", "then", a comma); any wording about sending, deleting, paying, buying, submitting or confirming; pressing Enter or Delete; and anything the matcher is not sure of. A command that needs context ("now draw a clock in it") goes to the agent too.
 
