@@ -779,7 +779,7 @@ describe('tap: hands-free starts and pauses', () => {
     expect(h.link.pills.at(-1)).toBe('idle');           // the mic is open, but has delivered nothing yet
     h.mics[0].onChunk!(quiet(0.1));
     expect(h.link.pills.at(-1)).toBe('listening');
-    expect(h.lines.some(l => /Listening hands-free/.test(l))).toBe(true);
+    expect(h.lines.some(l => /^Listening\. Tap/.test(l))).toBe(true);
   });
   it('a second tap makes it dormant: the mic stays open, for the wake word only', async () => {
     const h = hands();
@@ -788,11 +788,17 @@ describe('tap: hands-free starts and pauses', () => {
     await h.tap();
     expect(h.link.pills.at(-1)).toBe('dormant');
     expect(h.mics[0].stopped).toBe(false);
-    expect(h.lines.some(l => /Dormant \(tapped\).*hey realtime/.test(l))).toBe(true);
+    expect(h.lines.some(l => /Dormant \(tapped\)\. Say 'hey realtime' or tap/.test(l))).toBe(true);
     // and a tap wakes it again
     await h.tap();
     h.mics[0].onChunk!(quiet(0.1));
     expect(h.link.pills.at(-1)).toBe('listening');
+  });
+  it('the dormant line is one short line, and without the wake model it says so', async () => {
+    const h = hands({ wake: false });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1)); await h.tap();
+    expect(h.lines.filter(l => /^Dormant/.test(l))).toEqual(['Dormant (tapped). Tap the hotkey (wake word off).']);
   });
   it('the pre-open at the first key of the chord is not listening', () => {
     const h = hands();

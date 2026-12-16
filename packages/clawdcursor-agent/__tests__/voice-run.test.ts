@@ -67,7 +67,7 @@ describe('clawdcursor realtime', () => {
     expect(res.exitCode).toBe(0);
     const ready = r.lines.filter(l => l.startsWith('Ready'));
     expect(ready).toHaveLength(1);
-    expect(ready[0]).toMatch(/hold Ctrl\+Win to talk, release to send/);
+    expect(ready[0]).toMatch(/tap Ctrl\+Win to talk hands-free, or hold it to talk and release to send, or say 'hey realtime'/);
     expect(ready[0]).toMatch(/Ctrl\+C to quit/);
     expect(r.events).toEqual(['server', 'load ctrl+meta', 'hook start', 'agent claude', 'hook stop', 'agent closed', 'bridge closed']);
     r.cleanup();
@@ -179,10 +179,10 @@ describe('clawdcursor realtime', () => {
   it('--hotkey is used; the macOS default is Ctrl+Option+Space', async () => {
     const a = rig();
     await runVoice({ hotkey: 'Ctrl+Shift+F9' }, ctx(a.dataDir), a.deps);
-    expect(a.lines.find(l => l.startsWith('Ready'))).toMatch(/hold Ctrl\+Shift\+F9/);
+    expect(a.lines.find(l => l.startsWith('Ready'))).toMatch(/tap Ctrl\+Shift\+F9/);
     const b = rig({ platform: 'darwin', arch: 'arm64' });
     await runVoice({}, ctx(b.dataDir), b.deps);
-    expect(b.lines.find(l => l.startsWith('Ready'))).toMatch(/hold Ctrl\+Cmd/);
+    expect(b.lines.find(l => l.startsWith('Ready'))).toMatch(/tap Ctrl\+Cmd/);
     a.cleanup(); b.cleanup();
   });
   it('a bad hotkey fails before anything is detected, installed or loaded', async () => {
@@ -309,10 +309,10 @@ describe('clawdcursor realtime', () => {
     it('uses the saved hotkey, and --hotkey overrides it for one run', async () => {
       const a = rig(); save(a, { hotkey: 'Ctrl+Alt+F9' });
       await runVoice({}, ctx(a.dataDir), a.deps);
-      expect(a.lines.find(l => l.startsWith('Ready'))).toMatch(/hold Ctrl\+Alt\+F9 to talk/);
+      expect(a.lines.find(l => l.startsWith('Ready'))).toMatch(/tap Ctrl\+Alt\+F9 to talk/);
       const b = rig(); save(b, { hotkey: 'Ctrl+Alt+F9' });
       await runVoice({ hotkey: 'Ctrl+Shift+F9' }, ctx(b.dataDir), b.deps);
-      expect(b.lines.find(l => l.startsWith('Ready'))).toMatch(/hold Ctrl\+Shift\+F9/);
+      expect(b.lines.find(l => l.startsWith('Ready'))).toMatch(/tap Ctrl\+Shift\+F9/);
       a.cleanup(); b.cleanup();
     });
     it('a clashing hotkey is refused with the reason, before anything loads', async () => {
@@ -331,7 +331,7 @@ describe('clawdcursor realtime', () => {
       const r = rig();
       await runVoice({}, ctx(r.dataDir), r.deps);
       expect(r.newAgent.mock.calls[0][4]).toBeUndefined();
-      expect(ready(r)).toMatch(/^Ready \(claude\): hold/);
+      expect(ready(r)).toMatch(/^Ready \(claude\): tap/);
       r.cleanup();
     });
     it('the saved model is used and named in the Ready line', async () => {
@@ -339,7 +339,7 @@ describe('clawdcursor realtime', () => {
       save(r, { agent: 'claude', model: 'sonnet' });
       await runVoice({}, ctx(r.dataDir), r.deps);
       expect(r.newAgent.mock.calls[0][4]).toBe('sonnet');
-      expect(ready(r)).toMatch(/^Ready \(claude, Sonnet 5\.5\): hold/);
+      expect(ready(r)).toMatch(/^Ready \(claude, Sonnet 5\.5\): tap/);
       r.cleanup();
     });
     it('the saved agent is used when --agent is not given', async () => {
