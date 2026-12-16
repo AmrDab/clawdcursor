@@ -109,7 +109,7 @@ describe('runInstant', () => {
   it('success: the done line, through the call the matcher made', async () => {
     const seen: unknown[] = [];
     const caller: ToolCaller = { async call(tool, args) { seen.push([tool, args]); return { ok: true, text: 'whatever the server said' }; } };
-    expect(await runInstant(cmd, caller)).toEqual({ ok: true, text: 'Opened Paint.' });
+    expect(await runInstant(cmd, caller)).toEqual({ ok: true, text: 'Opened Paint.', raw: 'whatever the server said' });
     expect(seen).toEqual([['window', { action: 'open_app', name: 'paint' }]]);
   });
   it('a refusal is a result with its text', async () => {
