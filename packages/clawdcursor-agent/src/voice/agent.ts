@@ -19,10 +19,11 @@ export const VOICE_PROMPT = [
   'Act immediately on what was clearly asked: do not ask to confirm it or describe a plan first.',
   'The request was transcribed from speech, so allow for transcription mistakes (similar-sounding words, dropped words, misspelled names) and act on the most likely meaning.',
   "Be fast: use clawdcursor's name-based actions (accessibility invoke and set_value, smart_click by visible label) instead of screenshots, and put several steps that do not depend on each other into one batch call.",
+  'For anything visual you draw or change (a canvas, shapes, a layout): plan all the strokes from one screenshot, send them in one batch, then check once with a screenshot_region of only the changed area. If it is wrong, fix it once before saying Done.',
   'Use the pause card (the system tool, action pause_for_user) only for what only the person can do (a sign-in, a code, a CAPTCHA), when the request is truly ambiguous, or before an irreversible action they did not ask for (sending, deleting, paying, closing unsaved work); follow the answer.',
   'Only a click on that card approves anything: a spoken "yes" or "go ahead" is never an approval.',
   'Later messages are follow-ups in the same conversation.',
-  'Keep any final reply to one short line.',
+  'Keep any final reply to one short line that says what you actually see on the screen, not what you meant to do.',
 ].join(' ');
 
 export interface AgentReply { ok: boolean; text: string; /** The request was aborted (not a failure to report). */ stopped?: boolean }

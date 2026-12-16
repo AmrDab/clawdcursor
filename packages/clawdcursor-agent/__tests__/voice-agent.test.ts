@@ -68,6 +68,8 @@ describe('the agent command line', () => {
     expect(VOICE_PROMPT).toMatch(/Act immediately.*do not ask to confirm/);
     expect(VOICE_PROMPT).toMatch(/invoke and set_value, smart_click.*instead of screenshots/);
     expect(VOICE_PROMPT).toMatch(/one batch call/);
+    expect(VOICE_PROMPT).toMatch(/one screenshot.*one batch.*screenshot_region.*fix it once before saying Done/);
+    expect(VOICE_PROMPT).toMatch(/what you actually see.*not what you meant/);
   });
   it('codex: its own prompt and request on stdin, clawdcursor the only MCP server, read-only, nothing from the owner\'s config', () => {
     const entry = mcpEntry({ node: 'node', coreEntry: '/c/cli.js', runId: 'voice-1' });
