@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { HotkeyTracker, defaultHotkey, describeHotkey, parseHotkey, type KeyEvent } from '../src/voice/hotkey';
+import { HotkeyTracker, defaultHotkey, describeHotkey, parseHotkey, type KeyEvent , hotkeyClash } from '../src/voice/hotkey';
 
 const KEYS = { Space: 57, Escape: 1, F9: 67, A: 30, Ctrl: 29, CtrlRight: 3613, Alt: 56, AltRight: 3640, Shift: 42, ShiftRight: 54, Meta: 3675, MetaRight: 3676, F24: 107, D: 32 };
 const ev = (keycode: number, mods: Partial<Record<'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey', boolean>> = {}): KeyEvent =>
@@ -204,5 +204,34 @@ describe('hotkey tracker: arming the microphone at the first key of the chord', 
   it('a chord with a main key never arms (existing behaviour)', () => {
     const t = new HotkeyTracker(parseHotkey('Ctrl+Alt+Space'), KEYS);
     expect(t.keydown(ev(KEYS.Ctrl, { ctrlKey: true }))).toBeNull();
+  });
+});
+
+describe('hotkeyClash: known clashes, with the reason', () => {
+  const clash = (spec: string, platform = 'win32') => hotkeyClash(parseHotkey(spec), platform);
+  it('refuses F24 with Ctrl and Win (the touchpad toggle)', () => {
+    expect(clash('Ctrl+Win+F24')).toMatch(/touchpad toggle/);
+    expect(clash('Ctrl+Shift+Win+F24')).toMatch(/touchpad/);
+    expect(clash('Ctrl+Shift+F24')).toBeNull();
+  });
+  it('refuses Ctrl+Alt+Space (the Claude desktop app)', () => {
+    expect(clash('Ctrl+Alt+Space')).toMatch(/Claude desktop app/);
+    expect(clash('Ctrl+Alt+Shift+Space')).toBeNull();
+  });
+  it('refuses Win+L, Alt+F4, Alt+Tab and Ctrl+Alt+Delete', () => {
+    expect(clash('Win+L')).toMatch(/locks the PC/);
+    expect(clash('Alt+F4')).toMatch(/closes the window/);
+    expect(clash('Alt+Tab')).toMatch(/switches windows/);
+    expect(clash('Ctrl+Alt+Delete')).toMatch(/security screen/);
+  });
+  it('refuses a letter or digit with one modifier, not with two', () => {
+    expect(clash('Ctrl+K')).toMatch(/too easy to press by accident/);
+    expect(clash('Alt+7')).toMatch(/accident/);
+    expect(clash('Ctrl+Alt+K')).toBeNull();
+    expect(clash('Ctrl+Shift+9')).toBeNull();
+  });
+  it('allows the default and ordinary chords', () => {
+    for (const s of ['Ctrl+Win', 'Ctrl+Alt+F9', 'Ctrl+Shift+F9', 'Ctrl+Alt+Win']) expect(clash(s)).toBeNull();
+    expect(hotkeyClash(parseHotkey('Ctrl+Cmd'), 'darwin')).toBeNull();
   });
 });

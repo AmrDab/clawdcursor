@@ -27,6 +27,7 @@ interface TaskResult { exitCode: number }
 interface AgentAddon {
   runTask(opts: { task: string; with?: string; model?: string; granular?: boolean }, ctx: CoreContext): Promise<TaskResult>;
   runLogs(opts: Record<string, unknown>, ctx: CoreContext): Promise<number>;
+  runHotkey(arg: string | undefined, ctx: CoreContext): Promise<number>;
   runVoice(opts: { agent?: string; model?: string; hotkey?: string; saveAudio?: string; yes?: boolean; instant?: boolean }, ctx: CoreContext): Promise<{ exitCode: number }>;
 }
 interface DoctorAddon { runSetup(ctx: CoreContext & { agent: AgentAddon; hasConsent(): boolean }): Promise<number> }
@@ -189,6 +190,13 @@ export async function runVoiceCommand(opts: { agent?: string; model?: string; ho
   if (ready !== 'ready') return ready;
   const r = await load<AgentAddon>(AGENT_ADDON).runVoice(opts, coreContext());
   return r.exitCode;
+}
+
+/** `clawdcursor hotkey`: choose the keys held to talk (realtime.json). Needs the add-on, not consent: it touches nothing on the desktop. */
+export async function runHotkeyCommand(arg: string | undefined, opts: { yes?: boolean } = {}): Promise<number> {
+  const ready = await ensureAddons([AGENT_ADDON], '`clawdcursor hotkey`', { preApproved: opts.yes });
+  if (ready !== 'ready') return ready;
+  return load<AgentAddon>(AGENT_ADDON).runHotkey(arg, coreContext());
 }
 
 /**

@@ -265,6 +265,25 @@ describe('clawdcursor realtime', () => {
     r.quit(); await done; r.cleanup();
   });
 
+  describe('hotkey choice', () => {
+    const save = (r: ReturnType<typeof rig>, c: unknown) => fs.writeFileSync(path.join(r.dataDir, 'realtime.json'), JSON.stringify(c));
+    it('uses the saved hotkey, and --hotkey overrides it for one run', async () => {
+      const a = rig(); save(a, { hotkey: 'Ctrl+Alt+F9' });
+      await runVoice({}, ctx(a.dataDir), a.deps);
+      expect(a.lines.find(l => l.startsWith('Ready'))).toMatch(/hold Ctrl\+Alt\+F9 to talk/);
+      const b = rig(); save(b, { hotkey: 'Ctrl+Alt+F9' });
+      await runVoice({ hotkey: 'Ctrl+Shift+F9' }, ctx(b.dataDir), b.deps);
+      expect(b.lines.find(l => l.startsWith('Ready'))).toMatch(/hold Ctrl\+Shift\+F9/);
+      a.cleanup(); b.cleanup();
+    });
+    it('a clashing hotkey is refused with the reason, before anything loads', async () => {
+      const r = rig();
+      expect((await runVoice({ hotkey: 'Ctrl+Alt+Space' }, ctx(r.dataDir), r.deps)).exitCode).toBe(1);
+      expect(r.lines.join('\n')).toMatch(/Claude desktop app.*clawdcursor hotkey/);
+      expect(r.load).not.toHaveBeenCalled();
+      r.cleanup();
+    });
+  });
   describe('agent and model choice', () => {
     const save = (r: ReturnType<typeof rig>, c: unknown) => fs.writeFileSync(path.join(r.dataDir, 'realtime.json'), JSON.stringify(c));
     const ready = (r: ReturnType<typeof rig>) => r.lines.find(l => l.startsWith('Ready'))!;

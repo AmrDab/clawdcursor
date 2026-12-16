@@ -7,7 +7,7 @@ import * as path from 'path';
 
 /** The parts of clawdcursor-agent this step uses. */
 export interface RealtimeApi {
-  readRealtimeConfig(dataDir: string): { agent?: 'claude' | 'codex'; model?: string };
+  readRealtimeConfig(dataDir: string): { agent?: 'claude' | 'codex'; model?: string; hotkey?: string };
   realtimeConfigPath(dataDir: string): string;
   modelLabel(model: string): string;
   CLAUDE_MODELS: { alias: string; label: string }[];
@@ -32,7 +32,7 @@ export async function realtimeStep(api: RealtimeApi, dataDir: string, io: Realti
   const defAgent = cur.agent === 'codex' ? 2 : 1;
   const a = Number((await io.ask(`  Agent: 1) ${AGENTS.claude}  2) ${AGENTS.codex} [${defAgent}]: `)) || defAgent);
   const agent: 'claude' | 'codex' = a === 2 ? 'codex' : 'claude';
-  const next: { agent: 'claude' | 'codex'; model?: string } = { agent };
+  const next: { agent: 'claude' | 'codex'; model?: string; hotkey?: string } = { ...(cur.hotkey ? { hotkey: cur.hotkey } : {}), agent };
   if (agent === 'claude') {
     const models = api.CLAUDE_MODELS;
     const keep = cur.agent === 'claude' && cur.model ? models.findIndex(m => m.alias === cur.model) + 2 : 1;

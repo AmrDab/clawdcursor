@@ -61,6 +61,23 @@ export function parseHotkey(spec: string): Hotkey {
   return { mods, key };
 }
 
+/**
+ * Why this hotkey must not be used, or null. Known clashes only: another program or the OS already owns the chord, or it is
+ * too easy to press by accident. Said to the person, so each reason is a sentence.
+ */
+export function hotkeyClash(h: Hotkey, platform: string = process.platform): string | null {
+  const has = (...m: Modifier[]) => m.every(x => h.mods.includes(x));
+  const only = (...m: Modifier[]) => has(...m) && h.mods.length === m.length;
+  if (h.key === 'F24' && has('ctrl', 'meta')) return 'Ctrl+Win+F24 is Windows\' touchpad toggle: no hotkey can combine F24 with Ctrl and Win.';
+  if (only('ctrl', 'alt') && h.key === 'Space') return 'Ctrl+Alt+Space is the quick entry of the Claude desktop app, which would open each time you talk.';
+  if (platform === 'win32' && only('meta') && h.key === 'L') return 'Win+L locks the PC.';
+  if (only('alt') && h.key === 'F4') return 'Alt+F4 closes the window in front.';
+  if (only('alt') && h.key === 'Tab') return 'Alt+Tab switches windows.';
+  if (only('ctrl', 'alt') && h.key === 'Delete') return 'Ctrl+Alt+Delete is the security screen.';
+  if (h.key && /^[A-Z0-9]$/.test(h.key) && h.mods.length < 2) return `${describeHotkey(h, platform)} is a shortcut in most programs, and a letter or digit with one modifier is too easy to press by accident: use two or more modifiers with it, or Ctrl+Win.`;
+  return null;
+}
+
 /** How the hotkey reads in the terminal: Ctrl+Win, Ctrl+Alt+Space (macOS: Ctrl+Option+Space). */
 export function describeHotkey(h: Hotkey, platform: string = process.platform): string {
   const label: Record<Modifier, string> = {

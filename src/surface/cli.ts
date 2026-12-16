@@ -226,6 +226,15 @@ program
   });
 
 program
+  .command('hotkey [keys]')
+  .description('⌨️  Choose the keys you hold to talk in realtime (default Ctrl+Win). Saved; `clawdcursor realtime --hotkey` overrides it for one run')
+  .option('--yes', 'Download the add-on without asking')
+  .action(async (keys: string | undefined, opts: { yes?: boolean }) => {
+    const { runHotkeyCommand } = await import('./addons');
+    process.exit(await runHotkeyCommand(keys, opts));
+  });
+
+program
   .command('logs')
   .description('📜 Show the logs readably: tool calls with outcome, code and step timings; stop, pause, refusals, server start and exit. Add-on: downloaded on first use, after asking')
   .option('-f, --follow', 'Keep printing new events as they are written')

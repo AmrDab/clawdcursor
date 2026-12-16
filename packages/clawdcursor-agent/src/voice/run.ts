@@ -9,7 +9,7 @@ import type { CoreContext } from '../task';
 import { createAgent, pickAgent, type VoiceAgent } from './agent';
 import { connectUpstream, startBridge, type Bridge } from './bridge';
 import { createHook, createMicFactory, createRecognizer, depsRequire, type Hook, type Mic, type Recognizer } from './engine';
-import { defaultHotkey, describeHotkey, parseHotkey } from './hotkey';
+import { defaultHotkey, describeHotkey, hotkeyClash, parseHotkey } from './hotkey';
 import { modelLabel, readRealtimeConfig } from './config';
 import { modelPaths } from './models';
 import { createHandoff, sweepStaleHandoffs } from './handoff';
@@ -67,13 +67,15 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
   const out = setup.out;
   const fail = (line: string) => { out(line); return { exitCode: 1 }; };
 
+  const saved = readRealtimeConfig(ctx.dataDir);
   let hotkey: ReturnType<typeof parseHotkey>;
-  try { hotkey = parseHotkey(opts.hotkey ?? defaultHotkey(setup.platform)); } catch (e) { return fail((e as Error).message); }
+  try { hotkey = parseHotkey(opts.hotkey ?? saved.hotkey ?? defaultHotkey(setup.platform)); } catch (e) { return fail((e as Error).message); }
+  const clash = hotkeyClash(hotkey, setup.platform);
+  if (clash) return fail(`${clash} Choose another with \`clawdcursor hotkey\`.`);
   const unsupported = unsupportedReason(setup.platform, setup.arch);
   if (unsupported) return fail(unsupported);
 
   const [claude, codex] = await Promise.all([d.detect.claude(), d.detect.codex()]);
-  const saved = readRealtimeConfig(ctx.dataDir);
   const picked = pickAgent(opts.agent ?? saved.agent, claude, codex);
   if ('error' in picked) return fail(picked.error);
   // The saved model belongs to the saved agent: another agent given with --agent runs on its own default.

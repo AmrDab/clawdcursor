@@ -5,7 +5,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-export interface RealtimeConfig { agent?: 'claude' | 'codex'; model?: string }
+export interface RealtimeConfig { agent?: 'claude' | 'codex'; model?: string; /** The keys held to talk, e.g. "Ctrl+Win" */ hotkey?: string }
 
 /** What Claude Code is offered in the doctor step: the alias `claude --model` takes, and how the Ready line names it. */
 export const CLAUDE_MODELS: { alias: string; label: string }[] = [
@@ -22,8 +22,15 @@ export function readRealtimeConfig(dataDir: string): RealtimeConfig {
     const out: RealtimeConfig = {};
     if (c.agent === 'claude' || c.agent === 'codex') out.agent = c.agent;
     if (typeof c.model === 'string' && c.model.trim()) out.model = c.model.trim();
+    if (typeof c.hotkey === 'string' && c.hotkey.trim()) out.hotkey = c.hotkey.trim();
     return out;
   } catch { return {}; }
+}
+
+/** Save `next` as the whole file (callers merge what they keep). */
+export function writeRealtimeConfig(dataDir: string, next: RealtimeConfig): void {
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(realtimeConfigPath(dataDir), `${JSON.stringify(next, null, 2)}\n`);
 }
 
 /** A model as the person reads it: "Sonnet 5.5" for an alias we know, else the name as given. */
