@@ -94,7 +94,7 @@ export async function ensureVoiceModels(d: SetupDeps, preApproved: boolean): Pro
   if (!missing.length) return 'ready';
   const download = missing.reduce((n, a) => n + a.size, 0);
   const disk = missing.includes(PARAKEET) ? `, about ${PARAKEET_DISK_MB} MB on disk` : '';
-  d.out(`\`clawdcursor voice\` needs its speech models: ${missing.map(a => a === PARAKEET ? 'NVIDIA Parakeet TDT 0.6b v3 (offline, 25 languages)' : 'Silero voice detection').join(' and ')}.`);
+  d.out(`\`clawdcursor voice\` needs its speech models: 'NVIDIA Parakeet TDT 0.6b v3 (offline, 25 languages)'.`);
   d.out(`It downloads ${mb(download)}${disk} from github.com/k2-fsa/sherpa-onnx into ${modelsDir(d.dataDir)}. Audio is never sent anywhere: the model runs on this computer.`);
   if (!preApproved) {
     if (!d.isTTY) { d.out('Nothing was downloaded. Run `clawdcursor voice` in a terminal to be asked, or pass --yes.'); return 1; }

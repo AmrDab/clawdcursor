@@ -1,7 +1,7 @@
 /**
  * The three native pieces behind small interfaces, loaded from ~/.clawdcursor/voice/deps (setup.ts installs them):
  * the microphone (decibri), the global keyboard hook (uiohook-napi) and the offline recognizer (sherpa-onnx-node:
- * Silero VAD + Parakeet). Everything above this file sees only the interfaces, so it is tested with fakes.
+ * Parakeet). Everything above this file sees only the interfaces, so it is tested with fakes.
  */
 import { createRequire } from 'module';
 import * as os from 'os';

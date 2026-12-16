@@ -23,7 +23,7 @@ function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: bo
     }
     const m = modelPaths(dataDir);
     fs.mkdirSync(path.dirname(m.encoder), { recursive: true });
-    for (const f of [m.encoder, m.decoder, m.joiner, m.tokens, m.vad]) fs.writeFileSync(f, 'x');
+    for (const f of [m.encoder, m.decoder, m.joiner, m.tokens]) fs.writeFileSync(f, 'x');
   }
   const lines: string[] = [];
   const events: string[] = [];

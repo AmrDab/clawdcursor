@@ -12,7 +12,7 @@ The speech is turned into text on your computer by an open-source model (NVIDIA 
 
 - **Claude Code or Codex**, installed and signed in. When both are installed, Claude Code is used; `--agent codex` picks Codex.
 - **A microphone.**
-- **A one-time download of about 640 MB** for the speech model (it is 489 MB to download and about 640 MB once unpacked), plus three small npm packages for the speech engine, microphone and keyboard hook. `clawdcursor voice` asks before downloading anything, and prints the exact command when there is no terminal to ask in. Pass `--yes` to skip the questions.
+- **A one-time download of about 640 MB** for the speech model (it is 488 MB to download and about 640 MB once unpacked), plus three small npm packages for the speech engine, microphone and keyboard hook. `clawdcursor voice` asks before downloading anything, and prints the exact command when there is no terminal to ask in. Pass `--yes` to skip the questions.
 - Windows (x64 or ARM64), macOS on Apple silicon, or Linux (x64 or ARM64, an X11 session). macOS on Intel is not supported: the microphone package has no build for it.
 - `clawdcursor consent` done once, as for any agent that drives the desktop.
 
@@ -77,10 +77,10 @@ clawdcursor already needs Accessibility (see [MACOS-SETUP.md](MACOS-SETUP.md)). 
 
 | Piece | Package | License |
 |---|---|---|
-| Speech recognition and voice detection | `sherpa-onnx-node` 2.0.4 with the NVIDIA Parakeet TDT 0.6b v3 int8 model and Silero VAD | Apache-2.0 (models below) |
+| Speech recognition | `sherpa-onnx-node` 2.0.4 with the NVIDIA Parakeet TDT 0.6b v3 int8 model | Apache-2.0 (model below) |
 | Microphone | `decibri` 5.8.0 | Apache-2.0 |
 | Global hotkey | `uiohook-napi` 1.5.5 | MIT |
 
 All three ship prebuilt binaries. They are installed with `npm ci` from a lockfile shipped with clawdcursor, so every sub-package is pinned and npm checks its integrity hash, with install scripts turned off.
 
-Model attribution: speech recognition uses [NVIDIA Parakeet TDT 0.6b v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) by NVIDIA, licensed [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/) (license as stated on the model card), converted to ONNX int8 by the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) project. Voice detection uses Silero VAD (see its [repository](https://github.com/snakers4/silero-vad) for its license).
+Model attribution: speech recognition uses [NVIDIA Parakeet TDT 0.6b v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) by NVIDIA, licensed [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/) (license as stated on the model card), converted to ONNX int8 by the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) project.

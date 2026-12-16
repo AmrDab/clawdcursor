@@ -3,7 +3,7 @@ import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { PARAKEET, PARAKEET_DIR, SILERO, downloadAsset, fetchModels, missingModels, modelPaths, modelsDir, type ModelAsset } from '../src/voice/models';
+import { PARAKEET, PARAKEET_DIR, downloadAsset, fetchModels, missingModels, modelPaths, modelsDir, type ModelAsset } from '../src/voice/models';
 import { LOCK_DIR, VOICE_PACKAGES, depsDir, ensureVoiceModels, ensureVoicePackages, installArgs, installCommandText, missingPackages, unsupportedReason, type SetupDeps } from '../src/voice/setup';
 
 let dataDir: string;
@@ -36,7 +36,7 @@ const plantAll = () => Object.entries(VOICE_PACKAGES).forEach(([p, v]) => plantP
 function plantModels() {
   const p = modelPaths(dataDir);
   fs.mkdirSync(path.dirname(p.encoder), { recursive: true });
-  for (const f of [p.encoder, p.decoder, p.joiner, p.tokens, p.vad]) fs.writeFileSync(f, 'x');
+  for (const f of [p.encoder, p.decoder, p.joiner, p.tokens]) fs.writeFileSync(f, 'x');
 }
 
 describe('platform', () => {
@@ -119,11 +119,10 @@ describe('speech models: ask before downloading', () => {
     expect(await ensureVoiceModels(m.d, false)).toBe('ready');
     expect(m.fetchSpy).not.toHaveBeenCalled();
   });
-  it('live under ~/.clawdcursor/voice/models: Parakeet\'s folder and silero_vad.onnx', () => {
+  it('live under ~/.clawdcursor/voice/models: Parakeet\'s folder', () => {
     const p = modelPaths(dataDir);
     expect(p.encoder).toBe(path.join(dataDir, 'voice', 'models', PARAKEET_DIR, 'encoder.int8.onnx'));
     expect(p.tokens).toBe(path.join(modelsDir(dataDir), PARAKEET_DIR, 'tokens.txt'));
-    expect(p.vad).toBe(path.join(modelsDir(dataDir), 'silero_vad.onnx'));
     expect(PARAKEET.url).toBe('https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2');
   });
   it('no terminal and no --yes: says what and how big, touches no network, fails', async () => {
@@ -131,16 +130,16 @@ describe('speech models: ask before downloading', () => {
     expect(await ensureVoiceModels(m.d, false)).toBe(1);
     expect(m.fetchSpy).not.toHaveBeenCalled();
     expect(m.asked).toEqual([]);
-    expect(m.text()).toMatch(/489 MB/);
+    expect(m.text()).toMatch(/488 MB/);
     expect(m.text()).toMatch(/640 MB on disk/);
     expect(m.text()).toContain(modelsDir(dataDir));
     expect(m.text()).toMatch(/Nothing was downloaded/);
-    expect(missingModels(dataDir)).toHaveLength(2);
+    expect(missingModels(dataDir)).toHaveLength(1);
   });
   it('a no downloads nothing', async () => {
     const m = deps({ isTTY: true, answer: false });
     expect(await ensureVoiceModels(m.d, false)).toBe(1);
-    expect(m.asked[0]).toMatch(/Download 489 MB now\? \[y\/N\]/);
+    expect(m.asked[0]).toMatch(/Download 488 MB now\? \[y\/N\]/);
     expect(m.fetchSpy).not.toHaveBeenCalled();
   });
   it('a yes starts at the Parakeet release asset; a download that fails its check installs nothing and says to run again', async () => {
@@ -148,7 +147,7 @@ describe('speech models: ask before downloading', () => {
     expect(await ensureVoiceModels(m.d, false)).toBe(1);
     expect(m.fetchSpy).toHaveBeenCalledWith(PARAKEET.url, undefined);
     expect(m.text()).toMatch(/did not match the published.*Run the command again/);
-    expect(missingModels(dataDir).map(a => a.name)).toEqual([PARAKEET.name, SILERO.name]);
+    expect(missingModels(dataDir).map(a => a.name)).toEqual([PARAKEET.name]);
   });
   it('--yes downloads without asking', async () => {
     const m = deps({ isTTY: false, fetch: async () => new Response('x', { status: 500 }) });
@@ -226,7 +225,6 @@ describe('download: size, checksum, partial files', () => {
   it('the published sizes and digests are the ones GitHub lists for the release', () => {
     expect(PARAKEET.size).toBe(488251891);
     expect(PARAKEET.sha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(SILERO.sha256).toMatch(/^[0-9a-f]{64}$/);
   });
 });
 

@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import { createHook, createMicFactory, createRecognizer, recognizerThreads } from '../src/voice/engine';
 
-const models = { encoder: 'e.onnx', decoder: 'd.onnx', joiner: 'j.onnx', tokens: 't.txt', vad: 'v.onnx' };
+const models = { encoder: 'e.onnx', decoder: 'd.onnx', joiner: 'j.onnx', tokens: 't.txt' };
 
 describe('recognizer threads', () => {
   it('leaves one core free, at least 1, at most 4', () => {

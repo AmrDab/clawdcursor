@@ -1,6 +1,6 @@
 /**
  * The speech models, kept under ~/.clawdcursor/voice/models: NVIDIA Parakeet TDT 0.6b v3 (int8, sherpa-onnx format, 25
- * languages) and the Silero voice-activity model. Both come from sherpa-onnx's own GitHub release (k2-fsa/sherpa-onnx,
+ * languages). It comes from sherpa-onnx's own GitHub release (k2-fsa/sherpa-onnx,
  * tag asr-models). Nothing is downloaded without a yes; a download is checked against the size and SHA-256 that GitHub
  * lists for the release asset, and a partial one is resumed (or redone) on the next run.
  */
@@ -29,16 +29,10 @@ export const PARAKEET: ModelAsset = {
   size: 488_251_891,
   sha256: 'a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1',
 };
-export const SILERO: ModelAsset = {
-  name: 'silero_vad.onnx',
-  url: `${RELEASE}/silero_vad.onnx`,
-  size: 643_854,
-  sha256: '9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6',
-};
 /** What the extracted Parakeet folder takes on disk, about. */
 export const PARAKEET_DISK_MB = 640;
 
-export interface ModelPaths { encoder: string; decoder: string; joiner: string; tokens: string; vad: string }
+export interface ModelPaths { encoder: string; decoder: string; joiner: string; tokens: string }
 
 export function voiceDir(dataDir: string): string { return path.join(dataDir, 'voice'); }
 export function modelsDir(dataDir: string): string { return path.join(voiceDir(dataDir), 'models'); }
@@ -47,16 +41,15 @@ export function modelPaths(dataDir: string): ModelPaths {
   const dir = path.join(modelsDir(dataDir), PARAKEET_DIR);
   return {
     encoder: path.join(dir, 'encoder.int8.onnx'), decoder: path.join(dir, 'decoder.int8.onnx'), joiner: path.join(dir, 'joiner.int8.onnx'),
-    tokens: path.join(dir, 'tokens.txt'), vad: path.join(modelsDir(dataDir), SILERO.name),
+    tokens: path.join(dir, 'tokens.txt')
   };
 }
 
-/** Which of the two models are not in place (an extracted folder is moved in only once it is whole, so presence is enough). */
+/** Whether the model is not in place (an extracted folder is moved in only once it is whole, so presence is enough). */
 export function missingModels(dataDir: string): ModelAsset[] {
   const p = modelPaths(dataDir);
   const missing: ModelAsset[] = [];
   if (![p.encoder, p.decoder, p.joiner, p.tokens].every(f => fs.existsSync(f))) missing.push(PARAKEET);
-  if (!fs.existsSync(p.vad)) missing.push(SILERO);
   return missing;
 }
 
