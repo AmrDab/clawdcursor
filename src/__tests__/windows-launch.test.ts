@@ -117,7 +117,8 @@ afterEach(() => {
   __setSystemRootForTests(undefined); fs.rmSync(root, { recursive: true, force: true });
 });
 
-const focusedPids = () => focus.mock.calls.map(c => (c[0] as { processId?: number }).processId);
+// A launch focuses the window by its handle (the test windows' handle is their pid), never by pid + title: two windows of one process can share a title.
+const focusedPids = () => focus.mock.calls.map(c => { const q = c[0] as { processId?: number; handle?: number }; return q.processId ?? q.handle; });
 
 describe('open_app on Windows — a running window is the app only by identity', () => {
   it('Calculator is LAUNCHED, not "found" in a mail window whose title contains "App"', async () => {

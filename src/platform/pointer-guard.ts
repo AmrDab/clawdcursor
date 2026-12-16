@@ -48,7 +48,7 @@ interface InputGuard {
   /** The agent brought a window up on purpose: the next input binds to it. */
   focused(q: WindowQuery): Promise<void>;
   /** The agent launched an app: the next input binds to its window (by pid or title), or to whatever opens when unknown. */
-  launched(r?: { pid?: number; title?: string }, appName?: string): Promise<void>;
+  launched(r?: { pid?: number; title?: string; handle?: number | string }, appName?: string): Promise<void>;
   /** Before an act on an element by name: stopped, or the window it would resolve to is an AI assistant nobody chose. */
   byName(processId?: number): Promise<void>;
   /**
@@ -344,8 +344,8 @@ export function guardInputMethods<T extends object>(target: T, actedPid?: () => 
     // The launch waits for the app's window: the pill says so ("waiting for Designcenter to load") until it is up.
     const app = typeof args[0] === 'string' && args[0].trim() ? args[0].trim().slice(0, 40) : 'the app';
     if (!nested) agentWaiting(`waiting for ${app} to load`);
-    let r: { pid?: number; title?: string } | undefined;
-    try { r = await f(...args) as { pid?: number; title?: string } | undefined; } finally { if (!nested) agentWaiting(null); }
+    let r: { pid?: number; title?: string; handle?: number | string } | undefined;
+    try { r = await f(...args) as { pid?: number; title?: string; handle?: number | string } | undefined; } finally { if (!nested) agentWaiting(null); }
     await g.launched(r, typeof args[0] === 'string' ? args[0] : undefined);
     announce('launchApp');  // again, now that the launched window is known: the outline goes to it
     return r;

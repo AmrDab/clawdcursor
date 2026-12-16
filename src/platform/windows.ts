@@ -61,7 +61,8 @@ import { llmSize } from './coord-scale';
 import { setWorkingPoint, onAnyDisplay } from './display-target';
 import { wheelUnitsPerNotch } from './wheel';
 import { normalizeWindowText, windowTextIncludes } from './window-text';
-import { matchWindows, selectionProblem, describeWindow } from './window-match';
+import { matchWindows, selectionProblem, describeWindow, pickAmongSameTitle } from './window-match';
+import { getTarget, recentlyOpened } from '../core/target-window';
 import { sleep } from '../sleep';
 import { structuredMissFields, targetOf } from '../core/miss-text';
 import { psOpts, powershellExe, windowsDirExe } from './ps-spawn';
@@ -366,6 +367,7 @@ export class WindowsAdapter implements PlatformAdapter {
         ...(typeof fg.className === 'string' && fg.className ? { className: fg.className } : {}),
         ...(typeof fg.appName === 'string' && fg.appName ? { appName: fg.appName } : {}),
         ...(fg.shell === true ? { shell: true } : {}),
+        ...(fg.owned === true ? { owned: true } : {}),
         // The app a Store app's frame hosts, when the bridge says so (else it is looked up by the window's handle).
         ...(Number.isInteger(fg.hostedProcessId) && fg.hostedProcessId > 0 ? { hostedProcessId: fg.hostedProcessId as number,
           hostedProcessName: String(fg.hostedProcessName ?? ''), hostedAppName: typeof fg.hostedAppName === 'string' ? fg.hostedAppName : undefined } : {}),
@@ -440,6 +442,14 @@ export class WindowsAdapter implements PlatformAdapter {
       const matches = matchWindows(await this.listWindows(), sel);
       // A title that several windows hold is a guess, so it is an error that lists them. An app named alone (a pid or a
       // process name) means "bring that app up": its first window, as before, named in the reply. Close stays strict.
+      // Several windows with that title (Paint opens every "Untitled - Paint" in one process): the one the agent is working in,
+      // else the one it opened most recently, and the reply says which and why. Only when every one has a handle to focus by.
+      if (matches.length > 1 && title && matches.every(w => typeof w.handle === 'number' && w.handle > 0)) {
+        const { win, why } = pickAmongSameTitle(matches, getTarget(), recentlyOpened());
+        const ok = await this.focusWindow({ handle: win.handle as number });
+        if (ok) this.windowNote = `Focused window ${describeWindow(win)} handle:${win.handle}; ${matches.length} windows matched, chose ${why}.`;
+        return ok;
+      }
       if (matches.length > 1 && title) { this.focusFailure = selectionProblem(sel, matches); return false; }
       if (matches.length === 1 && typeof matches[0].handle === 'number' && matches[0].handle > 0) {
         const ok = await this.focusWindow({ handle: matches[0].handle });
@@ -1572,7 +1582,9 @@ export class WindowsAdapter implements PlatformAdapter {
   private async foregroundLaunched(result: LaunchResult): Promise<LaunchResult> {
     // Only a window can be brought forward: a process that has shown none yet is left to start.
     if (result?.pid && result.title) {
-      await this.focusWindow({ processId: result.pid, title: result.title }).catch(() => {});
+      // By the window's handle when the launch found it: pid + title is every same-titled window of that process (a second Paint).
+      const h = typeof result.handle === 'number' && result.handle > 0 ? result.handle : undefined;
+      await this.focusWindow(h ? { handle: h } : { processId: result.pid, title: result.title }).catch(() => {});
     }
     return result;
   }
