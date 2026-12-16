@@ -74,6 +74,8 @@ export interface SessionDeps {
   link?: Link;
   /** Loads the wake-word spotter, the first time realtime goes dormant (wake.ts); it may throw. */
   makeWake?: () => WakeWord;
+  /** The hotkey as the person knows it ("Ctrl+Win"), for the lines printed when it listens or goes dormant. */
+  hotkeyLabel?: string;
   /** Overrides, for tests. */
   idleMs?: number;
   followMs?: number;
@@ -467,7 +469,7 @@ export class VoiceSession {
     this.state = 'listening';
     this.resetHf();
     this.ensureWake();
-    if (!quiet) { this.d.out('Listening hands-free: say what you want; tap the hotkey to pause. Holding it still works as push-to-talk.'); this.thread?.add('ack', 'Listening.'); }
+    if (!quiet) { this.d.out(`Listening. Tap ${this.key()} to pause.`); this.thread?.add('ack', 'Listening.'); }
     this.armIdle();
     this.showPill();
   }
@@ -486,9 +488,12 @@ export class VoiceSession {
     this.resetHf();
     this.ensureWake();
     this.wake?.reset();
-    this.d.out(`Dormant (${why}): say "hey realtime"${this.wake ? '' : ' (not available)'} or tap the hotkey. Stop ends realtime.`);
+    const wakes = !!this.wake || (!!this.d.makeWake && !this.wakeTried);
+    this.d.out(`Dormant (${why}). ${wakes ? "Say 'hey realtime' or tap" : 'Tap'} ${this.key()}${wakes ? '' : ' (wake word off)'}.`);
     this.showPill();
   }
+
+  private key(): string { return this.d.hotkeyLabel ?? 'the hotkey'; }
 
   private wakeUp(): void {
     if (this.state !== 'dormant') return;

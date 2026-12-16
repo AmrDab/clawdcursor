@@ -15,6 +15,7 @@ import { modelLabel, readRealtimeConfig } from './config';
 import { deferredLink } from './link';
 import { modelPaths, wakePaths } from './models';
 import { createWake, type WakeWord } from './wake';
+import fs from 'fs';
 import { createHandoff, sweepStaleHandoffs } from './handoff';
 import { VoiceSession } from './session';
 import { isStoppedNow, resumeControl, watchStop } from './stop-watch';
@@ -202,10 +203,12 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
   };
   const certainty = { reset: () => (server as Bridge | null)?.certainty.reset(), describe: () => (server as Bridge | null)?.certainty.describe() ?? '' };
 
+  const wp = wakePaths(ctx.dataDir);
+  const wakeOn = [wp.encoder, wp.decoder, wp.joiner, wp.tokens].every(p => fs.existsSync(p));
   try {
     sweepStaleHandoffs(ctx.dataDir);
     session = new VoiceSession({ hook: native.hook, newMic: native.newMic, recognizer, agent: lazyAgent, out, saveAudio: opts.saveAudio,
-      instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId), link: deferredLink(serverP.then(b => b.link)), makeWake: native.makeWake });
+      instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId), link: deferredLink(serverP.then(b => b.link)), makeWake: wakeOn ? native.makeWake : undefined, hotkeyLabel: describeHotkey(hotkey, setup.platform) });
     session.start();
   } catch (e) {
     stopping = true;
@@ -214,7 +217,7 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
   }
 
   const label = describeHotkey(hotkey, setup.platform);
-  out(`Ready (${picked.agent}${model ? `, ${modelLabel(model)}` : ''}${lazyAgent.followUps ? '' : ', one run per request'}): hold ${label} to talk, release to send. Escape while held, or saying "stop", cancels. Ctrl+C to quit.`);
+  out(`Ready (${picked.agent}${model ? `, ${modelLabel(model)}` : ''}${lazyAgent.followUps ? '' : ', one run per request'}): tap ${label} to talk hands-free, or hold it to talk and release to send${wakeOn ? ", or say 'hey realtime'" : '; wake word off: run clawdcursor doctor'}. "stop" cancels. Ctrl+C to quit.`);
   const sess = session;
   cancelWatch = d.watchStop(ctx.dataDir, stoppedByPerson);
   const code = await Promise.race([
