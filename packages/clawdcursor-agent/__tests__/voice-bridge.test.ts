@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import * as http from 'http';
-import { startBridge, type Bridge, type ToolResult, type Upstream } from '../src/voice/bridge';
+import { disallowedMethod, startBridge, type Bridge, type ToolResult, type Upstream } from '../src/voice/bridge';
 
 class FakeUpstream implements Upstream {
   instructions = 'use names first';
@@ -155,5 +155,33 @@ describe('the instant runner\'s way in', () => {
     await b.close();
     expect(up.closed).toBe(true);
     await expect(post(b, rpc('tools/list'))).rejects.toBeTruthy();
+  });
+});
+
+describe('the bridge relays only the standard methods', () => {
+  it('a realtime/answer message (a card answer) through the bridge is refused and reaches nothing', async () => {
+    const up = new FakeUpstream();
+    bridge = await startBridge(up);
+    for (const method of ['realtime/answer', 'realtime/pill', 'realtime/lines', 'realtime/level', 'resources/list', 'logging/setLevel']) {
+      const r = await post(bridge, rpc(method, { token: 'x', id: 1, choice: 0 }));
+      expect(r.status).toBe(400);
+      expect(JSON.stringify(r.json)).toMatch(/Method not allowed/);
+    }
+    // as a notification (no id) and inside a batch with an allowed one
+    expect((await post(bridge, { jsonrpc: '2.0', method: 'realtime/answer', params: { id: 1, resume: true } })).status).toBe(400);
+    expect((await post(bridge, [rpc('tools/list'), rpc('realtime/answer', {}, 2)])).status).toBe(400);
+    expect(up.calls).toEqual([]);
+  });
+  it('the methods the agent needs still pass', async () => {
+    bridge = await startBridge(new FakeUpstream());
+    expect((await post(bridge, init)).status).toBe(200);
+    expect((await post(bridge, rpc('tools/list'))).status).toBe(200);
+    expect((await post(bridge, rpc('ping'))).status).toBe(200);
+    expect((await post(bridge, { jsonrpc: '2.0', method: 'notifications/initialized' })).status).toBeLessThan(300);
+  });
+  it('disallowedMethod: names the first method off the list, or null', () => {
+    expect(disallowedMethod(rpc('tools/call'))).toBeNull();
+    expect(disallowedMethod([rpc('ping'), rpc('realtime/card')])).toBe('realtime/card');
+    expect(disallowedMethod({ jsonrpc: '2.0', id: 3, result: {} })).toBeNull();
   });
 });

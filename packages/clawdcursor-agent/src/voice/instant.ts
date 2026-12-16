@@ -10,6 +10,8 @@ export interface InstantCommand {
   call: InstantCall;
   /** The line printed on success, e.g. "Opened Paint." */
   done: string;
+  /** It starts audio playing (play, next, previous): realtime then goes dormant so the sound is not taken for speech. */
+  startsAudio?: boolean;
 }
 
 /** Words that send the whole request to the agent: acting on the world, or pressing Enter or Delete. */
@@ -179,16 +181,16 @@ export function matchMedia(text: string): InstantCommand | null {
   const w = words(core(text));
   if (!w || w.some(x => NEVER.has(x) || JOINERS.has(x))) return null;
   const s = w.join(' ');
-  const press = (combo: string, done: string): InstantCommand => ({ call: { tool: 'computer', args: { action: 'key', combo } }, done });
+  const press = (combo: string, done: string, startsAudio = false): InstantCommand => ({ call: { tool: 'computer', args: { action: 'key', combo } }, done, ...(startsAudio ? { startsAudio } : {}) });
   const THING = '(?:the )?(?:music|song|track|video|media|playback|audio)';
 
   if (/^pause$/.test(s) || new RegExp(`^(?:pause|stop) ${THING}$`).test(s)) return press('playpause', 'Paused.');
-  if (/^(?:play pause|play\/pause|play or pause|toggle playback)$/.test(s)) return press('playpause', 'Toggled play and pause.');
+  if (/^(?:play pause|play\/pause|play or pause|toggle playback)$/.test(s)) return press('playpause', 'Toggled play and pause.', true);
   if (/^(?:play|resume|continue)$/.test(s) || /^(?:resume|continue) playing$/.test(s) || new RegExp(`^(?:resume|continue) ${THING}$`).test(s) || /^play the (?:music|song|track|video|media|playback|audio)$/.test(s)) {
-    return press('playpause', s.startsWith('play') ? 'Played.' : 'Resumed.');
+    return press('playpause', s.startsWith('play') ? 'Played.' : 'Resumed.', true);
   }
-  if (/^skip(?: (?:this|the))?(?: (?:song|track))?$/.test(s) || /^(?:(?:go|skip) to |play )?(?:the )?next (?:song|track)$/.test(s)) return press('nexttrack', 'Next track.');
-  if (/^(?:(?:go|skip) (?:back )?to |play )?(?:the )?(?:previous|last) (?:song|track)$/.test(s) || /^go back (?:a|one) (?:song|track)$/.test(s)) return press('prevtrack', 'Previous track.');
+  if (/^skip(?: (?:this|the))?(?: (?:song|track))?$/.test(s) || /^(?:(?:go|skip) to |play )?(?:the )?next (?:song|track)$/.test(s)) return press('nexttrack', 'Next track.', true);
+  if (/^(?:(?:go|skip) (?:back )?to |play )?(?:the )?(?:previous|last) (?:song|track)$/.test(s) || /^go back (?:a|one) (?:song|track)$/.test(s)) return press('prevtrack', 'Previous track.', true);
   if (/^(?:mute|unmute)(?: (?:the|my))?(?: (?:sound|volume|audio|computer|pc|speakers))?$/.test(s)) return press('mute', s.startsWith('un') ? 'Unmute (toggled).' : 'Mute (toggled).');
 
   const vol = /^(?:turn |put |bring )?(?:the )?volume (up|down)(?: by (\d{1,3}))?$/.exec(s) ?? /^(?:turn|bring) (up|down) the volume(?: by (\d{1,3}))?$/.exec(s) ??

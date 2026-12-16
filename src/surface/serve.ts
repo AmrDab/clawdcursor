@@ -15,6 +15,7 @@ import { captureConsole } from './log-buffer';
 import { createMcpServer, servedTools, startMcpStdio, startMcpHttp, type McpServerHandle } from './mcp-server';
 import { createUtilityServer, describeRoutes } from './http-utility';
 import { dashboardKey, initServerToken } from './auth';
+import { attachRealtimeLink } from '../core/realtime-link';
 import { endAllSessions, reportUncleanExits } from './session-log';
 import { startAgentLiveLog, type LiveLog } from './live-log';
 import { claimPidFile, releasePidFile, recordLockPort, isProcessAlive, DAEMON_LOCK } from './pidfile';
@@ -179,6 +180,8 @@ async function serveStdio(opts: ServeOptions): Promise<void> {
   const { ctx, createHandle } = await startServing({ compact: opts.compact, banner: opts.banner, disableVision: resolveConfig().disableVision });
   const { server, toolCount, sessionLog } = await createHandle();
   await startMcpStdio(server);
+  // Started by `clawdcursor realtime`: its pill and voice channel (core/realtime-link.ts; off for every other host).
+  attachRealtimeLink(server as unknown as Parameters<typeof attachRealtimeLink>[0]);
   console.log(`clawdcursor MCP ready — ${toolCount} tools registered`);
   announceStart('stdio', opts.compact);
   initInBackground(ctx);

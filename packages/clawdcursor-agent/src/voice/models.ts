@@ -13,6 +13,7 @@ import { pipeline } from 'stream/promises';
 import { system32 } from '../hosts';
 
 const RELEASE = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models';
+const KWS_RELEASE = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models';
 
 export interface ModelAsset {
   name: string;
@@ -20,6 +21,8 @@ export interface ModelAsset {
   /** Exact byte size and SHA-256 of the file as published (GitHub's release-asset digest). */
   size: number;
   sha256: string;
+  /** The folder inside the archive, which is moved into the models folder as it is. */
+  dir: string;
 }
 
 export const PARAKEET_DIR = 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8';
@@ -28,7 +31,22 @@ export const PARAKEET: ModelAsset = {
   url: `${RELEASE}/${PARAKEET_DIR}.tar.bz2`,
   size: 488_251_891,
   sha256: 'a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1',
+  dir: PARAKEET_DIR,
 };
+
+/**
+ * The wake-word model ("hey realtime"): sherpa-onnx's streaming keyword spotter, a 3.3M-parameter zipformer trained on
+ * GigaSpeech (Apache-2.0 per its model card), English, from the same GitHub release family. The SHA-256 is the one in the release's checksum.txt.
+ */
+export const KWS_DIR = 'sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01';
+export const KWS: ModelAsset = {
+  name: `${KWS_DIR}.tar.bz2`,
+  url: `${KWS_RELEASE}/${KWS_DIR}.tar.bz2`,
+  size: 17_626_723,
+  sha256: 'f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a',
+  dir: KWS_DIR,
+};
+export const KWS_DISK_MB = 25;
 /** What the extracted Parakeet folder takes on disk, about. */
 export const PARAKEET_DISK_MB = 640;
 
@@ -45,11 +63,22 @@ export function modelPaths(dataDir: string): ModelPaths {
   };
 }
 
+export interface WakePaths { encoder: string; decoder: string; joiner: string; tokens: string }
+export function wakePaths(dataDir: string): WakePaths {
+  const dir = path.join(modelsDir(dataDir), KWS_DIR);
+  return {
+    encoder: path.join(dir, 'encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx'), decoder: path.join(dir, 'decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx'),
+    joiner: path.join(dir, 'joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx'), tokens: path.join(dir, 'tokens.txt'),
+  };
+}
+
 /** Whether the model is not in place (an extracted folder is moved in only once it is whole, so presence is enough). */
 export function missingModels(dataDir: string): ModelAsset[] {
   const p = modelPaths(dataDir);
   const missing: ModelAsset[] = [];
   if (![p.encoder, p.decoder, p.joiner, p.tokens].every(f => fs.existsSync(f))) missing.push(PARAKEET);
+  const w = wakePaths(dataDir);
+  if (![w.encoder, w.decoder, w.joiner, w.tokens].every(f => fs.existsSync(f))) missing.push(KWS);
   return missing;
 }
 
@@ -118,7 +147,7 @@ export interface FetchModelsDeps {
   out(line: string): void;
 }
 
-/** Download what `missing` lists into modelsDir and put it in place. The Parakeet archive is deleted once unpacked. */
+/** Download what `missing` lists into modelsDir and put it in place. Each archive is deleted once unpacked. */
 export async function fetchModels(dataDir: string, missing: ModelAsset[], d: FetchModelsDeps): Promise<void> {
   const root = modelsDir(dataDir);
   fs.mkdirSync(root, { recursive: true });
@@ -136,9 +165,9 @@ export async function fetchModels(dataDir: string, missing: ModelAsset[], d: Fet
       const tmp = fs.mkdtempSync(path.join(root, '.unpack-'));
       try {
         await extract(dest, tmp);
-        const unpacked = path.join(tmp, PARAKEET_DIR);
-        if (!fs.existsSync(path.join(unpacked, 'tokens.txt'))) throw new Error(`${asset.name} did not contain ${PARAKEET_DIR}/tokens.txt.`);
-        const final = path.join(root, PARAKEET_DIR);
+        const unpacked = path.join(tmp, asset.dir);
+        if (!fs.existsSync(path.join(unpacked, 'tokens.txt'))) throw new Error(`${asset.name} did not contain ${asset.dir}/tokens.txt.`);
+        const final = path.join(root, asset.dir);
         fs.rmSync(final, { recursive: true, force: true });
         fs.renameSync(unpacked, final);
         fs.rmSync(dest, { force: true });

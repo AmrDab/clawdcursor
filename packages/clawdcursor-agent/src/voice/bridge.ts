@@ -15,6 +15,7 @@ import type { McpEntry } from '../runners';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { Certainty } from './certainty';
+import { createLink, type Link } from './link';
 import type { ToolCaller } from './instant-runner';
 
 export interface Content { type: string; text?: string; [k: string]: unknown }
@@ -26,6 +27,9 @@ export interface Upstream {
   listTools(): Promise<{ tools: unknown[] }>;
   callTool(name: string, args: Record<string, unknown>): Promise<ToolResult>;
   close(): Promise<void>;
+  /** Realtime's own channel to the server (link.ts): custom notifications each way. Not reachable from the agent's side of the bridge. */
+  notify?(method: string, params: Record<string, unknown>): void;
+  onNotification?(fn: (method: string, params: Record<string, unknown>) => void): void;
 }
 
 export interface Bridge {
@@ -37,6 +41,8 @@ export interface Bridge {
   /** The same server, not scored: a call that is not a step of any request (the media keys). */
   direct: ToolCaller;
   certainty: Certainty;
+  /** The pill and voice-card channel to this server (link.ts); absent when the upstream has none. */
+  link?: Link;
   close(): Promise<void>;
 }
 
@@ -56,13 +62,32 @@ export async function connectUpstream(entry: McpEntry): Promise<Upstream> {
     // pause_for_user waits for the person at the screen
     callTool: async (name, args) => await client.callTool({ name, arguments: args }, undefined, { timeout: 900_000 }) as ToolResult,
     close: () => client.close(),
+    notify: (method, params) => { void client.notification({ method, params } as never).catch(() => { /* the server is gone */ }); },
+    onNotification: fn => { client.fallbackNotificationHandler = async n => { fn(n.method, (n.params ?? {}) as Record<string, unknown>); }; },
   };
+}
+
+/**
+ * The only MCP methods the agent may send through the bridge. Anything else, in particular a `realtime/...` message (pill
+ * states, a card's answer), is refused here and never reaches clawdcursor: those are realtime's own channel to the server,
+ * and the agent must not be able to answer its own approval card.
+ */
+export const BRIDGE_METHODS: ReadonlySet<string> = new Set(['initialize', 'notifications/initialized', 'notifications/cancelled', 'ping', 'tools/list', 'tools/call']);
+
+/** The first method in a JSON-RPC body (one message or a batch) that is not on the list, or null when all are. */
+export function disallowedMethod(body: unknown): string | null {
+  for (const m of Array.isArray(body) ? body : [body]) {
+    const method = (m as { method?: unknown } | null)?.method;
+    if (method === undefined) continue;   // a response to a request the server made: no method
+    if (typeof method !== 'string' || !BRIDGE_METHODS.has(method)) return String(method);
+  }
+  return null;
 }
 
 const textOf = (r: ToolResult): string => r.content.filter(c => c.type === 'text' && typeof c.text === 'string').map(c => c.text).join('\n');
 const sameToken = (a: string, b: string): boolean => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
-export async function startBridge(upstream: Upstream, o: { token?: string } = {}): Promise<Bridge> {
+export async function startBridge(upstream: Upstream, o: { token?: string; rtToken?: string } = {}): Promise<Bridge> {
   const { Server } = await import('@modelcontextprotocol/sdk/server/index.js');
   const { StreamableHTTPServerTransport } = await import('@modelcontextprotocol/sdk/server/streamableHttp.js');
   const { CallToolRequestSchema, ListToolsRequestSchema } = await import('@modelcontextprotocol/sdk/types.js');
@@ -98,6 +123,9 @@ export async function startBridge(upstream: Upstream, o: { token?: string } = {}
       body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     } catch { return reply(res, 400, 'Bad JSON'); }
 
+    const refused = disallowedMethod(body);
+    if (refused !== null) return reply(res, 400, `Method not allowed: ${refused.slice(0, 60)}`);
+
     // Stateless: a server and transport for this one request, as the MCP SDK's own stateless example does.
     const s = new Server({ name: 'clawdcursor', version: '1' }, { capabilities: { tools: {} }, ...(upstream.instructions ? { instructions: upstream.instructions } : {}) });
     s.setRequestHandler(ListToolsRequestSchema, async () => await upstream.listTools() as { tools: never[] });
@@ -118,6 +146,7 @@ export async function startBridge(upstream: Upstream, o: { token?: string } = {}
     url: `http://127.0.0.1:${port}/mcp`,
     token,
     certainty,
+    ...(o.rtToken && upstream.notify && upstream.onNotification ? { link: createLink({ notify: upstream.notify.bind(upstream), onNotification: upstream.onNotification.bind(upstream) }, o.rtToken) } : {}),
     direct: {
       async call(tool, args) {
         const r = await upstream.callTool(tool, args);

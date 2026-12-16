@@ -6,7 +6,8 @@ import type { CliStatus } from '../src/detect';
 import type { VoiceAgent } from '../src/voice/agent';
 import { realtimeEntry, runVoice, type VoiceDeps } from '../src/voice/run';
 import { VOICE_PACKAGES, depsDir, type SetupDeps } from '../src/voice/setup';
-import { modelPaths } from '../src/voice/models';
+import { TAP_MS } from '../src/voice/session';
+import { modelPaths, wakePaths } from '../src/voice/models';
 
 const ctx = (dataDir: string) => ({ coreVersion: '2.5.0', coreEntry: '/c/cli.js', node: 'node', dataDir });
 const cli = (id: 'claude' | 'codex', ok = true): CliStatus => ok
@@ -24,6 +25,9 @@ function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: bo
     const m = modelPaths(dataDir);
     fs.mkdirSync(path.dirname(m.encoder), { recursive: true });
     for (const f of [m.encoder, m.decoder, m.joiner, m.tokens]) fs.writeFileSync(f, 'x');
+    const w = wakePaths(dataDir);
+    fs.mkdirSync(path.dirname(w.encoder), { recursive: true });
+    for (const f of [w.encoder, w.decoder, w.joiner, w.tokens]) fs.writeFileSync(f, 'x');
   }
   const lines: string[] = [];
   const events: string[] = [];
@@ -85,7 +89,7 @@ describe('clawdcursor realtime', () => {
     r.cleanup();
   });
   const speak = async (r: ReturnType<typeof rig>) => {
-    r.keys.onKey('down'); r.keys.onChunk!(new Float32Array(16000).fill(0.1)); r.keys.onKey('up');
+    r.keys.onKey('down'); r.keys.onChunk!(new Float32Array(16000).fill(0.1)); await new Promise(res => setTimeout(res, TAP_MS + 20)); r.keys.onKey('up');
     await new Promise(res => setTimeout(res, 400));
   };
   it('a recording that ends before the model is loaded waits (saying so once), then is transcribed', async () => {
@@ -256,7 +260,7 @@ describe('clawdcursor realtime', () => {
     const r = rig({ hold: true, model: Promise.resolve(model) });
     const done = runVoice({}, ctx(r.dataDir), r.deps);
     await new Promise(res => setTimeout(res, 30));
-    r.keys.onKey('down'); r.keys.onChunk!(new Float32Array(16000).fill(0.1)); r.keys.onKey('up');
+    r.keys.onKey('down'); r.keys.onChunk!(new Float32Array(16000).fill(0.1)); await new Promise(res => setTimeout(res, TAP_MS + 20)); r.keys.onKey('up');
     await new Promise(res => setTimeout(res, 400));
     expect(r.sent).toEqual([]);                  // the warm-up is still running
     expect(r.lines).not.toContain('Still loading the speech model ...');   // the model is loaded: not that message
@@ -370,5 +374,15 @@ describe('clawdcursor realtime', () => {
       expect(ready(r)).toMatch(/Ready \(codex, gpt-x, one run per request\)/);
       r.cleanup();
     });
+  });
+});
+
+describe('the realtime entry', () => {
+  it('puts the channel token in the clawdcursor server\'s environment, and not in the agent\'s', async () => {
+    const { realtimeEntry } = await import('../src/voice/run');
+    const e = realtimeEntry({ node: 'node', coreEntry: '/c/cli.js', coreVersion: '1', dataDir: '/d' }, 'run1', 'tok'.repeat(12));
+    expect(e.env.CLAWDCURSOR_RT_TOKEN).toBe('tok'.repeat(12));
+    expect(e.env.CLAWDCURSOR_RUN_ID).toBe('run1');
+    expect(realtimeEntry({ node: 'node', coreEntry: '/c/cli.js', coreVersion: '1', dataDir: '/d' }, 'run1').env.CLAWDCURSOR_RT_TOKEN).toBeUndefined();
   });
 });

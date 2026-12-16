@@ -233,8 +233,20 @@ function timeoutMs(): number {
   return (Number.isFinite(min) && min > 0 ? min : 15) * 60_000;
 }
 
+export type PauseEvent = { type: 'start'; info: PauseInfo } | { type: 'end'; id: number };
+
 class PauseGate {
   private pending: Pending | null = null;
+  private listeners = new Set<(e: PauseEvent) => void>();
+
+  /** A card went up or came down (the realtime link tells the person's voice session; realtime-link.ts). Returns the unsubscribe. */
+  subscribe(fn: (e: PauseEvent) => void): () => void {
+    this.listeners.add(fn);
+    return () => { this.listeners.delete(fn); };
+  }
+  private emit(e: PauseEvent): void {
+    for (const fn of this.listeners) { try { fn(e); } catch { /* a listener never breaks the gate */ } }
+  }
   private nextId = 1;
   private settled: Settled[] = [];
   /** Keys whose caller was answered "waiting": their outcome is kept for a re-call even with no session to hand it to. */
@@ -336,6 +348,7 @@ class PauseGate {
     this.startWindow = null;
     void this.focusTracker.capture().then(w => { if (this.pending === entry) this.startWindow = w; }, () => { /* unknown */ });
     controlBanner.showPaused(info, (answer, reply, choice) => { this.answer(answer, 'pill', reply, choice); }, pid => { this.refocus(pid); });
+    this.emit({ type: 'start', info: { ...info } });
     return attach(entry);
   }
 
@@ -443,6 +456,7 @@ class PauseGate {
       else releaseHold('pause_resume');
     }
     controlBanner.showRunning();
+    this.emit({ type: 'end', id: p.info.id });
     p.settle(result);
   }
 

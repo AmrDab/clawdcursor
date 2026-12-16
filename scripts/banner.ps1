@@ -16,6 +16,8 @@
 #   - stdin: "HIDE <ms>" steps aside for an agent's click; "ACTIVITY <text>" replaces
 #     the activity text (the first one comes in CLAWD_BANNER_ACTIVITY); "HELD ON" / "HELD OFF"
 #     swaps the Pause button for Resume and back; "ORB working|paused" sets the orb's state (class Orb).
+#     "MIC idle|listening|transcribing|working|dormant" (clawdcursor realtime) sets what the pill shows: a mic in place of the
+#     orb with "LEVEL <0..1>" bars while it listens, "LINES <json [{t,d}]>" the thread under the pill (class MicIcon).
 #   - Pause → prints "BANNER_PAUSE": the parent holds every act of the agent's until
 #     Resume → "BANNER_RESUME" (src/core/control.ts). The pill stays up either way.
 #   - PAUSED mode (env CLAWD_BANNER_MODE=paused, set by src/core/pause-gate.ts
@@ -100,6 +102,10 @@ public class NoActivateBannerForm : Form {
     public event Action<bool> HeldChanged;
     // ...and "ORB <working|paused|listening>": the orb's state.
     public event Action<string> OrbChanged;
+    // ...and, for clawdcursor realtime: "MIC <state>", "LEVEL <0..1>" and "LINES <json>".
+    public event Action<string> MicChanged;
+    public event Action<double> LevelChanged;
+    public event Action<string> LinesChanged;
     System.Windows.Forms.Timer reshow;
     public void StartStdinCommands() {
         var t = new System.Threading.Thread(() => {
@@ -122,6 +128,16 @@ public class NoActivateBannerForm : Form {
                     } else if (line.StartsWith("ORB ") && OrbChanged != null) {
                         string orb = line.Substring(4).Trim();
                         try { BeginInvoke((Action)(() => OrbChanged(orb))); } catch { }
+                    } else if (line.StartsWith("MIC ") && MicChanged != null) {
+                        string mic = line.Substring(4).Trim();
+                        try { BeginInvoke((Action)(() => MicChanged(mic))); } catch { }
+                    } else if (line.StartsWith("LEVEL ") && LevelChanged != null) {
+                        double lv;
+                        if (double.TryParse(line.Substring(6).Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out lv))
+                            try { BeginInvoke((Action)(() => LevelChanged(lv))); } catch { }
+                    } else if (line.StartsWith("LINES ") && LinesChanged != null) {
+                        string json = line.Substring(6);
+                        try { BeginInvoke((Action)(() => LinesChanged(json))); } catch { }
                     }
                 }
                 Environment.Exit(0);   // stdin closed: the parent is gone, and a pill must not outlive it
@@ -319,6 +335,51 @@ public class Orb : Control {
                     int a = (int)(256 * alpha * Math.Min(1, cover)), c = canvas[py * Box + px];
                     int cr = (c >> 16) & 255, cg = (c >> 8) & 255, cb = c & 255;
                     canvas[py * Box + px] = ((cr + ((tr - cr) * a >> 8)) << 16) | ((cg + ((tg - cg) * a >> 8)) << 8) | (cb + ((tb - cb) * a >> 8));
+                }
+            }
+        }
+    }
+}
+
+// clawdcursor realtime's microphone, in the orb's place (owner: "when I use the hotkey, I see a listening icon"): a mic glyph,
+// and while it listens four level bars that follow the voice. Dim = the mic is not recording (idle, or dormant: only the wake
+// word is listened for); bright = it records. Never drawn bright while the mic is closed: the parent only says "listening"
+// once audio really arrives. Drawn with GDI+ in this control only; "Level" (0..1) comes about ten times a second.
+public class MicIcon : Control {
+    bool lit = false, bars = false;
+    double level = 0;
+    public MicIcon() {
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+        Size = new System.Drawing.Size(38, 20);
+    }
+    // Bright and with bars while listening; bright without bars while transcribing; dim otherwise.
+    public void Set(bool bright, bool showBars) { lit = bright; bars = showBars; if (!showBars) level = 0; Invalidate(); }
+    public double Level { get { return level; } set { level = Math.Max(0, Math.Min(1, value)); if (bars) Invalidate(); } }
+    protected override void OnPaint(PaintEventArgs e) {
+        var g = e.Graphics;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        System.Drawing.Color c = lit ? System.Drawing.Color.FromArgb(59, 130, 246) : System.Drawing.Color.FromArgb(102, 108, 120);
+        using (var pen = new System.Drawing.Pen(c, 1.6f))
+        using (var fill = new System.Drawing.SolidBrush(c)) {
+            // the capsule
+            var cap = new System.Drawing.RectangleF(5.5f, 2.5f, 7f, 10.5f);
+            using (var path = new System.Drawing.Drawing2D.GraphicsPath()) {
+                path.AddArc(cap.X, cap.Y, cap.Width, cap.Width, 180, 180);
+                path.AddArc(cap.X, cap.Bottom - cap.Width, cap.Width, cap.Width, 0, 180);
+                path.CloseFigure();
+                if (lit) g.FillPath(fill, path); else g.DrawPath(pen, path);
+            }
+            // the cradle, the stem and the foot
+            g.DrawArc(pen, 2.5f, 5.5f, 13f, 10f, 0, 180);
+            g.DrawLine(pen, 9f, 15.5f, 9f, 18f);
+            g.DrawLine(pen, 6f, 18f, 12f, 18f);
+            if (bars) {
+                // four bars, each with its own share of the level, so the group moves like a voice
+                double[] share = { 0.55, 1.0, 0.8, 0.45 };
+                for (int i = 0; i < 4; i++) {
+                    double v = Math.Max(0.12, Math.Min(1, level * share[i] * 1.6));
+                    float h = (float)(3 + 13 * v);
+                    g.FillRectangle(fill, 20 + i * 4.5f, 10 - h / 2, 2.6f, h);
                 }
             }
         }
@@ -719,23 +780,95 @@ $hold.Add_MouseEnter({ $hold.BackColor = if ($hold.Tag -eq 'BANNER_RESUME') { $r
 $hold.Add_MouseLeave({ $hold.BackColor = if ($hold.Tag -eq 'BANNER_RESUME') { $resumeIdle } else { $holdIdle } })
 $hold.Add_Click({ [Console]::Out.WriteLine([string]$hold.Tag); [Console]::Out.Flush() })
 
-$form.Controls.AddRange(@($dot, $brand, $track, $elapsed, $hold, $stop))
+# clawdcursor realtime (MIC / LEVEL / LINES on stdin): a mic in the orb's place, a text for each state, and the thread of the
+# last lines under the pill. Until the first MIC line ($script:mic is null) the pill is exactly the one above.
+$mic = New-Object MicIcon
+$mic.BackColor = $form.BackColor
+$mic.Visible = $false
+$script:mic = $null
+$script:workText = if ($env:CLAWD_BANNER_ACTIVITY) { [string]$env:CLAWD_BANNER_ACTIVITY } else { 'Working' }
+$script:threadRows = @()
+$script:rowH = 18
+$trackDefault = $track.Width
+$dormantText = "Dormant $([char]0x00B7) say 'hey realtime'"
+$trackDormant = [System.Windows.Forms.TextRenderer]::MeasureText($dormantText, $activity.Font).Width
+$form.Controls.Add($mic)
 
 function Update-Layout {
+    $busy = ($null -eq $script:mic) -or ($script:mic -eq 'working')   # the clock and Pause belong to work in progress
+    $dot.Visible = $busy; $mic.Visible = -not $busy
+    $elapsed.Visible = $busy; $hold.Visible = $busy
     $x = 12
-    $dot.Location = New-Object System.Drawing.Point(($x - 2), 9);     $x += $dot.Width + 2
+    $dot.Location = New-Object System.Drawing.Point(($x - 2), 9)
+    $mic.Location = New-Object System.Drawing.Point(($x - 2), 9)
+    $x += $(if ($busy) { $dot.Width } else { $mic.Width }) + 2
     $brand.Location = New-Object System.Drawing.Point($x, 11);        $x += $brand.PreferredWidth + 4
     $track.Location = New-Object System.Drawing.Point($x, 10);        $x += $track.Width + 6
-    $elapsed.Location = New-Object System.Drawing.Point($x, 11);      $x += $elapsed.Width + 10
-    $hold.Location = New-Object System.Drawing.Point($x, 7);          $x += $hold.Width + 6
-    $stop.Location = New-Object System.Drawing.Point($x, 7);          $x += $stop.Width + 7
+    if ($busy) { $elapsed.Location = New-Object System.Drawing.Point($x, 11); $x += $elapsed.Width + 10 }
+    $holdX = $x
+    if ($busy) { $x += $hold.Width + 6 }
+    $stopX = $x
+    $x += $stop.Width + 7
+    # The thread needs room: the pill is then as wide as 340 px, with Pause and Stop at its right edge.
+    $rows = $script:threadRows.Count
+    if ($rows -gt 0 -and $x -lt 340) { $shift = 340 - $x; $holdX += $shift; $stopX += $shift; $x = 340 }
+    $hold.Location = New-Object System.Drawing.Point($holdX, 7)
+    $stop.Location = New-Object System.Drawing.Point($stopX, 7)
     $form.Width = $x
+    for ($i = 0; $i -lt $rows; $i++) {
+        $r = $script:threadRows[$i]
+        $r.Location = New-Object System.Drawing.Point(14, (38 + 2 + $i * $script:rowH))
+        $r.Width = $form.Width - 28
+    }
+    $form.Height = if ($rows -gt 0) { 38 + 2 + $rows * $script:rowH + 8 } else { 38 }
     # Every time, not only on a new width: the work may have moved to another monitor.
-    Set-PillShape $form 19
+    Set-PillShape $form $(if ($rows -gt 0) { 16 } else { 19 })
 }
 Update-Layout
 
-$form.add_ActivityChanged([Action[string]]{ param($t) Set-Activity $t; Update-Layout })
+# What the pill says in each state (owner: the activity text is blank when idle).
+function Set-MicState([string]$state) {
+    if (@('idle', 'listening', 'transcribing', 'working', 'dormant') -notcontains $state) { return }
+    $script:mic = $state
+    $track.Width = if ($state -eq 'dormant') { $trackDormant } else { $trackDefault }
+    switch ($state) {
+        'idle'         { $mic.Set($false, $false); Set-Activity '' }
+        'listening'    { $mic.Set($true, $true);   Set-Activity 'Listening' }
+        'transcribing' { $mic.Set($true, $false);  Set-Activity ('Transcribing' + [char]0x2026) }
+        'dormant'      { $mic.Set($false, $false); Set-Activity $dormantText }
+        'working'      { $mic.Set($false, $false); Set-Activity $script:workText; $clock.Restart() }
+    }
+    Update-Layout
+}
+function Set-Thread($json) {
+    foreach ($r in $script:threadRows) { $form.Controls.Remove($r); $r.Dispose() }
+    $script:threadRows = @()
+    $items = @()
+    try { $items = @($json | ConvertFrom-Json) } catch { }
+    foreach ($it in ($items | Select-Object -Last 3)) {
+        if (-not $it -or -not $it.t) { continue }
+        $color = if ($it.d) { [System.Drawing.Color]::FromArgb(112, 118, 130) } else { [System.Drawing.Color]::White }
+        $l = New-PillLabel ([string]$it.t) 'Segoe UI' 9 $color
+        $l.AutoSize = $false
+        $l.AutoEllipsis = $true
+        $l.Height = $script:rowH
+        $l.TextAlign = 'MiddleLeft'
+        $form.Controls.Add($l)
+        Enable-Drag $l
+        $script:threadRows += $l
+    }
+    Update-Layout
+}
+
+$form.add_ActivityChanged([Action[string]]{
+    param($t)
+    # Realtime: the agent's activity text shows only while it works; in the other states the pill says what it is doing itself.
+    $script:workText = $t
+    if ($null -eq $script:mic -or $script:mic -eq 'working') { Set-Activity $t; Update-Layout }
+})
+$form.add_MicChanged([Action[string]]{ param($s) Set-MicState $s })
+$form.add_LevelChanged([Action[double]]{ param($v) $mic.Level = $v })
+$form.add_LinesChanged([Action[string]]{ param($j) Set-Thread $j })
 $form.add_OrbChanged([Action[string]]{ param($s) $dot.State = $s })
 $form.add_HeldChanged([Action[bool]]{
     param($on)
@@ -759,8 +892,8 @@ $marquee.Start()
 $stopHandler = { Send-Line 'BANNER_STOP' }
 $stop.Add_Click($stopHandler)
 $form.Add_MouseDoubleClick($stopHandler)
-foreach ($c in @($dot, $brand, $track, $activity, $elapsed)) { $c.Add_MouseDoubleClick($stopHandler) }
+foreach ($c in @($dot, $mic, $brand, $track, $activity, $elapsed)) { $c.Add_MouseDoubleClick($stopHandler) }
 
-foreach ($c in @($form, $dot, $brand, $track, $activity, $elapsed)) { Enable-Drag $c }
+foreach ($c in @($form, $dot, $mic, $brand, $track, $activity, $elapsed)) { Enable-Drag $c }
 $form.Add_Shown({ $form.StartStdinCommands() })
 [System.Windows.Forms.Application]::Run($form)

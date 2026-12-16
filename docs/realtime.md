@@ -14,7 +14,7 @@ The speech is turned into text on your computer by an open-source model (NVIDIA 
 
 - **Claude Code or Codex**, installed and signed in. When both are installed, Claude Code is used; `--agent codex` picks Codex.
 - **A microphone.**
-- **A one-time download of about 640 MB** for the speech model (it is 488 MB to download and about 640 MB once unpacked), plus three small npm packages for the speech engine, microphone and keyboard hook. `clawdcursor realtime` asks before downloading anything, and prints the exact command when there is no terminal to ask in. Pass `--yes` to skip the questions.
+- **A one-time download of about 506 MB** for the speech model and the small wake-word model (the speech model is 488 MB to download and about 640 MB once unpacked; the wake-word model is 17.6 MB), plus three small npm packages for the speech engine, microphone and keyboard hook. `clawdcursor realtime` asks before downloading anything, and prints the exact command when there is no terminal to ask in. Pass `--yes` to skip the questions.
 - Windows (x64 or ARM64), macOS on Apple silicon, or Linux (x64 or ARM64, an X11 session). macOS on Intel is not supported: the microphone package has no build for it.
 - `clawdcursor consent` done once, as for any agent that drives the desktop.
 
@@ -48,6 +48,18 @@ The hotkey is only observed, not swallowed: the key press also reaches the progr
 ## Agent and model
 
 `clawdcursor doctor --setup` has a Realtime step: choose Claude Code (its own default model, Sonnet 5.5, Opus 5.5 or Haiku 5.5) or Codex (its default). The choice is saved in `realtime.json` in the clawdcursor folder. `--agent` and `--model` override it for one run, and the Ready line names the model, for example `Ready (claude, Sonnet 5.5)`.
+
+## Hands-free
+
+Holding the hotkey is push-to-talk, as above. A **tap** (a press shorter than a third of a second) starts hands-free listening instead: the microphone stays open, you speak when you like, and a pause of about a second ends what you said.
+
+- **What it acts on.** Hands-free hears everything near the microphone (a call, a video, a song), so it acts only on what is clearly for it, decided on your computer with no model: an instant or media command; a short sentence that starts with a command verb ("open", "write", "search", "play", "send" ...) or a question word; a short follow-up to the last request ("make it bigger", "and the second one too") shortly after it; anything that starts with "hey realtime"; or your answer to an open question on the pill. Anything else is not sent to the agent: realtime goes dormant instead.
+- **Dormant.** After about 20 seconds with nothing said to it, or when what it heard was not for it, realtime goes dormant: the microphone stays open, but only the wake word is listened for (a 17.6 MB local model; nothing is transcribed and nothing is kept). Say **"hey realtime"** or tap the hotkey to wake it. A tap while it listens makes it dormant. Windows shows the microphone as in use while it is open.
+- **Media.** When realtime itself starts audio (play, next track, previous track, or a request to play something), it goes dormant, so what plays is not taken for speech. Say "hey realtime" or tap to get it back.
+- **Answering a question by voice.** When clawdcursor asks a question on its pause card, say the answer: "yes", "no", the number ("the second one") or the name of an option. Only if it cannot tell which, it says so once and waits. The card can still be clicked.
+- **The pill** shows what it is doing: a microphone with level bars while it really records (Listening), "Transcribing..." after you let go, a dimmed microphone with "Dormant - say 'hey realtime'", and under it the last three lines: what you said, "On it.", short steps from clawdcursor's own activity text, and the one-sentence result. A finished result fades after 8 seconds (an instant command's answer after 3).
+
+Low token use: the steps shown on the pill come from clawdcursor itself and "On it." is local, so the agent only writes the final reply and any question.
 
 ## Instant commands
 
@@ -84,7 +96,7 @@ One clawdcursor serves both the instant commands and the agent: realtime starts 
 
 ## Safety
 
-Speech never approves anything. Anything ambiguous or irreversible (sending, deleting, paying, closing unsaved work) goes to clawdcursor's pause card on screen, and only a click on that card approves it. Saying "yes" or "go ahead" does nothing; to the agent it is just another message. The agent is also told that the request came from speech and may contain transcription mistakes, so it asks on the pause card when it is unsure. Read a transcript that looks wrong before you let a request run on something that matters.
+Anything ambiguous or irreversible (sending, deleting, paying, closing unsaved work) goes to clawdcursor's pause card on screen, and the answer you give that card, by voice or by click, is the approval. A bare "yes" approves whichever card is open, an irreversible one too: that is by design, so say it only to the card you are looking at. A spoken "yes" that arrives as a new message, with no card open, is just another message to the agent and approves nothing. Only a card clawdcursor itself opened can be answered by voice: the agent cannot answer one, because the channel between realtime and clawdcursor is private to the two processes (a per-run secret the agent never sees) and the agent's route to clawdcursor passes only the standard tool methods. The agent is also told that the request came from speech and may contain transcription mistakes, so it asks on the pause card when it is unsure. Read a transcript that looks wrong before you let a request run on something that matters.
 
 The agent has clawdcursor as its only tool, as with `clawdcursor task`: none of your other MCP servers, plugins, skills or settings are loaded, and it starts in an empty temporary folder.
 
@@ -95,7 +107,7 @@ clawdcursor waits a few seconds after you last touched the keyboard or mouse bef
 ## Privacy
 
 - Speech recognition runs entirely on your computer. Audio never leaves it, and nothing in `clawdcursor realtime` listens on the network.
-- Audio is held in memory only while you hold the key and is not saved (unless you pass `--save-audio`). The microphone opens briefly as soon as the first key of the chord (Ctrl or Win) goes down, so the start of your sentence is not lost while you press the second key. Nothing from that moment is kept unless the chord is held: if you let go, press another key (Ctrl+C) or the chord does not form within 1.5 s, the microphone closes and what it heard is thrown away. Only the last second before the chord is ever kept. It stays open for about 0.25 s after you release, so a last syllable is not cut. Windows may show the microphone indicator briefly when you press Ctrl or Win.
+- Hands-free and dormant keep the microphone open (Windows shows it in use). While dormant the audio goes only to the small wake-word model and is dropped at once. Audio is otherwise held in memory only while you hold the key or while an utterance is being heard, and is not saved (unless you pass `--save-audio`). The microphone opens briefly as soon as the first key of the chord (Ctrl or Win) goes down, so the start of your sentence is not lost while you press the second key. Nothing from that moment is kept unless the chord is held: if you let go, press another key (Ctrl+C) or the chord does not form within 1.5 s, the microphone closes and what it heard is thrown away. Only the last second before the chord is ever kept. It stays open for about 0.25 s after you release, so a last syllable is not cut. Windows may show the microphone indicator briefly when you press Ctrl or Win.
 - The only network use is the one-time download of the packages (npm) and the model (GitHub), after you say yes. The model is checked against its published size and SHA-256.
 - The **text** of your request goes to your own agent (Claude Code or Codex), under that product's own terms, like anything you type to it.
 
@@ -116,6 +128,7 @@ clawdcursor already needs Accessibility (see [MACOS-SETUP.md](MACOS-SETUP.md)). 
 | Piece | Package | License |
 |---|---|---|
 | Speech recognition | `sherpa-onnx-node` 2.0.4 with the NVIDIA Parakeet TDT 0.6b v3 int8 model | Apache-2.0 (model below) |
+| Wake word | the sherpa-onnx KWS zipformer (gigaspeech, 3.3M) model, run by the same engine | Apache-2.0 |
 | Microphone | `decibri` 5.8.0 | Apache-2.0 |
 | Global hotkey | `uiohook-napi` 1.5.5 | MIT |
 

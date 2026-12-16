@@ -550,7 +550,19 @@ describe('the indicator has two modes', () => {
     expect(ps).toContain("MeasureText('running in background', $activity.Font)");
     expect(ps).toContain('$x += $track.Width + 6');                 // never the text's width
     expect(ps).toContain('if ($x -le -$script:loop) { $x += $script:loop }');
-    expect(ps).toContain('$form.add_ActivityChanged([Action[string]]{ param($t) Set-Activity $t; Update-Layout })');
+    expect(ps).toContain('$form.add_ActivityChanged([Action[string]]{');
+    expect(ps).toContain("if ($null -eq $script:mic -or $script:mic -eq 'working') { Set-Activity $t; Update-Layout }");   // realtime: only while it works
+  });
+
+  it('the Windows pill handles realtime: MIC states, LEVEL bars, LINES thread; and stays the old pill until a MIC line', () => {
+    const ps = readFileSync(join(__dirname, '..', '..', 'scripts', 'banner.ps1'), 'utf8');
+    for (const m of ['line.StartsWith("MIC ")', 'line.StartsWith("LEVEL ")', 'line.StartsWith("LINES ")']) expect(ps).toContain(m);
+    expect(ps).toContain("@('idle', 'listening', 'transcribing', 'working', 'dormant')");
+    expect(ps).toContain("Set-Activity ''");                                  // blank when idle
+    expect(ps).toContain("say 'hey realtime'");
+    expect(ps).toContain('$script:mic = $null');                              // no MIC line: exactly the old pill
+    expect(ps).toContain('Select-Object -Last 3');                            // the thread shows three lines
+    expect(ps).toContain('public class MicIcon : Control');
   });
 
   it('the card: Resume or a choice with text in the box sends the text too (Windows: Send-Click run for real; macOS: source)', () => {
@@ -852,7 +864,7 @@ describe('the full-screen glow is the foreground-mode drawer only', () => {
     expect((ps.match(/\$form\.KeepOnTop\(\)/g) ?? []).length).toBe(2);   // the running and the paused timer
     // Dragging: by hand with the mouse, on the body only; the position is kept, on screen, instead of top-centre.
     expect(ps).toContain('function Enable-Drag(');
-    expect(ps).toContain('foreach ($c in @($form, $dot, $brand, $track, $activity, $elapsed)) { Enable-Drag $c }');
+    expect(ps).toContain('foreach ($c in @($form, $dot, $mic, $brand, $track, $activity, $elapsed)) { Enable-Drag $c }');
     expect(ps).toContain('foreach ($c in @($form, $dot, $title, $msg)) { Enable-Drag $c }');
     expect(ps).not.toMatch(/Enable-Drag \$(stop|yes|no|send|reply)/);
     expect(ps).toContain('if ($script:userPos) { $at = Get-OnScreen $script:userPos $f }');

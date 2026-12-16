@@ -7,11 +7,14 @@ import { detectClaude, detectCodex, type CliStatus } from '../detect';
 import { mcpEntry } from '../runners';
 import type { CoreContext } from '../task';
 import { createAgent, pickAgent, type VoiceAgent } from './agent';
+import { randomBytes } from 'crypto';
 import { connectUpstream, startBridge, type Bridge } from './bridge';
 import { createHook, createMicFactory, createRecognizer, depsRequire, type Hook, type Mic, type Recognizer } from './engine';
 import { defaultHotkey, describeHotkey, hotkeyClash, parseHotkey } from './hotkey';
 import { modelLabel, readRealtimeConfig } from './config';
-import { modelPaths } from './models';
+import { deferredLink } from './link';
+import { modelPaths, wakePaths } from './models';
+import { createWake, type WakeWord } from './wake';
 import { createHandoff, sweepStaleHandoffs } from './handoff';
 import { VoiceSession } from './session';
 import { isStoppedNow, resumeControl, watchStop } from './stop-watch';
@@ -31,7 +34,7 @@ export interface VoiceDeps {
   setup: SetupDeps;
   detect: { claude(): Promise<CliStatus>; codex(): Promise<CliStatus> };
   /** Load the native pieces (after setup). */
-  load(dataDir: string, hotkey: string, modelsFor: ReturnType<typeof modelPaths>): { hook: Hook; newMic(): Mic; recognizer: Promise<Recognizer> };
+  load(dataDir: string, hotkey: string, modelsFor: ReturnType<typeof modelPaths>): { hook: Hook; newMic(): Mic; recognizer: Promise<Recognizer>; makeWake?: () => WakeWord };
   /** The one clawdcursor server both the instant commands and the agent use (bridge.ts); `runId` is its CLAWDCURSOR_RUN_ID. */
   startServer(ctx: CoreContext, runId: string): Promise<Bridge>;
   newAgent(which: 'claude' | 'codex', cli: CliStatus & { exe: string }, ctx: CoreContext, server: { url: string; token: string; runId: string }, model?: string): VoiceAgent;
@@ -45,18 +48,22 @@ export interface VoiceDeps {
 }
 
 /** How realtime starts its clawdcursor: core's PowerShell bridge stops after 10 idle minutes and the next call pays a cold start of seconds, so it is kept for a day. */
-export function realtimeEntry(ctx: CoreContext, runId: string) {
+export function realtimeEntry(ctx: CoreContext, runId: string, rtToken?: string) {
   const e = mcpEntry({ node: ctx.node, coreEntry: ctx.coreEntry, runId });
-  return { ...e, env: { ...e.env, CLAWD_BRIDGE_IDLE_MS: '86400000' } };
+  // The token is in this server's environment alone: not the agent's (it gets the bridge's own token), not its prompt, not its MCP config.
+  return { ...e, env: { ...e.env, CLAWD_BRIDGE_IDLE_MS: '86400000', ...(rtToken ? { CLAWDCURSOR_RT_TOKEN: rtToken } : {}) } };
 }
 
 const REAL: Omit<VoiceDeps, 'setup'> = {
   detect: { claude: detectClaude, codex: detectCodex },
   load(dataDir, hotkey, models) {
     const req = depsRequire(dataDir);
-    return { hook: createHook(req, hotkey), newMic: createMicFactory(req), recognizer: createRecognizer(req, models) };
+    return { hook: createHook(req, hotkey), newMic: createMicFactory(req), recognizer: createRecognizer(req, models), makeWake: () => createWake(req, wakePaths(dataDir), dataDir) };
   },
-  startServer: async (ctx, runId) => startBridge(await connectUpstream(realtimeEntry(ctx, runId))),
+  startServer: async (ctx, runId) => {
+    const rtToken = randomBytes(32).toString('hex');
+    return startBridge(await connectUpstream(realtimeEntry(ctx, runId, rtToken)), { rtToken });
+  },
   newAgent: (which, cli, ctx, server, model) => createAgent(which, { cli, node: ctx.node, coreEntry: ctx.coreEntry, server, model }),
   untilQuit(shutdown) {
     return new Promise(resolve => {
@@ -198,7 +205,7 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
   try {
     sweepStaleHandoffs(ctx.dataDir);
     session = new VoiceSession({ hook: native.hook, newMic: native.newMic, recognizer, agent: lazyAgent, out, saveAudio: opts.saveAudio,
-      instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId) });
+      instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId), link: deferredLink(serverP.then(b => b.link)), makeWake: native.makeWake });
     session.start();
   } catch (e) {
     stopping = true;

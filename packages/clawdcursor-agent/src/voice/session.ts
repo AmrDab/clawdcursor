@@ -11,7 +11,11 @@ import * as path from 'path';
 import type { VoiceAgent } from './agent';
 import { SAMPLE_RATE, type Hook, type Mic, type Recognizer } from './engine';
 import type { HotkeyEvent } from './hotkey';
+import { describeAnswer, isInstruction, matchCard, startsMedia, stripWake } from './gate';
 import { matchInstant, matchMedia, type InstantCommand } from './instant';
+import type { CardInfo, Link, PillState } from './link';
+import { Thread } from './thread';
+import type { WakeWord } from './wake';
 import { SCORE } from './certainty';
 import { runInstant, type ToolCaller } from './instant-runner';
 import { ChunkSplitter } from './splitter';
@@ -24,6 +28,20 @@ export const PREROLL_SECONDS = 1;
 export const ARM_TIMEOUT_MS = 1500;
 /** The microphone stays open this long after the release, for a last syllable spoken as the keys come up. */
 export const POSTROLL_MS = 250;
+/** A press of the hotkey shorter than this is a tap: it starts or pauses hands-free listening. */
+export const TAP_MS = 300;
+/** Hands-free: nothing said to realtime for this long, and it goes dormant. */
+export const IDLE_MS = 20_000;
+/** ...and a short remark within this long of the last answer may be about it. */
+export const FOLLOW_MS = 20_000;
+/** What counts as speech in hands-free (RMS of a mic chunk), how long a silence ends an utterance, and the shortest utterance worth decoding. */
+export const SPEECH_RMS = 0.015;
+export const UTTERANCE_END_MS = 900;
+export const MIN_UTTERANCE_SECONDS = 0.4;
+export const MAX_UTTERANCE_SECONDS = 30;
+const HF_PREROLL_SECONDS = 0.3;
+const LEVEL_EVERY_MS = 100;
+const MAX_STEP_WORDS = 4;
 /** The note given to the agent about instant commands: the last few, and not longer than this. */
 const MAX_INSTANT_NOTES = 3;
 const MAX_INSTANT_CHARS = 400;
@@ -52,7 +70,13 @@ export interface SessionDeps {
   clock?(): number;
   /** Written at each release (handoff.ts) and removed on shutdown. */
   handoff?: { stamp(at: number): void; clear(): void };
+  /** The pill and the voice cards (link.ts). Unset: push-to-talk only, no hands-free, nothing drawn. */
+  link?: Link;
+  /** Loads the wake-word spotter, the first time realtime goes dormant (wake.ts); it may throw. */
+  makeWake?: () => WakeWord;
   /** Overrides, for tests. */
+  idleMs?: number;
+  followMs?: number;
   postRollMs?: number;
   armTimeoutMs?: number;
 }
@@ -79,12 +103,40 @@ export class VoiceSession {
   private instantLog: string[] = [];                 // what instant commands did since the agent's last turn
   private inflight = 0;                               // recordings released and not yet transcribed
 
-  constructor(private readonly d: SessionDeps) {}
+  // Hands-free (a tap of the hotkey, or "hey realtime"): idle = push-to-talk only with the mic closed; listening = the mic stays
+  // open and what is said is gated (gate.ts); dormant = the mic stays open for the wake word only.
+  private state: 'idle' | 'listening' | 'dormant' = 'idle';
+  private wake: WakeWord | null = null;
+  private wakeTried = false;
+  private recordedAt = 0;
+  private micLive = false;                            // the mic has delivered audio since it was opened: only then does the pill say listening
+  private pillState: PillState | null = null;
+  private thread: Thread | null = null;
+  private card: CardInfo | null = null;
+  private cardForced = false;                         // hands-free was started only to hear this card's answer
+  private cardWrong = false;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastDoneAt = 0;
+  private lastLevelAt = 0;
+  private hf = { pre: [] as Float32Array[], preSamples: 0, chunks: [] as Float32Array[], samples: 0, speaking: false, silent: 0 };
+  private hfDecoding = 0;
+
+  constructor(private readonly d: SessionDeps) {
+    const link = d.link;
+    if (!link) return;
+    this.thread = new Thread(lines => link.lines(lines));
+    link.onCard = c => this.cardUp(c);
+    link.onCardEnd = id => this.cardDown(id);
+    link.onStep = text => this.thread?.add('step', text.split(/\s+/).slice(0, MAX_STEP_WORDS).join(' '));
+  }
 
   /** Something said is on its way (being recorded, transcribed or queued): it would be lost if realtime stopped now. */
-  busy(): boolean { return this.recording || this.inflight > 0 || this.queue.length > 0; }
+  busy(): boolean { return this.recording || this.inflight > 0 || this.hfDecoding > 0 || this.hf.speaking || this.queue.length > 0; }
 
-  start(): void { this.d.hook.start(ev => this.onKey(ev)); }
+  start(): void {
+    this.d.hook.start(ev => this.onKey(ev));
+    this.showPill();   // the pill is up, and blank, while realtime runs
+  }
 
   onKey(ev: HotkeyEvent): void {
     if (this.closed) return;
@@ -111,7 +163,7 @@ export class VoiceSession {
     if (!this.armed) return;
     this.armed = false;
     this.clearArmTimer();
-    this.mic?.stop(); this.mic = null;
+    this.closeMic();
     this.preroll = []; this.prerollSamples = 0;
   }
 
@@ -119,6 +171,7 @@ export class VoiceSession {
 
   /** Start the microphone; false (and a message) when it cannot be opened. */
   private openMic(): boolean {
+    if (this.mic) return true;   // hands-free keeps it open: the hotkey uses the same one
     const mic = this.d.newMic();
     try {
       mic.start(c => this.onAudio(c));
@@ -130,14 +183,25 @@ export class VoiceSession {
     }
   }
 
+  /** The mic is given up, unless hands-free (listening or dormant) keeps it. */
+  private closeMic(force = false): void {
+    if (!force && this.state !== 'idle') return;
+    this.mic?.stop(); this.mic = null;
+    this.micLive = false;
+    this.showPill();
+  }
+
   private onAudio(c: Float32Array): void {
+    // The pill says Listening only once the open mic has really delivered audio, and (for the pre-open at a chord's first key) not before the chord formed.
+    if (!this.micLive && !this.armed && (this.recording || this.state === 'listening')) { this.micLive = true; this.showPill(); }
     if (this.armed) {   // before the chord: only the last PREROLL_SECONDS are kept
       this.preroll.push(c); this.prerollSamples += c.length;
       while (this.preroll.length > 1 && this.prerollSamples - this.preroll[0].length >= PREROLL_SECONDS * SAMPLE_RATE) this.prerollSamples -= this.preroll.shift()!.length;
       return;
     }
-    if (!this.recording) return;
-    this.append(c);
+    if (this.recording) { this.level(c); this.append(c); return; }
+    if (this.state === 'listening') { this.level(c); this.hfFeed(c); }
+    else if (this.state === 'dormant' && this.wake?.accept(c)) this.wakeUp();
   }
 
   private append(c: Float32Array): void {
@@ -161,6 +225,7 @@ export class VoiceSession {
     if (this.armed) { this.armed = false; this.clearArmTimer(); this.preroll = []; this.prerollSamples = 0; }
     else if (!this.openMic()) return;
     this.recording = true;
+    this.recordedAt = this.clock();
     this.d.out('Listening... (release to send)');
     for (const c of lead ?? []) this.append(c);   // what was heard between the first key and the chord
   }
@@ -169,7 +234,7 @@ export class VoiceSession {
   private takeRecording(): Float32Array | null {
     if (!this.recording) return null;
     this.recording = false;
-    this.mic?.stop(); this.mic = null;
+    this.closeMic();
     const all = new Float32Array(this.samples);
     let at = 0;
     for (const c of this.chunks) { all.set(c, at); at += c.length; }
@@ -181,6 +246,7 @@ export class VoiceSession {
   private release(): void {
     if (!this.recording || this.releasing) return;
     const released = this.clock();
+    if (this.d.link && released - this.recordedAt < TAP_MS) { this.tap(); return; }
     // The release is the person's own input: clawdcursor need not wait for it to go quiet. Stamped now, not after the post-roll.
     const stamped = this.samples >= MIN_SECONDS * SAMPLE_RATE;
     if (stamped) this.d.handoff?.stamp(released);
@@ -205,7 +271,7 @@ export class VoiceSession {
     if (last) this.decodeChunk(last);
     const texts = this.texts; this.texts = [];
     this.inflight++;
-    this.chain = this.chain.then(() => this.transcribe(texts, released)).finally(() => { this.inflight--; });
+    this.chain = this.chain.then(() => this.transcribe(texts, released)).finally(() => { this.inflight--; this.showPill(); });
   }
 
   private clock(): number { return (this.d.clock ?? Date.now)(); }
@@ -223,9 +289,25 @@ export class VoiceSession {
     let text = '';
     try { text = (await Promise.all(texts)).map(t => t.trim()).filter(Boolean).join(' '); } catch (e) { this.d.out(`Could not transcribe: ${(e as Error).message}`); return; }
     if (this.closed) return;
-    if (!text) { this.d.out('(no speech heard, ignored)'); return; }
+    if (!text) { this.d.out('(no speech heard, ignored)'); this.showPill(); return; }
     this.d.out(`You: ${text}  (${seconds(this.clock() - released)})`);
+    this.dispatch(text, 'ptt');
+  }
+
+  /** What was heard, from the held hotkey ('ptt': meant for realtime) or hands-free ('hf': only if the gate says it is). */
+  private dispatch(heard: string, source: 'ptt' | 'hf'): void {
+    if (this.closed) return;
+    const woke = stripWake(heard);
+    const text = woke.text;
+    if (woke.woke && this.state === 'dormant') this.wakeUp();
+    if (!text) { if (woke.woke) this.thread?.add('ack', 'Listening.'); this.showPill(); return; }
     if (isStopWord(text)) { this.abortAll('Stopped.'); return; }
+    if (this.card) { this.answerCard(text); return; }
+    if (source === 'hf' && !woke.woke && !isInstruction(text, { followUp: this.running || this.clock() - this.lastDoneAt < (this.d.followMs ?? FOLLOW_MS) })) {
+      this.goDormant("that was not for me");
+      return;
+    }
+    this.thread?.add('you', `You: ${text}`);
     this.submit(text);
   }
 
@@ -249,7 +331,13 @@ export class VoiceSession {
     const started = this.clock();
     const r = await runInstant(cmd, this.d.media!);
     if (this.closed) return null;
-    if (r.ok) { this.d.out(`Done in ${seconds(this.clock() - started)} (instant, certainty ${SCORE.unverified}%): ${r.text}`); return null; }
+    if (r.ok) {
+      this.d.out(`Done in ${seconds(this.clock() - started)} (instant, certainty ${SCORE.unverified}%): ${r.text}`);
+      this.thread?.add('instant', r.text);
+      this.lastDoneAt = this.clock();
+      if (cmd.startsAudio) this.goDormant('media is playing');
+      return null;
+    }
     const why = lastLine(r.text);
     this.d.out(`Instant command failed (${why}); passing it to the agent.`);
     return why;
@@ -257,18 +345,28 @@ export class VoiceSession {
 
   private async run(first: string): Promise<void> {
     this.running = true;
+    this.showPill();
     let next: string | undefined = first;
     while (next !== undefined && !this.closed) {
       const submitted = this.clock();
       const direct = await this.tryInstant(next);
       if (direct === 'done') { next = this.queue.shift(); continue; }
+      this.thread?.add('ack', 'On it.');
       this.d.certainty?.reset();
+      const asked = next;
       const reply = await this.d.agent.send(this.withInstantContext(direct ?? next));
       if (this.closed) break;
-      if (!reply.stopped) this.d.out(`${reply.ok ? 'Done' : 'Failed'} in ${seconds(this.clock() - submitted)}${reply.ok && this.sure() ? ` (${this.sure()})` : ''}: ${lastLine(reply.text)}`);
+      if (!reply.stopped) {
+        this.d.out(`${reply.ok ? 'Done' : 'Failed'} in ${seconds(this.clock() - submitted)}${reply.ok && this.sure() ? ` (${this.sure()})` : ''}: ${wholeReply(reply.text)}`);
+        this.thread?.add('done', `${wholeReply(reply.text)}${reply.ok && this.sure() ? ` (${this.sure()})` : ''}`);
+      } else this.thread?.clear();
+      this.lastDoneAt = this.clock();
+      if (!reply.stopped && startsMedia(asked)) this.goDormant('media is playing');
       next = this.queue.shift();
     }
     this.running = false;
+    this.armIdle();
+    this.showPill();
   }
 
   /**
@@ -297,7 +395,7 @@ export class VoiceSession {
     this.d.certainty?.reset();
     const r = await runInstant(cmd, this.d.instant);
     if (this.closed) return 'done';
-    if (r.ok) { this.noteInstant(cmd.done); this.d.out(`Done in ${seconds(this.clock() - started)} (instant${this.sure() ? `, ${this.sure()}` : ''}): ${r.text}`); return 'done'; }
+    if (r.ok) { this.noteInstant(cmd.done); this.d.out(`Done in ${seconds(this.clock() - started)} (instant${this.sure() ? `, ${this.sure()}` : ''}): ${r.text}`); this.thread?.add('instant', r.text); this.lastDoneAt = this.clock(); return 'done'; }
     const why = lastLine(r.text);
     this.d.out(`Instant command failed (${why}); passing it to the agent.`);
     return `${text}\n\n${TRIED_DIRECTLY}`;
@@ -328,6 +426,161 @@ export class VoiceSession {
     } catch (e) { this.d.out(`Could not save the audio: ${(e as Error).message}`); }
   }
 
+  // ── hands-free, the pill, and voice answers to cards ──
+
+  /** What the pill shows now, from what is really happening; sent only when it changes. */
+  private showPill(): void {
+    const link = this.d.link;
+    if (!link || this.closed) return;
+    const listening = this.micLive && (this.recording || this.state === 'listening');
+    const s: PillState = this.recording && listening ? 'listening'
+      : this.inflight > 0 || this.hfDecoding > 0 ? 'transcribing'
+      : this.running ? 'working'
+      : listening ? 'listening'
+      : this.state === 'dormant' ? 'dormant'
+      : 'idle';
+    if (s === this.pillState) return;
+    this.pillState = s;
+    link.pill(s);
+  }
+
+  /** The mic level for the pill's bars, about ten times a second. */
+  private level(c: Float32Array): void {
+    const link = this.d.link;
+    if (!link) return;
+    const now = this.clock();
+    if (now - this.lastLevelAt < LEVEL_EVERY_MS) return;
+    this.lastLevelAt = now;
+    link.level(Math.min(1, rms(c) * 6));
+  }
+
+  /** A short press of the hotkey: hands-free starts, or pauses. */
+  private tap(): void {
+    if (this.state === 'listening') { this.takeRecording(); this.goDormant('tapped'); return; }
+    this.state = 'listening';   // before the recording is dropped, so that the mic it holds stays open
+    this.takeRecording();
+    this.startListening();
+  }
+
+  private startListening(quiet = false): void {
+    if (!this.openMic()) { this.state = 'idle'; return; }
+    this.state = 'listening';
+    this.resetHf();
+    this.ensureWake();
+    if (!quiet) { this.d.out('Listening hands-free: say what you want; tap the hotkey to pause. Holding it still works as push-to-talk.'); this.thread?.add('ack', 'Listening.'); }
+    this.armIdle();
+    this.showPill();
+  }
+
+  private ensureWake(): void {
+    if (this.wake || this.wakeTried || !this.d.makeWake) return;
+    this.wakeTried = true;
+    try { this.wake = this.d.makeWake(); } catch (e) { this.d.out(`Could not load the wake word (${(e as Error).message}): wake it with the hotkey.`); }
+  }
+
+  /** The mic stays open, but only the wake word is listened for. */
+  private goDormant(why: string): void {
+    if (this.state === 'idle' || this.closed) return;
+    this.state = 'dormant';
+    if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
+    this.resetHf();
+    this.ensureWake();
+    this.wake?.reset();
+    this.d.out(`Dormant (${why}): say "hey realtime"${this.wake ? '' : ' (not available)'} or tap the hotkey. Stop ends realtime.`);
+    this.showPill();
+  }
+
+  private wakeUp(): void {
+    if (this.state !== 'dormant') return;
+    this.state = 'listening';
+    this.resetHf();
+    this.d.out('Listening.');
+    this.thread?.add('ack', 'Listening.');
+    this.armIdle();
+    this.showPill();
+  }
+
+  /** Dormant after a while with nothing said to realtime; not while it works, asks, or hears someone speak. */
+  private armIdle(): void {
+    if (this.state !== 'listening') return;
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (this.state !== 'listening') return;
+      if (this.running || this.card || this.recording || this.inflight > 0 || this.hfDecoding > 0 || this.hf.speaking) { this.armIdle(); return; }
+      this.goDormant('nothing said');
+    }, this.d.idleMs ?? IDLE_MS);
+    this.idleTimer.unref?.();
+  }
+
+  private resetHf(): void { this.hf = { pre: [], preSamples: 0, chunks: [], samples: 0, speaking: false, silent: 0 }; }
+
+  /** Hands-free listening: cut the audio into utterances at pauses (an energy threshold), and decode each. */
+  private hfFeed(c: Float32Array): void {
+    const h = this.hf;
+    const loud = rms(c) >= SPEECH_RMS;
+    if (!h.speaking) {
+      if (!loud) {
+        h.pre.push(c); h.preSamples += c.length;
+        while (h.pre.length > 1 && h.preSamples - h.pre[0].length >= HF_PREROLL_SECONDS * SAMPLE_RATE) h.preSamples -= h.pre.shift()!.length;
+        return;
+      }
+      h.speaking = true; h.silent = 0;
+      h.chunks = h.pre; h.samples = h.preSamples; h.pre = []; h.preSamples = 0;
+    }
+    h.chunks.push(c); h.samples += c.length;
+    h.silent = loud ? 0 : h.silent + c.length;
+    if (h.silent >= (UTTERANCE_END_MS / 1000) * SAMPLE_RATE || h.samples >= MAX_UTTERANCE_SECONDS * SAMPLE_RATE) this.endUtterance();
+  }
+
+  private endUtterance(): void {
+    const h = this.hf;
+    const audio = new Float32Array(h.samples);
+    let at = 0;
+    for (const c of h.chunks) { audio.set(c, at); at += c.length; }
+    const spoken = h.samples - h.silent;
+    this.resetHf();
+    if (spoken < MIN_UTTERANCE_SECONDS * SAMPLE_RATE) return;
+    this.hfDecoding++;
+    this.showPill();
+    const started = this.clock();
+    const p = this.decoding.then(() => this.d.recognizer.transcribe(audio));
+    this.decoding = p.catch(() => undefined);
+    p.then(text => {
+      const t = text.trim();
+      if (t && !this.closed) { this.d.out(`You: ${t}  (${seconds(this.clock() - started)})`); this.dispatch(t, 'hf'); }
+    }, (e: Error) => this.d.out(`Could not transcribe: ${e.message}`)).finally(() => { this.hfDecoding--; this.showPill(); });
+  }
+
+  private cardUp(c: CardInfo): void {
+    if (this.closed) return;
+    this.card = c; this.cardWrong = false;
+    this.d.out(`Question: ${c.message}${c.choices ? `  [${c.choices.join(' / ')}]` : ''}  (say your answer)`);
+    // Hands-free is started just for the answer (and ended after it) when it was not on.
+    if (this.state === 'idle') { this.cardForced = true; this.startListening(true); }
+    else if (this.state === 'dormant') this.wakeUp();
+  }
+
+  private cardDown(id: number): void {
+    if (this.card && this.card.id !== id) return;
+    this.card = null;
+    if (this.cardForced) { this.cardForced = false; this.state = 'idle'; this.closeMic(); }
+    this.armIdle();
+    this.showPill();
+  }
+
+  private answerCard(text: string): void {
+    const card = this.card!;
+    const a = matchCard(text, card);
+    if (!a) {
+      if (!this.cardWrong) { this.cardWrong = true; this.d.out('I did not catch which: say the number or the name.'); }
+      return;
+    }
+    this.card = null;
+    this.d.out(`Answered: ${describeAnswer(a, card)}`);
+    this.d.link?.answer(card.id, a);
+  }
+
   /** Release the keyboard hook and the microphone, and kill the agent process. */
   shutdown(): void {
     if (this.closed) return;
@@ -338,6 +591,10 @@ export class VoiceSession {
     this.mic?.stop(); this.mic = null;
     this.d.hook.stop();
     this.queue = [];
+    this.state = 'idle';
+    if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
+    this.thread?.clear();
+    this.d.link?.pill('idle');
     this.d.agent.close();
     this.d.handoff?.clear();
   }
@@ -346,7 +603,21 @@ export class VoiceSession {
 /** What the agent is told when a direct attempt failed. The reason stays in the terminal: tool text can hold a window title, which is screen text. */
 const TRIED_DIRECTLY = "(Tried directly first; it didn't go through. Do it yourself.)";
 
+function rms(c: Float32Array): number {
+  let sum = 0;
+  for (let i = 0; i < c.length; i++) sum += c[i] * c[i];
+  return c.length ? Math.sqrt(sum / c.length) : 0;
+}
+
 const seconds = (ms: number) => `${(Math.max(0, ms) / 1000).toFixed(1)} s`;
+
+/** The whole final reply on one line (newlines become spaces), cut at MAX_REPLY_CHARS: the result is usually the first sentence, not the last line. */
+export const MAX_REPLY_CHARS = 300;
+export function wholeReply(t: string): string {
+  const one = t.split('\n').map(l => l.trim()).filter(Boolean).join(' ');
+  if (!one) return '(no reply)';
+  return one.length > MAX_REPLY_CHARS ? `${one.slice(0, MAX_REPLY_CHARS - 1).trimEnd()}…` : one;
+}
 
 function lastLine(t: string): string {
   return t.split('\n').map(l => l.trim()).filter(Boolean).pop() ?? '(no reply)';
