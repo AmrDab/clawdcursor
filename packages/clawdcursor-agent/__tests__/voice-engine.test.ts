@@ -1,8 +1,20 @@
 import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'events';
-import { createHook, createMicFactory, createRecognizer } from '../src/voice/engine';
+import { createHook, createMicFactory, createRecognizer, recognizerThreads } from '../src/voice/engine';
 
 const models = { encoder: 'e.onnx', decoder: 'd.onnx', joiner: 'j.onnx', tokens: 't.txt', vad: 'v.onnx' };
+
+describe('recognizer threads', () => {
+  it('leaves one core free, at least 1, at most 4', () => {
+    expect([1, 2, 3, 4, 5, 8, 22].map(c => recognizerThreads(c))).toEqual([1, 1, 2, 3, 4, 4, 4]);
+  });
+  it('is what the recognizer is loaded with', () => {
+    const configs: any[] = [];
+    class OfflineRecognizer { constructor(c: unknown) { configs.push(c); } }
+    createRecognizer(() => ({ OfflineRecognizer }), models, 3);
+    expect(configs[0].modelConfig.numThreads).toBe(3);
+  });
+});
 
 describe('recognizer (sherpa-onnx faked)', () => {
   function fakeSherpa(text = 'open notepad') {

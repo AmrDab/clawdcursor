@@ -4,6 +4,7 @@
  * Silero VAD + Parakeet). Everything above this file sees only the interfaces, so it is tested with fakes.
  */
 import { createRequire } from 'module';
+import * as os from 'os';
 import * as path from 'path';
 import { HotkeyTracker, parseHotkey, type HotkeyEvent, type KeyMap } from './hotkey';
 import type { ModelPaths } from './models';
@@ -73,13 +74,21 @@ export function createHook(req: Requirer, hotkeySpec: string, platform: string =
  * Parakeet over the whole recording. Holding the hotkey already marks where speech starts and stops, so no voice detector
  * runs first (the one that did cut good speech to nothing in the first live test). Silence comes back as ''.
  */
-export function createRecognizer(req: Requirer, m: ModelPaths): Recognizer {
+/**
+ * Decoder threads: every core but one, at most 4, at least 1. Measured on a 22-core PC (decode of 2 / 3.4 / 6 s of audio):
+ * more than 4 threads was never faster than 2-4 and often slower (contention with the agent and a hybrid CPU), so the cap is 4.
+ */
+export function recognizerThreads(cores: number = os.availableParallelism()): number {
+  return Math.max(1, Math.min(4, cores - 1));
+}
+
+export function createRecognizer(req: Requirer, m: ModelPaths, threads: number = recognizerThreads()): Recognizer {
   const sherpa = req('sherpa-onnx-node') as SherpaModule;
   const recognizer = new sherpa.OfflineRecognizer({
     featConfig: { sampleRate: SAMPLE_RATE, featureDim: 80 },
     modelConfig: {
       transducer: { encoder: m.encoder, decoder: m.decoder, joiner: m.joiner },
-      tokens: m.tokens, numThreads: 2, provider: 'cpu', debug: 0, modelType: 'nemo_transducer',
+      tokens: m.tokens, numThreads: threads, provider: 'cpu', debug: 0, modelType: 'nemo_transducer',
     },
   });
   return {
