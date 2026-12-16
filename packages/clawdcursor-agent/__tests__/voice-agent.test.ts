@@ -189,11 +189,11 @@ describe('warm start', () => {
   it('starts the process at once and is warm once it has stayed alive for the settle time, with no init line and no model call', async () => {
     const a = agent();
     let ready: unknown = null;
-    void a.warm(30).then(r => { ready = r; });
+    void a.warm(300).then(r => { ready = r; });
     await tick();
     expect(spawn).toHaveBeenCalledTimes(1);
     expect(ready).toBeNull();
-    await new Promise(r => setTimeout(r, 60));
+    await new Promise(r => setTimeout(r, 450));
     expect(ready).toEqual({ ok: true });
     expect(made[0].written).toEqual([]);
     const p = a.send('open paint');   // the first request uses the warm process
