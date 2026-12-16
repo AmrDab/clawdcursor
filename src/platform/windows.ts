@@ -1489,15 +1489,20 @@ export class WindowsAdapter implements PlatformAdapter {
       const alreadyUp = await focusExisting();
       if (alreadyUp) return via('already-running', alreadyUp);
       let started: boolean | undefined;
+      let activatedPid: number | undefined;
       if (found.path) {
         started = await this.startProcess({ ...process.env, CLAWD_PS_FILE: found.path },
           'Start-Process -FilePath $env:CLAWD_PS_FILE -WorkingDirectory $env:USERPROFILE', { file: found.path });
       } else {
         // explorer's exit status says nothing about the app it activates: only a spawn that could not happen is known.
-        try {
-          spawn(windowsDirExe('explorer.exe'), [`shell:AppsFolder\\${found.appId}`], { stdio: 'ignore', windowsHide: true, cwd: os.homedir() }).unref();
-        } catch {
-          started = false;
+        // (An id that is not a packaged app's goes to explorer, as before: the activation manager takes only those.)
+        if (PACKAGED_APP_ID.test(found.appId ?? '')) activatedPid = await this.startPackaged(found.appId as string);
+        else {
+          try {
+            spawn(windowsDirExe('explorer.exe'), [`shell:AppsFolder\\${found.appId}`], { stdio: 'ignore', windowsHide: true, cwd: os.homedir() }).unref();
+          } catch {
+            started = false;
+          }
         }
       }
       // A launch Windows refused is a failure, said as one — never "started" on the strength of a process that was
@@ -1506,7 +1511,7 @@ export class WindowsAdapter implements PlatformAdapter {
       // Name-only: only a process begun by THIS launch counts — the name was typed by an agent, and a process that was
       // already there (a tray app) says nothing about what this launch did.
       return this.foregroundLaunched(via(found.path ? 'start-process' : 'uwp',
-        await this.findLaunchedWindow(app, windowsBefore, 8_000, { since: launchedAt })));
+        await this.findLaunchedWindow(app, windowsBefore, 8_000, { since: launchedAt, activatedPid })));
     }
 
     // Route 1: UWP apps via explorer shell:AppsFolder\<id>. This is the Windows-
@@ -1520,17 +1525,10 @@ export class WindowsAdapter implements PlatformAdapter {
       if (!/^[A-Za-z0-9_.-]+![A-Za-z0-9_.-]+$/.test(id)) {
         throw new Error(`launchApp: illegal uwpAppId "${id}"`);
       }
-      try {
-        const child = spawn(windowsDirExe('explorer.exe'), [`shell:AppsFolder\\${id}`], {
-          stdio: 'ignore', windowsHide: true, cwd: os.homedir(),
-        });
-        child.unref();
-      } catch {
-        // Non-fatal — continue and look for the window anyway.
-      }
+      const activatedPid = await this.startPackaged(id);   // non-fatal when it fails: the window is looked for anyway
       // Shorter primary budget so we have headroom for the Start-Menu
       // fallback if shell:AppsFolder didn't surface a window.
-      const uwpResult = await this.findLaunchedWindow(app, windowsBefore, 4_000, { since: launchedAt });
+      const uwpResult = await this.findLaunchedWindow(app, windowsBefore, 4_000, { since: launchedAt, activatedPid });
       // Its process is up and the window is not (a slow starter): started. Searching the Start menu would launch it twice.
       if (uwpResult.title || uwpResult.pid) return this.foregroundLaunched(via('uwp', uwpResult));
       if (opts?.noStartMenuFallback) return uwpResult; // {} — caller verifies
@@ -1598,6 +1596,11 @@ export class WindowsAdapter implements PlatformAdapter {
     if (result?.pid && result.title) {
       // By the window's handle when the launch found it: pid + title is every same-titled window of that process (a second Paint).
       const h = typeof result.handle === 'number' && result.handle > 0 ? result.handle : undefined;
+      // Already in front (the launch brought it up itself): read once, and nothing is raised. Otherwise the full verified focus.
+      if (h) {
+        const front = await this.getActiveWindow().catch(() => null);
+        if (front && Number(front.handle) === h) { markStep('launch in front'); return result; }
+      }
       await this.focusWindow(h ? { handle: h } : { processId: result.pid, title: result.title }).catch(() => {});
     }
     return result;
@@ -1679,8 +1682,12 @@ export class WindowsAdapter implements PlatformAdapter {
     app: AppWindows,
     windowsBefore: readonly WindowInfo[],
     timeoutMs?: number,
-    launch?: { since?: number; started?: boolean | Promise<boolean | undefined> },
+    launch?: { since?: number; started?: boolean | Promise<boolean | undefined>; activatedPid?: number },
   ): Promise<LaunchResult> {
+    // The activation manager named the process it started: its window (or the frame window that hosts it) is the app's, whatever
+    // its identity says, as well as the windows the identity names.
+    const pid = launch?.activatedPid;
+    const owns = pid ? (w: WindowInfo) => app.owns(w) || w.processId === pid || w.hostedProcessId === pid : app.owns;
     const win = await waitForLaunchedWindow(
       windowsBefore,
       async () => {
@@ -1688,7 +1695,7 @@ export class WindowsAdapter implements PlatformAdapter {
         await app.learn(windows);
         return windows;
       },
-      app.owns,
+      owns,
       {
         ...(timeoutMs ? { timeoutMs } : {}),
         // The wait runs in the bridge, which reads the window list every 40 ms and answers when it changes (launch-poll.ts).
@@ -1721,6 +1728,24 @@ export class WindowsAdapter implements PlatformAdapter {
     if (begun) return { pid: begun.pid, processName: begun.processName };
     // Start-Process succeeded and only an older process exists: the app handed the launch to it. Running, not started.
     return started === true && procs[0] ? { pid: procs[0].pid, processName: procs[0].processName, alreadyRunning: true } : {};
+  }
+
+  /**
+   * Start a packaged app by its AppUserModelID (the caller has checked the id's shape). The bridge's `activate-app` asks the shell's
+   * IApplicationActivationManager, which answers with the app's process id at once; without that (a bridge that lacks the command, a
+   * failed activation) explorer.exe shell:AppsFolder\<id> starts it, as before. Resolves the pid, or undefined when explorer did.
+   */
+  private async startPackaged(id: string): Promise<number | undefined> {
+    try {
+      const reply = await psRunner.run({ cmd: 'activate-app', appId: id }) as { success?: unknown; pid?: unknown } | null;
+      if (reply?.success === true && Number.isInteger(reply.pid) && (reply.pid as number) > 0) { markStep('activate app'); return reply.pid as number; }
+    } catch { /* explorer below */ }
+    try {
+      spawn(windowsDirExe('explorer.exe'), [`shell:AppsFolder\\${id}`], {
+        stdio: 'ignore', windowsHide: true, cwd: os.homedir(),
+      }).unref();
+    } catch { /* non-fatal: the window is looked for anyway */ }
+    return undefined;
   }
 
   /**
@@ -1928,6 +1953,8 @@ export class WindowsAdapter implements PlatformAdapter {
 
 /** How long the before-launch window snapshot may take. */
 const LAUNCH_SNAPSHOT_MS = 5_000;
+/** A packaged app's AppUserModelID: `<PackageFamily>!<AppId>`. The one shape launchApp hands to the shell or the activation manager. */
+const PACKAGED_APP_ID = /^[A-Za-z0-9_.-]+![A-Za-z0-9_.-]+$/;
 
 /**
  * One argument for `Start-Process -ArgumentList`, which hands its string to the program's command line AS WRITTEN:

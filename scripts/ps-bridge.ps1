@@ -269,6 +269,24 @@ public static class LaunchWin {
             return f.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? f.Substring(0, f.Length - 4) : f;
         }
     }
+
+    // Start a packaged (Store / UWP) app by its AppUserModelID through the shell's activation manager, the call explorer.exe
+    // shell:AppsFolder makes after its own startup: it answers with the new process id at once.
+    [ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IApplicationActivationManager {
+        [PreserveSig] int ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string appUserModelId, [MarshalAs(UnmanagedType.LPWStr)] string arguments, int options, out uint processId);
+        [PreserveSig] int ActivateForFile([MarshalAs(UnmanagedType.LPWStr)] string appUserModelId, IntPtr itemArray, [MarshalAs(UnmanagedType.LPWStr)] string verb, out uint processId);
+        [PreserveSig] int ActivateForProtocol([MarshalAs(UnmanagedType.LPWStr)] string appUserModelId, IntPtr itemArray, out uint processId);
+    }
+    [ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")] class ApplicationActivationManager { }
+    public static class ClawdActivate {
+        // The HRESULT (0 = started); the process id through `pid`.
+        public static int Activate(string appUserModelId, out uint pid) {
+            pid = 0;
+            try { return ((IApplicationActivationManager)new ApplicationActivationManager()).ActivateApplication(appUserModelId, null, 0, out pid); }
+            catch (Exception e) { return e.HResult != 0 ? e.HResult : -1; }
+        }
+    }
 "@
 
 try {
@@ -1252,6 +1270,19 @@ function Cmd-SetWindowState {
         }
     }
     return @{ result = $(if ($ok) { 'ok' } else { 'no-window' }) }
+}
+
+# -- Command: activate-app ----------------------------------------------------
+# Start a packaged app by AppUserModelID (<PackageFamily>!<AppId>) through IApplicationActivationManager: { success, pid } at once.
+# Not a launch of anything else: the id has to have the packaged-app shape, or nothing is started.
+function Cmd-ActivateApp {
+    param($cmd)
+    $id = [string]$cmd.appId
+    if ($id -notmatch '^[A-Za-z0-9_.-]+![A-Za-z0-9_.-]+$') { return @{ success = $false; error = 'not a packaged app id' } }
+    $pid2 = [uint32]0
+    $hr = [ClawdActivate]::Activate($id, [ref]$pid2)
+    if ($hr -eq 0 -and $pid2 -gt 0) { return @{ success = $true; pid = [int]$pid2 } }
+    return @{ success = $false; hr = [int]$hr; error = 'activation failed' }
 }
 
 # -- Command: wait-window-change ----------------------------------------------
@@ -2779,6 +2810,7 @@ while ($true) {
             "list-windows"          { Cmd-ListWindows }
             "wait-window-change"    { Cmd-WaitWindowChange $cmd }
             "set-window-state"      { Cmd-SetWindowState $cmd }
+            "activate-app"          { Cmd-ActivateApp $cmd }
             "resolve-app"           { Cmd-ResolveApp $cmd }
             "start-app"             { Cmd-StartApp $cmd }
             "focus-window"          { Cmd-FocusWindow $cmd }
