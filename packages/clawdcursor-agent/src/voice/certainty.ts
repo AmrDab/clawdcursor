@@ -99,6 +99,18 @@ export class Certainty {
     return line;
   }
 
+  /**
+   * What the Done line says. Measured ("certainty 95%") when every unchecked step is at least SURE; "checked on screen" when the
+   * agent looked after its acts (we do not know what it judged, so no number); "certainty 40%, not checked" when it finished with
+   * a step under SURE unchecked. '' when nothing was done.
+   */
+  describe(): string {
+    if (!this.acted) return '';
+    if (!this.unchecked.length) return 'checked on screen';
+    const low = Math.min(...this.unchecked.map(s => s.score));
+    return low >= SURE ? `certainty ${low}%` : `certainty ${low}%, not checked`;
+  }
+
   /** The task's certainty: the lowest unchecked step; 100 when everything done was checked; null when nothing was done. */
   value(): number | null {
     if (!this.acted) return null;

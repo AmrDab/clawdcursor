@@ -12,6 +12,8 @@
 import * as http from 'http';
 import { randomBytes, timingSafeEqual } from 'crypto';
 import type { McpEntry } from '../runners';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { Certainty } from './certainty';
 import type { ToolCaller } from './instant-runner';
 
@@ -36,10 +38,11 @@ export interface Bridge {
   close(): Promise<void>;
 }
 
-/** Start clawdcursor's stdio MCP server and connect to it (the same client calls as api.ts). */
+/**
+ * Start clawdcursor's stdio MCP server and connect to it (the same client calls as api.ts). The SDK is imported up front, so
+ * the process is spawned during this call, not after a module load: the caller can start the speech model right after it.
+ */
 export async function connectUpstream(entry: McpEntry): Promise<Upstream> {
-  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
-  const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (typeof v === 'string') env[k] = v;
   const transport = new StdioClientTransport({ command: entry.command, args: entry.args, env: { ...env, ...entry.env }, stderr: 'ignore' });

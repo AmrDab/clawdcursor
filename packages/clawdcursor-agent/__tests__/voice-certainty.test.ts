@@ -123,3 +123,36 @@ describe('Certainty: the line appended to a result', () => {
     expect(x.value()).toBe(0);
   });
 });
+
+describe('Certainty.describe: what the Done line says', () => {
+  const click = (x: Certainty) => x.record({ tool: 'computer', args: { action: 'click' } }, 'Clicked', false);
+  const named = (x: Certainty) => x.record({ tool: 'accessibility', args: { action: 'invoke' } }, 'Invoked (read back ✓) "OK"', false);
+  const look = (x: Certainty) => x.record({ tool: 'computer', args: { action: 'screenshot_region' } }, 'img', false);
+  it('nothing done: nothing to say', () => { expect(new Certainty().describe()).toBe(''); });
+  it('all unchecked steps at 80 or more: the measured value', () => {
+    const x = new Certainty(); named(x);
+    expect(x.describe()).toBe('certainty 95%');
+  });
+  it('a look after the acts is checked on screen, never 100%', () => {
+    const x = new Certainty(); click(x); look(x);
+    expect(x.describe()).toBe('checked on screen');
+    const y = new Certainty(); named(y); look(y);
+    expect(y.describe()).toBe('checked on screen');
+  });
+  it('a weak step left unchecked says so', () => {
+    const x = new Certainty(); named(x); click(x);
+    expect(x.describe()).toBe('certainty 40%, not checked');
+  });
+  it('acts after a look are measured on their own', () => {
+    const x = new Certainty(); click(x); look(x); named(x);
+    expect(x.describe()).toBe('certainty 95%');
+  });
+  it('a failure not looked at is certainty 0%, not checked', () => {
+    const x = new Certainty(); x.record({ tool: 'accessibility', args: { action: 'invoke' } }, 'no', true);
+    expect(x.describe()).toBe('certainty 0%, not checked');
+  });
+  it('exactly 80 is sure', () => {
+    const x = new Certainty(); named(x);
+    expect(SURE).toBe(80);
+  });
+});

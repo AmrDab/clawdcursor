@@ -37,7 +37,7 @@ export interface SessionDeps {
   /** The shared clawdcursor server for instant commands (instant.ts); unset = every request goes to the agent. */
   instant?: ToolCaller;
   /** The bridge's record of the steps taken (certainty.ts): reset before each request, read after it. */
-  certainty?: { reset(): void; value(): number | null };
+  certainty?: { reset(): void; describe(): string };
   out(line: string): void;
   /** A directory to write each recording to as a WAV (debugging only); unset = no audio is ever written. */
   saveAudio?: string;
@@ -252,11 +252,8 @@ export class VoiceSession {
     return `${text}\n\n(Tried directly first and clawdcursor answered: ${why})`;
   }
 
-  /** "certainty 95%" from the bridge's record of the steps, not from the agent's words; '' when nothing was done. */
-  private sure(): string {
-    const v = this.d.certainty?.value();
-    return v === null || v === undefined ? '' : `certainty ${v}%`;
-  }
+  /** What the bridge's record of the steps says (certainty.ts), not the agent's words: '' when nothing was done. */
+  private sure(): string { return this.d.certainty?.describe() ?? ''; }
 
   private cancelByKey(): void {
     this.takeRecording();   // what was being recorded is dropped, not sent

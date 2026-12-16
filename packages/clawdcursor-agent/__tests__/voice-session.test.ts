@@ -36,7 +36,7 @@ class FakeAgent implements VoiceAgent {
   close() { this.closed = true; }
 }
 
-function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; certainty?: { reset(): void; value(): number | null } } = {}) {
+function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; certainty?: { reset(): void; describe(): string } } = {}) {
   const lines: string[] = [];
   const mics: FakeMic[] = [];
   const agent = new FakeAgent();
@@ -546,10 +546,10 @@ describe('instant commands', () => {
 });
 
 describe('certainty in the Done line', () => {
-  const meter = (v: number | null) => { const resets: number[] = []; return { resets, c: { reset() { resets.push(1); }, value: () => v } }; };
+  const meter = (text: string) => { const resets: number[] = []; return { resets, c: { reset() { resets.push(1); }, describe: () => text } }; };
 
   it('the agent\'s Done line carries the bridge\'s certainty, not the agent\'s words', async () => {
-    const m = meter(95);
+    const m = meter('certainty 95%');
     const r = rig({ transcripts: ['draw a clock'], certainty: m.c });
     await r.speak(1);
     expect(m.resets.length).toBe(1);   // reset before the request
@@ -557,22 +557,36 @@ describe('certainty in the Done line', () => {
     await tick();
     expect(r.lines.at(-1)).toMatch(/^Done in \d+\.\d s \(certainty 95%\): Done, I am 100% sure/);
   });
+  it('a look after the acts: checked on screen, no number', async () => {
+    const r = rig({ transcripts: ['draw a clock'], certainty: meter('checked on screen').c });
+    await r.speak(1);
+    r.agent.settle({ ok: true, text: 'a clock' });
+    await tick();
+    expect(r.lines.at(-1)).toMatch(/^Done in \d+\.\d s \(checked on screen\): a clock$/);
+  });
+  it('finishing with a weak step unchecked says so', async () => {
+    const r = rig({ transcripts: ['draw a clock'], certainty: meter('certainty 40%, not checked').c });
+    await r.speak(1);
+    r.agent.settle({ ok: true, text: 'a clock' });
+    await tick();
+    expect(r.lines.at(-1)).toMatch(/^Done in \d+\.\d s \(certainty 40%, not checked\): a clock$/);
+  });
   it('no steps taken: no certainty is printed', async () => {
-    const r = rig({ transcripts: ['what time is it'], certainty: meter(null).c });
+    const r = rig({ transcripts: ['what time is it'], certainty: meter('').c });
     await r.speak(1);
     r.agent.settle({ ok: true, text: 'noon' });
     await tick();
     expect(r.lines.at(-1)).toMatch(/^Done in \d+\.\d s: noon$/);
   });
   it('a failed request prints no certainty', async () => {
-    const r = rig({ transcripts: ['draw a clock'], certainty: meter(40).c });
+    const r = rig({ transcripts: ['draw a clock'], certainty: meter('certainty 40%, not checked').c });
     await r.speak(1);
     r.agent.settle({ ok: false, text: 'could not' });
     await tick();
     expect(r.lines.at(-1)).toMatch(/^Failed in \d+\.\d s: could not$/);
   });
   it('an instant command carries it too: (instant, certainty 90%)', async () => {
-    const m = meter(90);
+    const m = meter('certainty 90%');
     const c: ToolCaller = { async call() { return { ok: true, text: 'x' }; } };
     const r = rig({ transcripts: ['open paint'], instant: c, certainty: m.c });
     await r.speak(1);
@@ -581,7 +595,7 @@ describe('certainty in the Done line', () => {
     expect(r.lines.at(-1)).toMatch(/^Done in \d+\.\d s \(instant, certainty 90%\): Opened Paint\.$/);
   });
   it('an instant command refused: the agent starts from a fresh record', async () => {
-    const m = meter(0);
+    const m = meter('certainty 0%, not checked');
     const c: ToolCaller = { async call() { return { ok: false, text: 'No matching window found.' }; } };
     const r = rig({ transcripts: ['close notepad'], instant: c, certainty: m.c });
     await r.speak(1);

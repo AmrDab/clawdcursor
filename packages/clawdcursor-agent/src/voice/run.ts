@@ -76,18 +76,25 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
   let warm: Promise<{ ok: boolean; note?: string }> = Promise.resolve({ ok: true });
   try {
     out('Starting clawdcursor, the agent and the speech model ...');
-    // One clawdcursor server for both ways in. The agent then starts and warms up in its own process while this one loads
-    // the model (which blocks it for seconds).
+    // One clawdcursor server for both ways in. Its process starts now and boots while this one loads the model (which blocks
+    // it for seconds); it is waited for only right before the agent, which needs its address, and the instant commands
+    // (the session is made after that) use it.
     const runId = `voice-${Date.now()}`;
-    bridge = await d.startServer(ctx, runId);
-    agent = d.newAgent(picked.agent, picked.cli, ctx, { url: bridge.url, token: bridge.token, runId });
+    const serverP = d.startServer(ctx, runId);
+    serverP.then(b => { bridge = b; }, () => { /* reported below */ });
+    let native: ReturnType<VoiceDeps['load']>;
+    try { native = d.load(ctx.dataDir, describeSpec(hotkey), modelPaths(ctx.dataDir)); }
+    catch (e) { await serverP.catch(() => undefined); throw e; }   // so that the catch below can stop it
+    let server: Bridge;
+    try { server = await serverP; } catch (e) { throw new Error(`clawdcursor did not start: ${(e as Error).message}`); }
+    bridge = server;
+    agent = d.newAgent(picked.agent, picked.cli, ctx, { url: server.url, token: server.token, runId });
     warm = agent.warm?.() ?? Promise.resolve({ ok: true });
-    const native = d.load(ctx.dataDir, describeSpec(hotkey), modelPaths(ctx.dataDir));
     sweepStaleHandoffs(ctx.dataDir);
     session = new VoiceSession({ ...native, agent, out, saveAudio: opts.saveAudio,
-      instant: opts.instant === false ? undefined : bridge.caller, certainty: bridge.certainty, handoff: createHandoff(ctx.dataDir, agent.runId) });
+      instant: opts.instant === false ? undefined : server.caller, certainty: server.certainty, handoff: createHandoff(ctx.dataDir, agent.runId) });
     const warmed = await warm;
-    if (!warmed.ok) { session.shutdown(); await bridge.close(); return fail(`Could not start ${picked.agent}: ${warmed.note ?? 'it exited'}`); }
+    if (!warmed.ok) { session.shutdown(); await server.close(); return fail(`Could not start ${picked.agent}: ${warmed.note ?? 'it exited'}`); }
     session.start();   // the hotkey is live only now: Ready means the model and the agent are both up
     note = warmed.note;
   } catch (e) {
