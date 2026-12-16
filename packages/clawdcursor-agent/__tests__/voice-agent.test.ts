@@ -64,7 +64,10 @@ describe('the agent command line', () => {
     expect(VOICE_PROMPT).toMatch(/pause_for_user/);
     expect(VOICE_PROMPT).toMatch(/irreversible/);
     expect(VOICE_PROMPT).toMatch(/spoken "yes".*never an approval/);
-    expect(VOICE_PROMPT).toMatch(/one short sentence/);
+    expect(VOICE_PROMPT).toMatch(/one short line/);
+    expect(VOICE_PROMPT).toMatch(/Act immediately.*do not ask to confirm/);
+    expect(VOICE_PROMPT).toMatch(/invoke and set_value, smart_click.*instead of screenshots/);
+    expect(VOICE_PROMPT).toMatch(/one batch call/);
   });
   it('codex: its own prompt and request on stdin, clawdcursor the only MCP server, read-only, nothing from the owner\'s config', () => {
     const entry = mcpEntry({ node: 'node', coreEntry: '/c/cli.js', runId: 'voice-1' });
