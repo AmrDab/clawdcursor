@@ -1467,7 +1467,7 @@ export class WindowsAdapter implements PlatformAdapter {
       let started: boolean | undefined;
       if (found.path) {
         started = await this.startProcess({ ...process.env, CLAWD_PS_FILE: found.path },
-          'Start-Process -FilePath $env:CLAWD_PS_FILE -WorkingDirectory $env:USERPROFILE');
+          'Start-Process -FilePath $env:CLAWD_PS_FILE -WorkingDirectory $env:USERPROFILE', { file: found.path });
       } else {
         // explorer's exit status says nothing about the app it activates: only a spawn that could not happen is known.
         try {
@@ -1540,7 +1540,9 @@ export class WindowsAdapter implements PlatformAdapter {
     }
 
     // Not awaited here: the window poll starts at once. Whether Start-Process succeeded is read after it.
-    const started = this.startProcess(env, cmdParts.join(' '));
+    const started = this.startProcess(env, cmdParts.join(' '), {
+      file: name, ...(env.CLAWD_PS_ARGS ? { args: env.CLAWD_PS_ARGS } : {}), ...(env.CLAWD_PS_CWD ? { cwd: env.CLAWD_PS_CWD } : {}),
+    });
 
     // Try the primary Start-Process result with a shorter budget so we have
     // time for the Start-Menu fallback if it returns empty. Edge / VS Code /
@@ -1705,7 +1707,19 @@ export class WindowsAdapter implements PlatformAdapter {
    * Attached, the window is up in 1.2–1.6 s. The app is PowerShell's child, not ours, and keeps running after
    * clawdcursor exits. unref() keeps a PowerShell that has not exited yet from holding the MCP process open.
    */
-  private startProcess(env: NodeJS.ProcessEnv, command: string): Promise<boolean | undefined> {
+  private async startProcess(env: NodeJS.ProcessEnv, command: string, viaBridge?: { file: string; args?: string; cwd?: string }): Promise<boolean | undefined> {
+    // In the bridge that is already running (`start-app`), not a cold powershell.exe (~3.5 s before the app even starts). A
+    // bridge that does not know the command, or fails the call, leaves the fresh PowerShell below to do it.
+    if (viaBridge) {
+      try {
+        const reply = await psRunner.run({ cmd: 'start-app', ...viaBridge }) as { success?: unknown } | null;
+        if (reply && typeof reply.success === 'boolean') return reply.success;
+      } catch { /* fall through */ }
+    }
+    return this.startProcessFresh(env, command);
+  }
+
+  private startProcessFresh(env: NodeJS.ProcessEnv, command: string): Promise<boolean | undefined> {
     return new Promise(resolve => {
       let child: ReturnType<typeof spawn>;
       try {

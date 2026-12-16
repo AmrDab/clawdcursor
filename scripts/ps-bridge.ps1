@@ -1132,6 +1132,88 @@ function Cmd-ListWindows {
     return @{ windows = @($list); shellProcessId = [int]$shellPid }
 }
 
+# -- Commands: resolve-app / start-app -------------------------------------------
+# open_app of a name outside the alias table looked the app up, then started it, each in a FRESH powershell.exe (~3 s of cold
+# start apiece). Here, in the bridge that is already running, with the Start-menu list kept for the session.
+# resolve-app: the same rules as win-app-resolve.ts (the file there is the fallback and the reference): a program on PATH or
+# under App Paths; else the Start-menu entries named EXACTLY so (any case), each with what its shortcut points at. Reply:
+# { path } | { apps: [{ appId, name, target }] } | {} ; the caller decides what has an app's shape.
+$script:StartApps = $null
+$script:StartAppsJob = $null
+$script:StartAppsAsync = $null
+$script:StartAppsAt = [DateTime]::MinValue
+$script:StartTargets = @{}
+# The list is read once and kept; a miss reads it again, but not more than once a minute, so an app installed meanwhile is
+# found without a lookup per miss costing Get-StartApps every time.
+function Get-StartAppList([bool]$miss) {
+    $age = ([DateTime]::UtcNow - $script:StartAppsAt).TotalSeconds
+    if ($null -eq $script:StartApps -or ($miss -and $age -ge 60)) {
+        $list = @()
+        $took = $false
+        if ($null -ne $script:StartAppsJob) {   # the read the bridge started at boot: wait for it only if it is not done
+            try { $list = @($script:StartAppsJob.EndInvoke($script:StartAppsAsync)); $took = $list.Count -gt 0 } catch { }
+            try { $script:StartAppsJob.Dispose() } catch { }
+            $script:StartAppsJob = $null
+        }
+        if (-not $took) { try { $list = @(Get-StartApps | ForEach-Object { @{ Name = [string]$_.Name; AppID = [string]$_.AppID } }) } catch { } }
+        $script:StartApps = $list
+        $script:StartAppsAt = [DateTime]::UtcNow
+        $script:StartTargets = @{}
+    }
+    return $script:StartApps
+}
+# A name that resolved is remembered for a minute (a repeated open_app of the same app costs nothing); a miss never is.
+$script:ResolvedApps = @{}
+function Cmd-ResolveApp {
+    param($cmd)
+    $n = [string]$cmd.name
+    if ($n -eq '') { return @{} }
+    $key = $n.ToLowerInvariant()
+    $seen = $script:ResolvedApps[$key]
+    if ($null -ne $seen -and ([DateTime]::UtcNow - $seen.at).TotalSeconds -lt 60) { return $seen.reply }
+    $reply = Resolve-AppUncached $n
+    if ($reply.ContainsKey('path') -or $reply.ContainsKey('apps')) { $script:ResolvedApps[$key] = @{ at = [DateTime]::UtcNow; reply = $reply } }
+    return $reply
+}
+function Resolve-AppUncached([string]$n) {
+    $ErrorActionPreference = 'SilentlyContinue'
+    $c = Get-Command -CommandType Application -Name $n -All | Where-Object { $_.Source -match '\.(exe|com)$' } | Select-Object -First 1
+    if ($c -and $c.Source) { return @{ path = $c.Source } }
+    foreach ($h in 'HKCU:', 'HKLM:') { foreach ($k in $n, "$n.exe") {
+        $p = Join-Path $h ('Software\Microsoft\Windows\CurrentVersion\App Paths\' + $k)
+        if (Test-Path -LiteralPath $p) { $v = (Get-Item -LiteralPath $p).GetValue(''); if ($v) { return @{ path = ([string]$v).Trim([char]34) } } }
+    } }
+    $hits = @(Get-StartAppList $false | Where-Object { $_.Name -eq $n })
+    if ($hits.Count -eq 0) { $hits = @(Get-StartAppList $true | Where-Object { $_.Name -eq $n }) }
+    if ($hits.Count -eq 0) { return @{} }
+    $items = $null
+    $out = foreach ($a in $hits) {
+        if (-not $script:StartTargets.ContainsKey($a.AppID)) {
+            $t = ''
+            if ($null -eq $items) { try { $items = @((New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder').Items()) } catch { $items = @() } }
+            $it = $items | Where-Object { $_.Path -eq $a.AppID } | Select-Object -First 1
+            if ($it) { $t = [string]$it.ExtendedProperty('System.Link.TargetParsingPath') }
+            $script:StartTargets[$a.AppID] = $t
+        }
+        @{ appId = [string]$a.AppID; name = [string]$a.Name; target = [string]$script:StartTargets[$a.AppID] }
+    }
+    return @{ apps = @($out) }
+}
+
+# start-app: Start-Process of a program the caller already vetted, in the bridge instead of a fresh powershell.exe. The values
+# are data (a JSON field), never script text. Reply { success } - false when Windows could not start it.
+function Cmd-StartApp {
+    param($cmd)
+    $file = [string]$cmd.file
+    if ($file -eq '') { return @{ success = $false; error = 'no file' } }
+    $dir = if ($cmd.cwd) { [string]$cmd.cwd } else { $env:USERPROFILE }
+    try {
+        if ($cmd.args) { Start-Process -FilePath $file -ArgumentList ([string]$cmd.args) -WorkingDirectory $dir -ErrorAction Stop }
+        else { Start-Process -FilePath $file -WorkingDirectory $dir -ErrorAction Stop }
+        return @{ success = $true }
+    } catch { return @{ success = $false; error = $_.Exception.Message } }
+}
+
 # -- Command: wait-window-change ----------------------------------------------
 # A launch waits for its window to surface. Reading the list from node every 300 ms was a bridge round trip (and a queue slot)
 # per poll; this reads it HERE, every 40 ms, and answers the moment it differs from what the caller has already seen, or when
@@ -2590,6 +2672,14 @@ function Cmd-Ocr {
 [Console]::Out.WriteLine('{"ready":true}')
 [Console]::Out.Flush()
 
+# The Start-menu app list (resolve-app) takes seconds to read: read it on another thread now, while nothing asks for it, so
+# the first open_app of a name does not wait for it. Get-StartAppList takes the result when it first needs it.
+try {
+    $script:StartAppsJob = [powershell]::Create()
+    [void]$script:StartAppsJob.AddScript('$ErrorActionPreference = "SilentlyContinue"; @(Get-StartApps | ForEach-Object { @{ Name = [string]$_.Name; AppID = [string]$_.AppID } })')
+    $script:StartAppsAsync = $script:StartAppsJob.BeginInvoke()
+} catch { $script:StartAppsJob = $null }
+
 while ($true) {
     $line = [Console]::In.ReadLine()
     if ($null -eq $line -or $line.Trim() -eq "EXIT") { break }
@@ -2604,6 +2694,8 @@ while ($true) {
             "get-process-paths"     { Cmd-GetProcessPaths $cmd }
             "list-windows"          { Cmd-ListWindows }
             "wait-window-change"    { Cmd-WaitWindowChange $cmd }
+            "resolve-app"           { Cmd-ResolveApp $cmd }
+            "start-app"             { Cmd-StartApp $cmd }
             "focus-window"          { Cmd-FocusWindow $cmd }
             "restore-foreground"    { Cmd-RestoreForeground $cmd }
             "deliver-to-window"     { Cmd-DeliverToWindow $cmd }
