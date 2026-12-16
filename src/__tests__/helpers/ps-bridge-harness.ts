@@ -48,6 +48,7 @@ const SEAMS: Array<[string, string]> = [
   ['[System.Windows.Forms.SendKeys]::', '[FakeSendKeys]::'],
   ['[System.Windows.Automation.AutomationElement]::RootElement', '$script:FakeRoot'],
   ['[System.Windows.Automation.AutomationElement]::FocusedElement', '$script:FakeFocused'],
+  ['[System.Windows.Automation.AutomationElement]::FromHandle(', 'Get-FakeFromHandle('],
   ['[System.Windows.Automation.TreeWalker]::ControlViewWalker', '$script:FakeWalker'],
   ['[System.Windows.Automation.TreeWalker]::RawViewWalker', '$script:FakeWalker'],
   ['[System.Windows.Automation.AutomationElement]$', '$'],   // a typed parameter takes a fake element too
@@ -70,7 +71,8 @@ public static class Win32UIA {
   static bool Log(string s) { Calls.Add(s); return true; }
   public static IntPtr GetForegroundWindow() { return new IntPtr(Foreground); }
   public static uint GetWindowThreadProcessId(IntPtr h, out uint pid) { uint p; pid = Pids.TryGetValue(h.ToInt64(), out p) ? p : 0; return 0; }
-  public static bool SetForegroundWindow(IntPtr h) { return Log("SetForegroundWindow " + h); }
+  public static bool Follows, Stuck;                                              // Follows: SetForegroundWindow moves the foreground; Stuck: a window that refuses it
+  public static bool SetForegroundWindow(IntPtr h) { Log("SetForegroundWindow " + h); if (Follows && !Stuck) Foreground = h.ToInt64(); return true; }
   public static bool BringWindowToTop(IntPtr h) { return Log("BringWindowToTop " + h); }
   public static bool ShowWindow(IntPtr h, int c) { return Log("ShowWindow " + h + " " + c); }
   public static bool AttachThreadInput(uint a, uint b, bool f) { return Log("AttachThreadInput " + f); }
@@ -119,6 +121,8 @@ public static class ScreenPM {
   public static string ClassOf(IntPtr h) { string c; return Classes.TryGetValue(h.ToInt64(), out c) ? c : ""; }
   public static int DwmGetWindowAttribute(IntPtr h, int a, out int v, int size) { v = 0; return 0; }
   public static bool IsWindowVisible(IntPtr h) { return true; }
+  public static HashSet<long> Iconic = new HashSet<long>();
+  public static bool IsIconic(IntPtr h) { return Iconic.Contains(h.ToInt64()); }
   public static List<object[]> Monitors() { return new List<object[]>(); }
   public static long At;                                                       // WindowAt answers this for every point
   public static Dictionary<long, int> ExStyles = new Dictionary<long, int>();  // GWL_EXSTYLE
@@ -127,7 +131,7 @@ public static class ScreenPM {
 }
 '@
 function Reset-Fakes {
-  [ClawdMsg]::Reset(); [FakeSendKeys]::Sent.Clear(); [Win32UIA]::Calls.Clear(); [Win32UIA]::Foreground = 0; [ScreenPM]::At = 0
+  [ClawdMsg]::Reset(); [FakeSendKeys]::Sent.Clear(); [Win32UIA]::Calls.Clear(); [Win32UIA]::Foreground = 0; [Win32UIA]::Stuck = $false; [ScreenPM]::Iconic.Clear(); [ScreenPM]::At = 0
   foreach ($m in [Win32UIA]::Roots, [Win32UIA]::Parents, [Win32UIA]::Pids, [Win32UIA]::Styles, [Win32UIA]::Zoomed, [ScreenPM]::Owners, [ScreenPM]::ExStyles, [ScreenPM]::ZOrder, [ScreenPM]::Classes) { $m.Clear() }
   $script:FakeRoot = $null; $script:FakeFocused = $null
 }
@@ -145,6 +149,8 @@ $script:FakeWalker | Add-Member -MemberType ScriptMethod -Name GetParent -Value 
  */
 export const FAKE_UIA = `
 $script:pressed = @()
+# AutomationElement.FromHandle: the fake root's windows by handle ($null when none has it).
+function Get-FakeFromHandle($h) { foreach ($k in @($script:FakeRoot.Kids)) { if ([int64]$k.Current.NativeWindowHandle -eq [int64]$h) { return $k } } return $null }
 function New-FakeEl {
   param([string]$Name, [string]$Type = 'Edit', [hashtable]$Patterns = @{}, [switch]$Password, [long]$Hwnd = 0, $Rect = @(10, 10, 100, 20), [object[]]$Children = @(), $Parent = $null,
     $LabeledBy = $null, [string]$ClassName = '', [int]$ProcessId = 7)
