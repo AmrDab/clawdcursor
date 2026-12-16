@@ -1,5 +1,5 @@
 /**
- * First-run setup of `clawdcursor voice`: the three native packages and the two speech models. Each is downloaded only
+ * First-run setup of `clawdcursor realtime`: the three native packages and the speech model. Each is downloaded only
  * after the person says yes (or passes --yes); with no terminal to ask in, what would be downloaded and the exact command
  * are printed and nothing is fetched. The native packages are not dependencies of this add-on (they would weigh on
  * `clawdcursor task` for everyone): they go into ~/.clawdcursor/voice/deps, pinned to an exact version, with install
@@ -35,7 +35,7 @@ export function depsDir(dataDir: string): string { return path.join(voiceDir(dat
  */
 export function unsupportedReason(platform: string, arch: string): string | null {
   const ok = (platform === 'win32' && (arch === 'x64' || arch === 'arm64')) || (platform === 'darwin' && arch === 'arm64') || (platform === 'linux' && (arch === 'x64' || arch === 'arm64'));
-  return ok ? null : `\`clawdcursor voice\` has no microphone build for ${platform}-${arch} (supported: Windows x64/arm64, macOS Apple silicon, Linux x64/arm64).`;
+  return ok ? null : `\`clawdcursor realtime\` has no microphone build for ${platform}-${arch} (supported: Windows x64/arm64, macOS Apple silicon, Linux x64/arm64).`;
 }
 
 function installedVersion(dataDir: string, pkg: string): string | null {
@@ -72,11 +72,11 @@ export async function ensureVoicePackages(d: SetupDeps, preApproved: boolean): P
   const missing = missingPackages(d.dataDir);
   if (!missing.length) return 'ready';
   const cmd = installCommandText(d.dataDir);
-  d.out(`\`clawdcursor voice\` needs these npm packages (speech engine, microphone, keyboard hook; prebuilt, Apache-2.0 / MIT):`);
+  d.out(`\`clawdcursor realtime\` needs these npm packages (speech engine, microphone, keyboard hook; prebuilt, Apache-2.0 / MIT):`);
   d.out(`  ${missing.join('\n  ')}`);
   d.out(`They are installed from npm into ${depsDir(d.dataDir)} from a lockfile shipped with clawdcursor (every sub-package pinned and hash-checked, install scripts off).`);
   if (!preApproved) {
-    if (!d.isTTY) { d.out(`Nothing was downloaded. Install them with:\n  ${cmd}\nor run \`clawdcursor voice --yes\`.`); return 1; }
+    if (!d.isTTY) { d.out(`Nothing was downloaded. Install them with:\n  ${cmd}\nor run \`clawdcursor realtime --yes\`.`); return 1; }
     if (!(await d.ask('Download and install them now? [y/N] '))) { d.out(`Nothing was downloaded. To install them later:\n  ${cmd}`); return 1; }
   }
   copyLockfiles(d.dataDir);
@@ -94,10 +94,10 @@ export async function ensureVoiceModels(d: SetupDeps, preApproved: boolean): Pro
   if (!missing.length) return 'ready';
   const download = missing.reduce((n, a) => n + a.size, 0);
   const disk = missing.includes(PARAKEET) ? `, about ${PARAKEET_DISK_MB} MB on disk` : '';
-  d.out(`\`clawdcursor voice\` needs its speech models: 'NVIDIA Parakeet TDT 0.6b v3 (offline, 25 languages)'.`);
+  d.out(`\`clawdcursor realtime\` needs its speech model: NVIDIA Parakeet TDT 0.6b v3 (offline, 25 languages).`);
   d.out(`It downloads ${mb(download)}${disk} from github.com/k2-fsa/sherpa-onnx into ${modelsDir(d.dataDir)}. Audio is never sent anywhere: the model runs on this computer.`);
   if (!preApproved) {
-    if (!d.isTTY) { d.out('Nothing was downloaded. Run `clawdcursor voice` in a terminal to be asked, or pass --yes.'); return 1; }
+    if (!d.isTTY) { d.out('Nothing was downloaded. Run `clawdcursor realtime` in a terminal to be asked, or pass --yes.'); return 1; }
     if (!(await d.ask(`Download ${mb(download)} now? [y/N] `))) { d.out('Nothing was downloaded.'); return 1; }
   }
   try {

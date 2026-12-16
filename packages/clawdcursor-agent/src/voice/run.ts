@@ -1,5 +1,5 @@
 /**
- * `clawdcursor voice`: hold a hotkey, speak, release. The speech is transcribed offline (Parakeet via sherpa-onnx) and the
+ * `clawdcursor realtime`: hold a hotkey, speak, release. The speech is transcribed offline (Parakeet via sherpa-onnx) and the
  * text goes to the person's own Claude Code or Codex, which acts on the desktop through clawdcursor; clawdcursor's
  * on-screen pill shows the work. No spoken reply, no cloud speech API, no key. Exit: 0 on Ctrl+C, 1 when it cannot start.
  */
@@ -80,7 +80,7 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
     note = warmed.note;
   } catch (e) {
     agent?.close();
-    return fail(`Could not start voice: ${(e as Error).message}${setup.platform === 'darwin' ? ' (macOS: allow the Microphone and Input Monitoring for your terminal; see docs/voice.md.)' : ''}`);
+    return fail(`Could not start voice: ${(e as Error).message}${setup.platform === 'darwin' ? ' (macOS: allow the Microphone and Input Monitoring for your terminal; see docs/realtime.md.)' : ''}`);
   }
 
   const label = describeHotkey(hotkey, setup.platform);

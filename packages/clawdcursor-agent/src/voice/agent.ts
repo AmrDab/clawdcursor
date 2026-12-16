@@ -225,5 +225,5 @@ export function pickAgent(want: string | undefined, claude: CliStatus, codex: Cl
   if (want === 'codex') return usable(codex) ? { agent: 'codex', cli: codex } : { error: codex.fix ?? 'Codex cannot run.' };
   if (usable(claude)) return { agent: 'claude', cli: claude };
   if (usable(codex)) return { agent: 'codex', cli: codex };
-  return { error: `\`clawdcursor voice\` hands what you say to your own Claude Code or Codex, and neither is ready. ${claude.fix ?? ''} ${codex.fix ?? ''}`.replace(/\s+/g, ' ').trim() };
+  return { error: `\`clawdcursor realtime\` hands what you say to your own Claude Code or Codex, and neither is ready. ${claude.fix ?? ''} ${codex.fix ?? ''}`.replace(/\s+/g, ' ').trim() };
 }
