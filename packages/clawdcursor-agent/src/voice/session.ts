@@ -232,7 +232,7 @@ export class VoiceSession {
   private submit(text: string): void {
     const media = this.d.media ? matchMedia(text) : null;
     if (media) {
-      void this.runMedia(media).then(why => { if (why !== null && !this.closed) this.enqueue(`${text}\n\n(Tried directly first and clawdcursor answered: ${why})`); });
+      void this.runMedia(media).then(why => { if (why !== null && !this.closed) this.enqueue(`${text}\n\n${TRIED_DIRECTLY}`); });
       return;
     }
     this.enqueue(text);
@@ -300,7 +300,7 @@ export class VoiceSession {
     if (r.ok) { this.noteInstant(cmd.done); this.d.out(`Done in ${seconds(this.clock() - started)} (instant${this.sure() ? `, ${this.sure()}` : ''}): ${r.text}`); return 'done'; }
     const why = lastLine(r.text);
     this.d.out(`Instant command failed (${why}); passing it to the agent.`);
-    return `${text}\n\n(Tried directly first and clawdcursor answered: ${why})`;
+    return `${text}\n\n${TRIED_DIRECTLY}`;
   }
 
   /** What the bridge's record of the steps says (certainty.ts), not the agent's words: '' when nothing was done. */
@@ -342,6 +342,9 @@ export class VoiceSession {
     this.d.handoff?.clear();
   }
 }
+
+/** What the agent is told when a direct attempt failed. The reason stays in the terminal: tool text can hold a window title, which is screen text. */
+const TRIED_DIRECTLY = "(Tried directly first; it didn't go through. Do it yourself.)";
 
 const seconds = (ms: number) => `${(Math.max(0, ms) / 1000).toFixed(1)} s`;
 
