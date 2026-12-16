@@ -441,3 +441,36 @@ describe('waitForLaunchedWindow with waitForChange — the platform waits, this 
     expect(Date.now() - t0).toBeGreaterThanOrEqual(350);
   });
 });
+
+describe('waitForLaunchedWindow with acceptTitleChange — a URL given to a browser that is already open', () => {
+  const isChrome = (x: WindowInfo) => x.processName === 'chrome';
+  const open = w({ processId: 200, processName: 'chrome', title: 'Gmail - Google Chrome', handle: 200 });
+  const shown = { ...open, title: 'Example Domain - Google Chrome' };
+
+  it('returns the existing window as soon as its title changes', async () => {
+    const waitForChange = vi.fn(async () => [shown]);
+    const win = await waitForLaunchedWindow([open], async () => [], isChrome, { waitForChange, timeoutMs: 4000, acceptTitleChange: true });
+    expect(win?.title).toBe('Example Domain - Google Chrome');
+    expect(waitForChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('a new window still wins over a title change', async () => {
+    const fresh = w({ processId: 201, processName: 'chrome', title: 'New Tab', handle: 201 });
+    const win = await waitForLaunchedWindow([open], async () => [], isChrome, { waitForChange: async () => [shown, fresh], timeoutMs: 4000, acceptTitleChange: true });
+    expect(win?.handle).toBe(201);
+  });
+
+  it('a title change of another app, or of a minimized window, is not the launch', async () => {
+    const other = w({ processId: 5, processName: 'notepad', title: 'a', handle: 5 });
+    const before = [open, other];
+    const win = await waitForLaunchedWindow(before, async () => [], isChrome, {
+      waitForChange: async () => [{ ...open, isMinimized: true, title: 'x' }, { ...other, title: 'b' }], timeoutMs: 200, intervalMs: 50, acceptTitleChange: true,
+    });
+    expect(win).toBeNull();
+  });
+
+  it('without the option a title change alone is not an arrival (timeout, as before)', async () => {
+    const win = await waitForLaunchedWindow([open], async () => [], isChrome, { waitForChange: async () => [shown], timeoutMs: 200, intervalMs: 50 });
+    expect(win?.handle).toBe(200); // only the end-of-budget "best existing match"
+  });
+});

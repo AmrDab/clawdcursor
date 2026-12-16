@@ -1573,7 +1573,11 @@ export class WindowsAdapter implements PlatformAdapter {
     if (opts?.viaLauncher && app.identity.processNames.size === 0) return {};
     // Through a launcher (open_file), the Start-Process that succeeded is explorer.exe's: it says nothing about the
     // file. Only a process begun by this launch counts there — never an older one of the same name.
-    const direct = await this.findLaunchedWindow(app, windowsBefore, 4_000, { since: launchedAt, started: opts?.viaLauncher ? undefined : started });
+    const direct = await this.findLaunchedWindow(app, windowsBefore, 4_000, {
+      since: launchedAt, started: opts?.viaLauncher ? undefined : started,
+      // A web page given to a browser that is already open arrives as a tab of its window: that window's title changing is the launch.
+      acceptTitleChange: !opts?.viaLauncher && !opts?.alwaysNewInstance && /^https?:\/\//i.test(opts?.url ?? ''),
+    });
     if (direct.title || direct.pid) return this.foregroundLaunched(via('start-process', direct));
     if (opts?.noStartMenuFallback || opts?.viaLauncher) return direct; // {} — caller verifies (open_file)
 
@@ -1682,7 +1686,7 @@ export class WindowsAdapter implements PlatformAdapter {
     app: AppWindows,
     windowsBefore: readonly WindowInfo[],
     timeoutMs?: number,
-    launch?: { since?: number; started?: boolean | Promise<boolean | undefined>; activatedPid?: number },
+    launch?: { since?: number; started?: boolean | Promise<boolean | undefined>; activatedPid?: number; acceptTitleChange?: boolean },
   ): Promise<LaunchResult> {
     // The activation manager named the process it started: its window (or the frame window that hosts it) is the app's, whatever
     // its identity says, as well as the windows the identity names.
@@ -1698,6 +1702,7 @@ export class WindowsAdapter implements PlatformAdapter {
       owns,
       {
         ...(timeoutMs ? { timeoutMs } : {}),
+        ...(launch?.acceptTitleChange ? { acceptTitleChange: true } : {}),
         // The wait runs in the bridge, which reads the window list every 40 ms and answers when it changes (launch-poll.ts).
         // A bridge that does not know the command, or fails, is read the old way for this tick (after a pause: no hot loop).
         waitForChange: async (known, maxMs) => {
