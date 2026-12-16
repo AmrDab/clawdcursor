@@ -15,6 +15,9 @@ import { createHandoff, sweepStaleHandoffs } from './handoff';
 import { VoiceSession } from './session';
 import { defaultSetupDeps, ensureVoiceModels, ensureVoicePackages, unsupportedReason, type SetupDeps } from './setup';
 
+/** Half a second of silence at the model's 16 kHz. */
+const WARMUP_SAMPLES = 8000;
+
 export interface VoiceOptions { agent?: string; hotkey?: string; saveAudio?: string; yes?: boolean;
   /** false (--no-instant): every request goes to the agent. */
   instant?: boolean }
@@ -24,12 +27,18 @@ export interface VoiceDeps {
   setup: SetupDeps;
   detect: { claude(): Promise<CliStatus>; codex(): Promise<CliStatus> };
   /** Load the native pieces (after setup). */
-  load(dataDir: string, hotkey: string, modelsFor: ReturnType<typeof modelPaths>): { hook: Hook; newMic(): Mic; recognizer: Recognizer };
+  load(dataDir: string, hotkey: string, modelsFor: ReturnType<typeof modelPaths>): { hook: Hook; newMic(): Mic; recognizer: Promise<Recognizer> };
   /** The one clawdcursor server both the instant commands and the agent use (bridge.ts); `runId` is its CLAWDCURSOR_RUN_ID. */
   startServer(ctx: CoreContext, runId: string): Promise<Bridge>;
   newAgent(which: 'claude' | 'codex', cli: CliStatus & { exe: string }, ctx: CoreContext, server: { url: string; token: string; runId: string }): VoiceAgent;
   /** Resolves when the person quits (Ctrl+C). */
   untilQuit(shutdown: () => void): Promise<void>;
+}
+
+/** How realtime starts its clawdcursor: core's PowerShell bridge stops after 10 idle minutes and the next call pays a cold start of seconds, so it is kept for a day. */
+export function realtimeEntry(ctx: CoreContext, runId: string) {
+  const e = mcpEntry({ node: ctx.node, coreEntry: ctx.coreEntry, runId });
+  return { ...e, env: { ...e.env, CLAWD_BRIDGE_IDLE_MS: '86400000' } };
 }
 
 const REAL: Omit<VoiceDeps, 'setup'> = {
@@ -38,7 +47,7 @@ const REAL: Omit<VoiceDeps, 'setup'> = {
     const req = depsRequire(dataDir);
     return { hook: createHook(req, hotkey), newMic: createMicFactory(req), recognizer: createRecognizer(req, models) };
   },
-  startServer: async (ctx, runId) => startBridge(await connectUpstream(mcpEntry({ node: ctx.node, coreEntry: ctx.coreEntry, runId }))),
+  startServer: async (ctx, runId) => startBridge(await connectUpstream(realtimeEntry(ctx, runId))),
   newAgent: (which, cli, ctx, server) => createAgent(which, { cli, node: ctx.node, coreEntry: ctx.coreEntry, server }),
   untilQuit(shutdown) {
     return new Promise(resolve => {
@@ -69,44 +78,102 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
   const md = await ensureVoiceModels(setup, opts.yes === true);
   if (md !== 'ready') return { exitCode: md };
 
-  let session: VoiceSession;
-  let agent: VoiceAgent | null = null;
-  let bridge: Bridge | null = null;
-  let note: string | undefined;
-  let warm: Promise<{ ok: boolean; note?: string }> = Promise.resolve({ ok: true });
+  // One clawdcursor server for both ways in, the speech model and the agent all load in the background, in parallel. Ready
+  // is printed as soon as the hook and the microphone are live: what is said before the rest is up waits for what it needs.
+  const runId = `voice-${Date.now()}`;
+  const serverP = d.startServer(ctx, runId);
+  let server: Bridge | null = null;
+  serverP.then(b => { server = b; }, () => { /* reported by fatal() */ });
+  let native: ReturnType<VoiceDeps['load']>;
   try {
-    out('Starting clawdcursor, the agent and the speech model ...');
-    // One clawdcursor server for both ways in. Its process starts now and boots while this one loads the model (which blocks
-    // it for seconds); it is waited for only right before the agent, which needs its address, and the instant commands
-    // (the session is made after that) use it.
-    const runId = `voice-${Date.now()}`;
-    const serverP = d.startServer(ctx, runId);
-    serverP.then(b => { bridge = b; }, () => { /* reported below */ });
-    let native: ReturnType<VoiceDeps['load']>;
-    try { native = d.load(ctx.dataDir, describeSpec(hotkey), modelPaths(ctx.dataDir)); }
-    catch (e) { await serverP.catch(() => undefined); throw e; }   // so that the catch below can stop it
-    let server: Bridge;
-    try { server = await serverP; } catch (e) { throw new Error(`clawdcursor did not start: ${(e as Error).message}`); }
-    bridge = server;
-    agent = d.newAgent(picked.agent, picked.cli, ctx, { url: server.url, token: server.token, runId });
-    warm = agent.warm?.() ?? Promise.resolve({ ok: true });
-    sweepStaleHandoffs(ctx.dataDir);
-    session = new VoiceSession({ ...native, agent, out, saveAudio: opts.saveAudio,
-      instant: opts.instant === false ? undefined : server.caller, certainty: server.certainty, handoff: createHandoff(ctx.dataDir, agent.runId) });
-    const warmed = await warm;
-    if (!warmed.ok) { session.shutdown(); await server.close(); return fail(`Could not start ${picked.agent}: ${warmed.note ?? 'it exited'}`); }
-    session.start();   // the hotkey is live only now: Ready means the model and the agent are both up
-    note = warmed.note;
+    native = d.load(ctx.dataDir, describeSpec(hotkey), modelPaths(ctx.dataDir));
   } catch (e) {
-    agent?.close();
-    await bridge?.close();
+    await serverP.then(b => b.close(), () => undefined);
+    return fail(`Could not start voice: ${(e as Error).message}${setup.platform === 'darwin' ? ' (macOS: allow the Microphone and Input Monitoring for your terminal; see docs/realtime.md.)' : ''}`);
+  }
+
+  let agent: VoiceAgent | null = null;
+  let modelUp = false;
+  let agentUp = false;
+  const said = new Set<string>();
+  const once = (key: string, line: string) => { if (!said.has(key)) { said.add(key); out(line); } };
+
+  const modelP = native.recognizer.then(r => { modelUp = true; return r; }, (e: Error) => { throw new Error(`Could not load the speech model: ${e.message}`); });
+  // One decode of half a second of silence, so the first real request runs at full speed (the first decode is slower). It does
+  // not delay Ready; a real recording waits for it only if it is already running.
+  const warmedUp = modelP.then(r => r.transcribe(new Float32Array(WARMUP_SAMPLES))).then(() => undefined, () => undefined);
+  const agentP = serverP.then(async s => {
+    const a = d.newAgent(picked.agent, picked.cli, ctx, { url: s.url, token: s.token, runId });
+    agent = a;
+    const w = await (a.warm?.() ?? Promise.resolve({ ok: true } as { ok: boolean; note?: string }));
+    if (!w.ok) throw new Error(`Could not start ${picked.agent}: ${w.note ?? 'it exited'}`);
+    agentUp = true;
+    if (w.note) out(`(${w.note})`);
+    return a;
+  }, (e: Error) => { throw new Error(`clawdcursor did not start: ${e.message}`); });
+
+  let finish: (code: number) => void = () => {};
+  const failed = new Promise<number>(r => { finish = r; });
+  let stopping = false;
+  let session: VoiceSession | null = null;
+  const fatal = (e: Error) => {
+    if (stopping) return;
+    stopping = true;
+    out(e.message);
+    if (session?.busy()) out('What you said meanwhile was discarded.');
+    session?.shutdown();
+    void serverP.then(b => b.close(), () => undefined);
+    finish(1);
+  };
+  modelP.catch(fatal);
+  agentP.catch(fatal);
+
+  // What the session sees: each waits for what it needs, says so once, and keeps its order (the session is one request at a time).
+  const recognizer: Recognizer = {
+    async transcribe(samples) {
+      if (!modelUp) once('model', 'Still loading the speech model ...');
+      const r = await modelP;
+      await warmedUp;
+      return r.transcribe(samples);
+    },
+  };
+  const lazyAgent: VoiceAgent = {
+    followUps: picked.agent === 'claude',
+    runId,
+    async send(text) {
+      if (!agentUp) once('server', 'Still starting clawdcursor ...');
+      try { return await (await agentP).send(text); } catch (e) { return { ok: false, text: (e as Error).message }; }
+    },
+    abort() { agent?.abort(); },
+    close() { agent?.close(); },
+  };
+  const instant = opts.instant === false ? undefined : {
+    async call(tool: string, args: Record<string, unknown>) {
+      if (!server) once('server', 'Still starting clawdcursor ...');
+      return (await serverP).caller.call(tool, args);
+    },
+  };
+  const certainty = { reset: () => (server as Bridge | null)?.certainty.reset(), describe: () => (server as Bridge | null)?.certainty.describe() ?? '' };
+
+  try {
+    sweepStaleHandoffs(ctx.dataDir);
+    session = new VoiceSession({ hook: native.hook, newMic: native.newMic, recognizer, agent: lazyAgent, out, saveAudio: opts.saveAudio,
+      instant, certainty, handoff: createHandoff(ctx.dataDir, runId) });
+    session.start();
+  } catch (e) {
+    stopping = true;
+    await serverP.then(b => b.close(), () => undefined);
     return fail(`Could not start voice: ${(e as Error).message}${setup.platform === 'darwin' ? ' (macOS: allow the Microphone and Input Monitoring for your terminal; see docs/realtime.md.)' : ''}`);
   }
 
   const label = describeHotkey(hotkey, setup.platform);
-  out(`Ready (${picked.agent}${agent.followUps ? '' : ', one run per request'}): hold ${label} to talk, release to send. Escape while held, or saying "stop", cancels. Ctrl+C to quit.${note ? ` (${note})` : ''}`);
-  await d.untilQuit(() => { session.shutdown(); void bridge?.close(); });
-  return { exitCode: 0 };
+  out(`Ready (${picked.agent}${lazyAgent.followUps ? '' : ', one run per request'}): hold ${label} to talk, release to send. Escape while held, or saying "stop", cancels. Ctrl+C to quit.`);
+  const sess = session;
+  const code = await Promise.race([
+    d.untilQuit(() => { stopping = true; sess.shutdown(); void serverP.then(b => b.close(), () => undefined); }).then(() => 0),
+    failed,
+  ]);
+  return { exitCode: code };
 }
 
 /** The hotkey as a string `parseHotkey` reads back (the hook parses it again against its own key table). */

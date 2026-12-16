@@ -32,6 +32,8 @@ const WINDOWS = /^(?:open_app|focus|focus_window|open_url|open_file|navigate|nav
 const FAILED = /\[(?:failed|refused)\b|^\s*(?:error|failed)\b/im;
 const NOT_VERIFIED = /NOT verified|\[unverified\b/;
 const READ_BACK = /read back ✓|\bVERIFIED:|— verified \d+ check|\[confirmed\b/;
+/** open_app's success, as core words it (tools/orchestration.ts): the window it found is named. startedNoWindowText and notConfirmedText do not match. */
+const OPENED_WITH_WINDOW = /(?:^|\n)Opened ".*" \(pid=\d+, window="/;
 const WINDOW_OK = /window=|Focused matching window|in front|foreground|Maximized|Minimized|Close request posted|\bclosed\b/i;
 
 export interface CallInfo { tool: string; args?: Record<string, unknown> }
@@ -51,7 +53,9 @@ export function scoreStep(c: CallInfo, text: string, isError: boolean): 'look' |
   if (PIXEL.test(n) || /Opaque area/i.test(text)) return { score: SCORE.pixel, why: 'pixel drawing, not checked' };
   const verified = READ_BACK.test(text) && !NOT_VERIFIED.test(text);
   if (KEYS.test(n)) return verified ? { score: SCORE.keysReadBack, why: 'typed, read back' } : { score: SCORE.unverified, why: 'keys, not read back' };
-  if (WINDOWS.test(n)) return WINDOW_OK.test(text) && !NOT_VERIFIED.test(text) ? { score: SCORE.windowFront, why: 'window confirmed' } : { score: SCORE.unverified, why: 'window not confirmed' };
+  // The `[unverified]` result line core appends to every act with no read-back is not a doubt about the window: only core's own
+  // "NOT verified" wording is. (It used to veto a confirmed open_app.)
+  if (WINDOWS.test(n)) return (n === 'open_app' ? OPENED_WITH_WINDOW.test(text) : WINDOW_OK.test(text)) && !/NOT verified/.test(text) ? { score: SCORE.windowFront, why: 'window confirmed' } : { score: SCORE.unverified, why: 'window not confirmed' };
   if (n === 'scroll') return { score: SCORE.unverified, why: 'scrolled, not checked' };
   return verified ? { score: SCORE.readBack, why: 'read back' } : { score: SCORE.unverified, why: 'by name, not verified' };
 }

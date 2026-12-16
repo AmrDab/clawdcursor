@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { CliStatus } from '../src/detect';
 import type { VoiceAgent } from '../src/voice/agent';
-import { runVoice, type VoiceDeps } from '../src/voice/run';
+import { realtimeEntry, runVoice, type VoiceDeps } from '../src/voice/run';
 import { VOICE_PACKAGES, depsDir, type SetupDeps } from '../src/voice/setup';
 import { modelPaths } from '../src/voice/models';
 
@@ -13,7 +13,7 @@ const cli = (id: 'claude' | 'codex', ok = true): CliStatus => ok
   ? { id, exe: `/bin/${id}`, version: '1', signedIn: true, detail: null, fix: null }
   : { id, exe: null, version: null, signedIn: null, detail: null, fix: `${id} missing` };
 
-function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: boolean; ready?: boolean; isTTY?: boolean; warm?: () => Promise<{ ok: boolean; note?: string }> } = {}) {
+function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: boolean; ready?: boolean; isTTY?: boolean; model?: Promise<{ transcribe(s: Float32Array): Promise<string> }>; server?: Promise<unknown>; hold?: boolean; warm?: () => Promise<{ ok: boolean; note?: string }> } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-run-'));
   if (o.ready !== false) {
     for (const [p, v] of Object.entries(VOICE_PACKAGES)) {
@@ -31,23 +31,28 @@ function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: bo
     isTTY: o.isTTY ?? false, dataDir, platform: o.platform ?? 'win32', arch: o.arch ?? 'x64', out: l => lines.push(l),
     ask: async () => false, npm: async () => 1, fetch: (async () => { throw new Error('no network'); }) as never,
   };
-  const agent: VoiceAgent = { followUps: true, ...(o.warm ? { warm: () => { events.push('agent warm'); return o.warm!(); } } : {}), send: async () => ({ ok: true, text: 'ok' }), abort() {}, close: () => events.push('agent closed') };
+  const sent: string[] = [];
+  const agent: VoiceAgent = { followUps: true, ...(o.warm ? { warm: () => { events.push('agent warm'); return o.warm!(); } } : {}), send: async (t: string) => { sent.push(t); return { ok: true, text: 'ok' }; }, abort() {}, close: () => events.push('agent closed') };
   let quit: () => void = () => {};
+  const keys: { onKey: (e: string) => void; onChunk: ((s: Float32Array) => void) | null } = { onKey: () => {}, onChunk: null };
   const load = vi.fn((_d: string, hotkey: string) => {
     events.push(`load ${hotkey}`);
-    return { hook: { start: () => events.push('hook start'), stop: () => events.push('hook stop') }, newMic: () => ({ start() {}, stop() {} }), recognizer: { transcribe: async () => '' } };
+    return { hook: { start: (cb: (e: string) => void) => { keys.onKey = cb; events.push('hook start'); }, stop: () => events.push('hook stop') },
+      newMic: () => ({ start(cb: (s: Float32Array) => void) { keys.onChunk = cb; }, stop() {} }), recognizer: o.model ?? Promise.resolve({ transcribe: async () => '' }) };
   });
   const closed = { bridge: 0 };
   const bridge = { url: 'http://127.0.0.1:1/mcp', token: 't', caller: { call: async () => ({ ok: true, text: '' }) }, certainty: { reset() {}, describe: () => '' }, close: async () => { closed.bridge++; events.push('bridge closed'); } };
-  const startServer = vi.fn(async (_c: unknown, _runId: string) => { events.push('server'); return bridge; });
+  const callsMade: [string, unknown][] = [];
+  bridge.caller.call = async (t: string, a: unknown) => { callsMade.push([t, a]); return { ok: true, text: 'x' }; };
+  const startServer = vi.fn(async (_c: unknown, _runId: string) => { events.push('server'); await o.server; return bridge; });
   const newAgent = vi.fn((which: string) => { events.push(`agent ${which}`); return agent; });
   const deps: Partial<VoiceDeps> = {
     setup,
     detect: { claude: async () => cli('claude', o.claude ?? true), codex: async () => cli('codex', o.codex ?? false) },
     load: load as never, newAgent: newAgent as never, startServer: startServer as never,
-    untilQuit: shutdown => new Promise(resolve => { quit = () => { shutdown(); resolve(); }; setImmediate(() => quit()); }),
+    untilQuit: shutdown => new Promise(resolve => { quit = () => { shutdown(); resolve(); }; if (!o.hold) setImmediate(() => quit()); }),
   };
-  return { dataDir, lines, events, deps, load, newAgent, startServer, bridge, closed, cleanup: () => fs.rmSync(dataDir, { recursive: true, force: true }) };
+  return { dataDir, lines, events, deps, load, newAgent, startServer, bridge, closed, sent, keys, callsMade, quit: () => quit(), cleanup: () => fs.rmSync(dataDir, { recursive: true, force: true }) };
 }
 
 describe('clawdcursor realtime', () => {
@@ -59,29 +64,111 @@ describe('clawdcursor realtime', () => {
     expect(ready).toHaveLength(1);
     expect(ready[0]).toMatch(/hold Ctrl\+Win to talk, release to send/);
     expect(ready[0]).toMatch(/Ctrl\+C to quit/);
-    expect(r.events).toEqual(['server', 'load ctrl+meta', 'agent claude', 'hook start', 'hook stop', 'agent closed', 'bridge closed']);
+    expect(r.events).toEqual(['server', 'load ctrl+meta', 'hook start', 'agent claude', 'hook stop', 'agent closed', 'bridge closed']);
     r.cleanup();
   });
-  it('starts the server before the model loads and the agent after it, and prints Ready only once the agent is up and the hotkey is live', async () => {
-    let up!: (r: { ok: boolean }) => void;
-    const r = rig({ warm: () => new Promise(res => { up = res; }) });
+  it('Ready needs only the hook and the microphone: it is printed while the model, the server and the agent are still loading', async () => {
+    let model!: (r: { transcribe(s: Float32Array): Promise<string> }) => void;
+    let server!: () => void;
+    const r = rig({ hold: true, model: new Promise(res => { model = res; }), server: new Promise<void>(res => { server = res; }), warm: () => new Promise(() => {}) });
     const done = runVoice({}, ctx(r.dataDir), r.deps);
-    await new Promise(res => setTimeout(res, 20));
-    expect(r.events).toEqual(['server', 'load ctrl+meta', 'agent claude', 'agent warm']);   // the server first, the model next, the agent once the server is up
-    expect(r.lines.some(l => l.startsWith('Ready'))).toBe(false);
-    expect(r.events).not.toContain('hook start');
-    up({ ok: true });
-    await done;
-    expect(r.events.indexOf('hook start')).toBeGreaterThan(r.events.indexOf('agent warm'));
+    await new Promise(res => setTimeout(res, 30));
     expect(r.lines.filter(l => l.startsWith('Ready'))).toHaveLength(1);
+    expect(r.lines.find(l => l.startsWith('Ready'))).not.toMatch(/loading|starting/i);
+    expect(r.events).toEqual(['server', 'load ctrl+meta', 'hook start']);   // the server process is spawned first; no agent yet
+    model({ transcribe: async () => '' }); server();
+    await new Promise(res => setTimeout(res, 10));
+    expect(r.events).toContain('agent claude');
+    r.quit();
+    expect((await done).exitCode).toBe(0);
     r.cleanup();
   });
-  it('an agent that cannot start fails voice without a Ready line, and is closed', async () => {
-    const r = rig({ warm: async () => ({ ok: false, note: 'the clawdcursor MCP server did not connect (failed)' }) });
-    expect((await runVoice({}, ctx(r.dataDir), r.deps)).exitCode).toBe(1);
-    expect(r.lines.join('\n')).toMatch(/Could not start claude: the clawdcursor MCP server did not connect/);
-    expect(r.lines.some(l => l.startsWith('Ready'))).toBe(false);
-    expect(r.events).toContain('agent closed');
+  const speak = async (r: ReturnType<typeof rig>) => {
+    r.keys.onKey('down'); r.keys.onChunk!(new Float32Array(16000).fill(0.1)); r.keys.onKey('up');
+    await new Promise(res => setTimeout(res, 400));
+  };
+  it('a recording that ends before the model is loaded waits (saying so once), then is transcribed', async () => {
+    let model!: (r: { transcribe(s: Float32Array): Promise<string> }) => void;
+    const r = rig({ hold: true, model: new Promise(res => { model = res; }) });
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await new Promise(res => setTimeout(res, 30));
+    await speak(r);
+    expect(r.lines.filter(l => l === 'Still loading the speech model ...')).toHaveLength(1);
+    expect(r.lines.some(l => l.startsWith('You:'))).toBe(false);
+    model({ transcribe: async () => 'draw a clock' });
+    await new Promise(res => setTimeout(res, 30));
+    expect(r.lines.some(l => /^You: draw a clock/.test(l))).toBe(true);
+    expect(r.sent).toEqual(['draw a clock']);
+    r.quit(); await done; r.cleanup();
+  });
+  it('a transcript waits for the server and the agent, saying so once; the order of requests is kept', async () => {
+    const texts = ['draw a clock', 'write a poem'];
+    let server!: () => void;
+    const r = rig({ hold: true, model: Promise.resolve({ transcribe: async (s: Float32Array) => (s.length === 8000 ? '' : texts.shift() ?? '') }), server: new Promise<void>(res => { server = res; }) });
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await new Promise(res => setTimeout(res, 30));
+    await speak(r); await speak(r);
+    expect(r.lines.filter(l => l === 'Still starting clawdcursor ...')).toHaveLength(1);
+    expect(r.sent).toEqual([]);
+    server();
+    await new Promise(res => setTimeout(res, 30));
+    expect(r.sent).toEqual(['draw a clock', 'write a poem']);
+    r.quit(); await done; r.cleanup();
+  });
+  it('an instant command needs only the server, not the agent', async () => {
+    const r = rig({ hold: true, model: Promise.resolve({ transcribe: async () => 'open paint' }), warm: () => new Promise(() => {}) });
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await new Promise(res => setTimeout(res, 30));
+    await speak(r);
+    expect(r.callsMade).toEqual([['window', { action: 'open_app', name: 'paint' }]]);
+    expect(r.sent).toEqual([]);
+    expect(r.lines.some(l => /\(instant\): Opened Paint\./.test(l))).toBe(true);
+    r.quit(); await done; r.cleanup();
+  });
+  it('an instant command waits for a server that is not up yet', async () => {
+    let server!: () => void;
+    const r = rig({ hold: true, model: Promise.resolve({ transcribe: async () => 'scroll down' }), server: new Promise<void>(res => { server = res; }) });
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await new Promise(res => setTimeout(res, 30));
+    await speak(r);
+    expect(r.lines).toContain('Still starting clawdcursor ...');
+    expect(r.callsMade).toEqual([]);
+    server();
+    await new Promise(res => setTimeout(res, 30));
+    expect(r.callsMade).toEqual([['computer', { action: 'scroll', direction: 'down' }]]);
+    r.quit(); await done; r.cleanup();
+  });
+  it('an agent that cannot start, after Ready: the reason, exit 1, everything closed', async () => {
+    const r = rig({ hold: true, warm: async () => ({ ok: false, note: 'claude exited' }) });
+    const code = (await runVoice({}, ctx(r.dataDir), r.deps)).exitCode;
+    expect(code).toBe(1);
+    expect(r.lines.findIndex(l => l.startsWith('Ready'))).toBeGreaterThanOrEqual(0);
+    expect(r.lines.join('\n')).toMatch(/Could not start claude: claude exited/);
+    expect(r.events).toContain('hook stop');
+    expect(r.closed.bridge).toBe(1);
+    r.cleanup();
+  });
+  it('a model that fails to load, after Ready: the reason, exit 1; what was said meanwhile is discarded', async () => {
+    let fail!: (e: Error) => void;
+    const r = rig({ hold: true, model: new Promise((_, rej) => { fail = rej; }) });
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await new Promise(res => setTimeout(res, 30));
+    r.keys.onKey('down'); r.keys.onChunk!(new Float32Array(16000).fill(0.1));   // still holding
+    fail(new Error('boom'));
+    expect((await done).exitCode).toBe(1);
+    expect(r.lines.join('\n')).toMatch(/Could not load the speech model: boom/);
+    expect(r.lines).toContain('What you said meanwhile was discarded.');
+    expect(r.closed.bridge).toBe(1);
+    r.cleanup();
+  });
+  it('a server that cannot start, after Ready: the reason, exit 1', async () => {
+    const r = rig({ hold: true });
+    r.deps.startServer = (async () => { throw new Error('spawn failed'); }) as never;
+    const res = await runVoice({}, ctx(r.dataDir), r.deps);
+    expect(res.exitCode).toBe(1);
+    expect(r.lines.join('\n')).toMatch(/clawdcursor did not start: spawn failed/);
+    expect(r.events).toContain('hook stop');
+    expect(r.newAgent).not.toHaveBeenCalled();
     r.cleanup();
   });
   it('--hotkey is used; the macOS default is Ctrl+Option+Space', async () => {
@@ -146,37 +233,35 @@ describe('clawdcursor realtime', () => {
     expect(r.startServer).toHaveBeenCalledTimes(1);
     r.cleanup();
   });
-  it('the server is stopped when the agent cannot start', async () => {
-    const r = rig({ warm: async () => ({ ok: false, note: 'claude exited' }) });
-    expect((await runVoice({}, ctx(r.dataDir), r.deps)).exitCode).toBe(1);
-    expect(r.closed.bridge).toBe(1);
-    r.cleanup();
+
+  it('clawdcursor is started with its PowerShell bridge kept for a day, and with the run id', () => {
+    const e = realtimeEntry(ctx('/d'), 'voice-5');
+    expect(e.env).toEqual({ CLAWDCURSOR_RUN_ID: 'voice-5', CLAWD_BRIDGE_IDLE_MS: '86400000' });
+    expect(e.args).toEqual(['/c/cli.js', 'mcp', '--compact']);
   });
-  it('the model load does not wait for the server: it is waited for only before the agent', async () => {
-    const r = rig();
-    let up!: () => void;
-    r.deps.startServer = (async () => { r.events.push('server'); await new Promise<void>(res => { up = res; }); return r.bridge; }) as never;
+  it('warms the model with half a second of silence once it is loaded, without delaying Ready', async () => {
+    const calls: number[] = [];
+    const r = rig({ hold: true, model: Promise.resolve({ transcribe: async (s: Float32Array) => { calls.push(s.length); return ''; } }) });
     const done = runVoice({}, ctx(r.dataDir), r.deps);
-    await new Promise(res => setTimeout(res, 20));
-    expect(r.events).toEqual(['server', 'load ctrl+meta']);   // loaded while the server is still starting; no agent yet
-    up();
-    await done;
-    expect(r.events.slice(0, 3)).toEqual(['server', 'load ctrl+meta', 'agent claude']);
-    r.cleanup();
+    await new Promise(res => setTimeout(res, 30));
+    expect(calls).toEqual([8000]);
+    expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true);
+    r.quit(); await done; r.cleanup();
   });
-  it('a model that fails to load stops the server', async () => {
-    const r = rig();
-    r.deps.load = (() => { throw new Error('bad model'); }) as never;
-    expect((await runVoice({}, ctx(r.dataDir), r.deps)).exitCode).toBe(1);
-    expect(r.closed.bridge).toBe(1);
-    r.cleanup();
-  });
-  it('a server that cannot start is a clear failure and no agent is started', async () => {
-    const r = rig();
-    r.deps.startServer = async () => { throw new Error('spawn failed'); };
-    expect((await runVoice({}, ctx(r.dataDir), r.deps)).exitCode).toBe(1);
-    expect(r.lines.join('\n')).toMatch(/clawdcursor did not start: spawn failed/);
-    expect(r.newAgent).not.toHaveBeenCalled();
-    r.cleanup();
+  it('a recording made during the warm-up waits for it, then is transcribed', async () => {
+    let release!: () => void;
+    let n = 0;
+    const model = { transcribe: async () => { if (n++ === 0) await new Promise<void>(res => { release = res; }); return 'draw a clock'; } };
+    const r = rig({ hold: true, model: Promise.resolve(model) });
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await new Promise(res => setTimeout(res, 30));
+    r.keys.onKey('down'); r.keys.onChunk!(new Float32Array(16000).fill(0.1)); r.keys.onKey('up');
+    await new Promise(res => setTimeout(res, 400));
+    expect(r.sent).toEqual([]);                  // the warm-up is still running
+    expect(r.lines).not.toContain('Still loading the speech model ...');   // the model is loaded: not that message
+    release();
+    await new Promise(res => setTimeout(res, 30));
+    expect(r.sent).toEqual(['draw a clock']);
+    r.quit(); await done; r.cleanup();
   });
 });

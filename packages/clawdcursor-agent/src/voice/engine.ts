@@ -23,8 +23,12 @@ interface DecibriModule { Microphone: new (o: Record<string, unknown>) => MicStr
 interface MicStream { on(ev: string, fn: (...a: any[]) => void): unknown; stop(): void }
 interface UiohookModule { uIOhook: { on(ev: string, fn: (e: any) => void): unknown; removeAllListeners(ev?: string): unknown; start(): void; stop(): void; keyTap(key: number, modifiers?: number[]): void }; UiohookKey: KeyMap }
 interface SherpaModule {
-  OfflineRecognizer: new (c: unknown) => { createStream(): { acceptWaveform(w: { sampleRate: number; samples: Float32Array }): void }; decodeAsync(s: unknown): Promise<{ text: string }> };
+  OfflineRecognizer: (new (c: unknown) => SherpaRecognizer) & {
+    /** Loads the model on the native thread pool, without blocking the event loop (sherpa-onnx-node 2.0.4: non-streaming-asr.js). */
+    createAsync?(c: unknown): Promise<SherpaRecognizer>;
+  };
 }
+interface SherpaRecognizer { createStream(): { acceptWaveform(w: { sampleRate: number; samples: Float32Array }): void }; decodeAsync(s: unknown): Promise<{ text: string }> }
 
 export type Requirer = (id: string) => unknown;
 export function depsRequire(dataDir: string): Requirer {
@@ -82,15 +86,23 @@ export function recognizerThreads(cores: number = os.availableParallelism()): nu
   return Math.max(1, Math.min(4, cores - 1));
 }
 
-export function createRecognizer(req: Requirer, m: ModelPaths, threads: number = recognizerThreads()): Recognizer {
+/**
+ * Load the speech model without blocking the event loop (the hotkey, the microphone and the pill stay live while it loads).
+ * Falls back to the blocking constructor, after yielding a tick so that what is already queued runs first, for a build
+ * of sherpa-onnx-node that has no createAsync.
+ */
+export async function createRecognizer(req: Requirer, m: ModelPaths, threads: number = recognizerThreads()): Promise<Recognizer> {
   const sherpa = req('sherpa-onnx-node') as SherpaModule;
-  const recognizer = new sherpa.OfflineRecognizer({
+  const config = {
     featConfig: { sampleRate: SAMPLE_RATE, featureDim: 80 },
     modelConfig: {
       transducer: { encoder: m.encoder, decoder: m.decoder, joiner: m.joiner },
       tokens: m.tokens, numThreads: threads, provider: 'cpu', debug: 0, modelType: 'nemo_transducer',
     },
-  });
+  };
+  let recognizer: SherpaRecognizer;
+  if (sherpa.OfflineRecognizer.createAsync) recognizer = await sherpa.OfflineRecognizer.createAsync(config);
+  else { await new Promise(r => setImmediate(r)); recognizer = new sherpa.OfflineRecognizer(config); }
   return {
     async transcribe(samples) {
       if (!samples.length) return '';

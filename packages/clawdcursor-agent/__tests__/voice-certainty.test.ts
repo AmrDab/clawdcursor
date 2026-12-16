@@ -52,6 +52,45 @@ describe('scoreStep: the table', () => {
   });
 });
 
+describe('open_app, with the text exactly as core builds it', () => {
+  // quoteScreenText(s) is `"${s}"` with quotes and newlines in s turned into ' (core/untrusted-screen-content.ts); every
+  // success with no read-back gets the result line [unverified] appended (surface/mcp-server.ts, result-codes.ts).
+  const quote = (t: string) => `"${t.replace(/["\r\n]+/g, "'")}"`;
+  const opened = (name: string, title: string, via = '') => `Opened "${name}" (pid=4242, window=${quote(title)})${via}`;
+  const withLine = (t: string) => `${t}\n[unverified]`;
+  const open = (text: string, isError = false) => scoreStep({ tool: 'window', args: { action: 'open_app', name: 'notepad' } }, text, isError);
+
+  it('the real success, with the [unverified] line core appends, is 90 window confirmed', () => {
+    expect(open(withLine(opened('notepad', 'Untitled - Notepad')))).toEqual({ score: 90, why: 'window confirmed' });
+  });
+  it('without the line, with a guide hint after it, and through the Start menu: still 90', () => {
+    expect(open(opened('Paint', 'Untitled - Paint'))).toMatchObject({ score: 90 });
+    expect(open(withLine(opened('Paint', 'Untitled - Paint') + '\nGuide: use name-based actions'))).toMatchObject({ score: 90 });
+    expect(open(withLine(opened('mspaint', 'Untitled - Paint', ' (opened through the Start menu after the first route showed no window in 4 s)')))).toMatchObject({ score: 90 });
+  });
+  it('a title with quotes or a newline is quoted the way core does', () => {
+    expect(open(withLine(opened('word', 'Say "hi"\nthere - Word')))).toMatchObject({ score: 90 });
+  });
+  it('a started process with no window yet stays at 70', () => {
+    const t = 'Started "outlook" (outlook.exe, pid=77) but its window isn\'t up yet — some apps take a minute. Do not launch it again; wait, then window {"action":"focus","processName":"outlook"}.';
+    expect(open(withLine(t))).toEqual({ score: 70, why: 'window not confirmed' });
+    const h = 'Outlook was handed off to the running outlook.exe, pid=77, which has no window up yet — some apps take a minute. Do not launch it again; wait, then window {"action":"focus","processName":"outlook"}.';
+    expect(open(withLine(h))).toMatchObject({ score: 70 });
+  });
+  it('not confirmed (core marks it an error) is 0', () => {
+    const t = 'Could not confirm "x" opened — no window appeared and no process of it was found. If it is slow to start, wait, then window {"action":"focus","processName":"x"}; do not act on it before that succeeds.';
+    expect(open(t, true)).toEqual({ score: 0, why: 'failed' });
+  });
+  it('a window title that says [unverified] does not lower it', () => {
+    expect(open(withLine(opened('x', 'notes [unverified]')))).toMatchObject({ score: 90 });
+  });
+  it('through the Certainty tracker an open_app is 90, not "not checked"', () => {
+    const x = new Certainty();
+    expect(x.record({ tool: 'window', args: { action: 'open_app', name: 'notepad' } }, withLine(opened('notepad', 'Untitled - Notepad')), false)).toBe('certainty: 90% (window confirmed)');
+    expect(x.describe()).toBe('certainty 90%');
+  });
+});
+
 describe('Certainty: runs of unchecked steps', () => {
   const c = () => new Certainty();
   const click = (x: Certainty) => x.record({ tool: 'computer', args: { action: 'click' } }, 'Clicked', false);
