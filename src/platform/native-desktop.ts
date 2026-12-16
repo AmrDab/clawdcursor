@@ -56,6 +56,8 @@ const KEY_MAP: Record<string, Key> = {
   'F1': Key.F1, 'F2': Key.F2, 'F3': Key.F3, 'F4': Key.F4,
   'F5': Key.F5, 'F6': Key.F6, 'F7': Key.F7, 'F8': Key.F8,
   'F9': Key.F9, 'F10': Key.F10, 'F11': Key.F11, 'F12': Key.F12,
+  'AudioPlay': Key.AudioPlay, 'AudioNext': Key.AudioNext, 'AudioPrev': Key.AudioPrev,
+  'AudioMute': Key.AudioMute, 'AudioVolUp': Key.AudioVolUp, 'AudioVolDown': Key.AudioVolDown,
   'Shift': Key.LeftShift,
   'Control': Key.LeftControl,
   'Alt': Key.LeftAlt,

@@ -34,6 +34,8 @@ export interface Bridge {
   token: string;
   /** The instant runner's way in: the same server, scored the same way. */
   caller: ToolCaller;
+  /** The same server, not scored: a call that is not a step of any request (the media keys). */
+  direct: ToolCaller;
   certainty: Certainty;
   close(): Promise<void>;
 }
@@ -116,6 +118,13 @@ export async function startBridge(upstream: Upstream, o: { token?: string } = {}
     url: `http://127.0.0.1:${port}/mcp`,
     token,
     certainty,
+    direct: {
+      async call(tool, args) {
+        const r = await upstream.callTool(tool, args);
+        const text = textOf(r);
+        return { ok: r.isError !== true && !/\[(?:failed|refused)\b/.test(text), text };
+      },
+    },
     caller: {
       async call(tool, args) {
         const r = await forward(tool, args);

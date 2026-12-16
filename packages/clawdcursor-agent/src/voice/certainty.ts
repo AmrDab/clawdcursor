@@ -24,7 +24,10 @@ export interface StepScore { score: number; why: string }
 /** A look: the agent saw the screen or its text. */
 const LOOK = /^(?:read_tree|copy_all_text|screenshot|screenshot_region|zoom|ocr|ocr_read_screen|smart_read|desktop_screenshot|desktop_screenshot_region|page_context|read_text|get_tree|a11y_tree|read_ui_tree)$/;
 /** Neither an act nor a look: reading small facts, waiting, moving the pointer. */
-const NEUTRAL = /^(?:wait|list|active|screen_size|list_displays|find|find_element|get_element|focused|get_value|state|list_children|wait_for|compile_ui|find_button|find_field|hover|move|mouse_move|mouse_hover|move_relative|clipboard_read|read_clipboard|system_time|report|shortcuts_list|list_tabs|get_windows|get_active_window|get_screen_size|get_system_time|pause_for_user|telemetry_optout)$/;
+/** Reads by name: a look when they find something, nothing when they come back empty (find_element's own miss texts, tools/a11y.ts). */
+const READ_BY_NAME = /^(?:find|find_element|get_value|a11y_get_value)$/;
+const READ_MISS = /^\s*(?:\(no elements found\)|Not found in the readable part|accessibility search (?:TIMED OUT|FAILED))/;
+const NEUTRAL = /^(?:wait|list|active|screen_size|list_displays|get_element|focused|state|list_children|wait_for|compile_ui|find_button|find_field|hover|move|mouse_move|mouse_hover|move_relative|clipboard_read|read_clipboard|system_time|report|shortcuts_list|list_tabs|get_windows|get_active_window|get_screen_size|get_system_time|pause_for_user|telemetry_optout)$/;
 const PIXEL = /^(?:click|double_click|right_click|middle_click|triple_click|drag|drag_path|mouse_click|mouse_double_click|mouse_right_click|mouse_middle_click|mouse_triple_click|mouse_drag|mouse_drag_stepped|mouse_down|mouse_up)$/;
 const KEYS = /^(?:key|key_press|key_down|key_up|type|type_text)$/;
 const WINDOWS = /^(?:open_app|focus|focus_window|open_url|open_file|navigate|navigate_browser|maximize|maximize_window|minimize|minimize_window_to_taskbar|restore|restore_window|close|close_window|switch_tab|switch_tab_os)$/;
@@ -48,6 +51,7 @@ function nameOf(c: CallInfo): string {
 export function scoreStep(c: CallInfo, text: string, isError: boolean): 'look' | 'neutral' | StepScore {
   const n = nameOf(c);
   if (LOOK.test(n)) return isError ? { score: SCORE.failed, why: 'failed' } : 'look';
+  if (READ_BY_NAME.test(n) && !isError) return READ_MISS.test(text) ? 'neutral' : 'look';
   if (NEUTRAL.test(n) && !isError) return 'neutral';
   if (isError || FAILED.test(text)) return { score: SCORE.failed, why: 'failed' };
   if (PIXEL.test(n) || /Opaque area/i.test(text)) return { score: SCORE.pixel, why: 'pixel drawing, not checked' };
@@ -88,6 +92,8 @@ export class Certainty {
       const r = scoreStep(step, text, isError && calls.length === 1);
       if (r === 'neutral') continue;
       if (r === 'look') { this.unchecked = []; line = 'certainty: checked (you looked at the screen)'; continue; }
+      // A failed step is superseded by a later step that worked: the agent tried again another way.
+      if (r.score > SCORE.failed) this.unchecked = this.unchecked.filter(u => u.score > SCORE.failed);
       this.unchecked.push(r); this.acted = true;
       line = `certainty: ${r.score}% (${r.why})`;
     }

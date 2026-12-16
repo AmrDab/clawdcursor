@@ -8,7 +8,7 @@ import { describe, it, expect } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { userArgs, parsePort } from '../surface/argv';
+import { userArgs, parsePort, withDefaultCommand } from '../surface/argv';
 
 // Every command that takes --port refuses anything else with "Invalid port number".
 describe('parsePort', () => {
@@ -53,5 +53,19 @@ describe('userArgs', () => {
     const link = path.join(dir, 'clawdcursor');
     fs.symlinkSync(script, link);
     expect(userArgs(['node', link, 'mcp'], script, true)).toEqual(['mcp']);
+  });
+});
+
+describe('withDefaultCommand: clawdcursor alone', () => {
+  it('starts realtime in an interactive terminal', () => {
+    expect(withDefaultCommand([], true)).toEqual(['realtime']);
+  });
+  it('keeps the help text without a terminal (a host, a script, a pipe)', () => {
+    expect(withDefaultCommand([], false)).toEqual([]);
+  });
+  it('never changes a command that was given, terminal or not', () => {
+    expect(withDefaultCommand(['mcp', '--compact'], true)).toEqual(['mcp', '--compact']);
+    expect(withDefaultCommand(['--help'], true)).toEqual(['--help']);
+    expect(withDefaultCommand(['doctor'], false)).toEqual(['doctor']);
   });
 });

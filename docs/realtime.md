@@ -3,8 +3,10 @@
 Hold a key, say what you want done, let go. Your own AI agent (Claude Code or Codex) does it on your desktop through clawdcursor.
 
 ```
-clawdcursor realtime
+clawdcursor
 ```
+
+Run on its own in a terminal, `clawdcursor` starts realtime (`clawdcursor realtime` does the same). Without a terminal, `clawdcursor` alone still prints the help.
 
 The speech is turned into text on your computer by an open-source model (NVIDIA Parakeet, run with sherpa-onnx). The text is handed to your agent, which carries it out with clawdcursor, and clawdcursor's on-screen pill shows the work as it happens. There is no spoken reply, no cloud speech service, no API key and no cost beyond your agent's own subscription.
 
@@ -21,7 +23,7 @@ Nothing is installed globally. The packages go into `~/.clawdcursor/voice/deps` 
 ## Use it
 
 ```
-clawdcursor realtime
+clawdcursor
 Ready (claude): hold Ctrl+Win to talk, release to send. Escape while held, or saying "stop", cancels. Ctrl+C to quit.
 ```
 
@@ -43,6 +45,10 @@ Ready (claude): hold Ctrl+Win to talk, release to send. Escape while held, or sa
 
 The hotkey is only observed, not swallowed: the key press also reaches the program that has focus. That is why the default is held modifiers alone: a chord such as Ctrl+Win types nothing, and some apps already own combinations like Ctrl+Alt+Space (the Claude desktop app does). While you hold a modifier-only chord, pressing any other key (for example Windows' own Ctrl+Win+D) abandons the recording without sending it, and Shift or Alt held as well are ignored. `clawdcursor realtime` sends no keys of its own while you hold the chord.
 
+## Agent and model
+
+`clawdcursor doctor --setup` has a Realtime step: choose Claude Code (its own default model, Sonnet 5.5, Opus 5.5 or Haiku 5.5) or Codex (its default). The choice is saved in `realtime.json` in the clawdcursor folder. `--agent` and `--model` override it for one run, and the Ready line names the model, for example `Ready (claude, Sonnet 5.5)`.
+
 ## Instant commands
 
 A few plain spoken commands run straight through clawdcursor's tools with no model, in well under a second. Anything else goes to your agent as before. Leading "please" or "can you" and a trailing "please" are fine.
@@ -56,6 +62,7 @@ A few plain spoken commands run straight through clawdcursor's tools with no mod
 - new tab / close tab
 - type some text: "type see you at noon"
 - go to a site: "go to youtube", "go to example.com" (a short built-in list of well-known names, or a domain)
+- **media keys**: "pause", "play", "resume", "play/pause", "next song" / "skip", "previous track", "mute" / "unmute" (the key toggles), "volume up" / "volume down" (five presses, about 10%; "by 20" is that many percent). These run the moment you say them, even while the agent is working on something else. "Pause the download", "play a song by Adele" and "skip two minutes" go to the agent. Windows and Linux; macOS has no media key names, so there they go to the agent.
 
 What never runs instantly, and always goes to the agent: anything with a second clause ("open Paint and draw a clock", "then", a comma); any wording about sending, deleting, paying, buying, submitting or confirming; pressing Enter or Delete; and anything the matcher is not sure of. A command that needs context ("now draw a clock in it") goes to the agent too.
 
@@ -71,9 +78,9 @@ One clawdcursor serves both the instant commands and the agent: realtime starts 
 
 ## How to stop
 
-- **Quit realtime:** Ctrl+C in the terminal. This kills the agent process it started and releases the microphone and keyboard hook.
+- **Quit realtime:** Ctrl+C in the terminal, or close the terminal window. This ends the agent process it started and its clawdcursor server cleanly, and releases the microphone and keyboard hook.
 - **Stop what the agent is doing:** hold the hotkey and press **Escape**, or say just "stop" or "cancel". The running request is killed and anything queued is dropped; the next request starts a fresh agent conversation.
-- **Stop clawdcursor itself:** `clawdcursor stop`, as always.
+- **Stop clawdcursor itself:** Stop on the on-screen pill, or `clawdcursor stop` in a terminal. While realtime runs, either one ends realtime too (it prints `Stopped. Goodbye.`). Starting `clawdcursor` again gives control back, as `clawdcursor resume` does, and says so in one line.
 
 ## Safety
 

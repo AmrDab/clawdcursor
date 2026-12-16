@@ -50,6 +50,7 @@ function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: bo
     setup,
     detect: { claude: async () => cli('claude', o.claude ?? true), codex: async () => cli('codex', o.codex ?? false) },
     load: load as never, newAgent: newAgent as never, startServer: startServer as never,
+    stopped: () => false, resume: async () => true, watchStop: () => () => {},
     untilQuit: shutdown => new Promise(resolve => { quit = () => { shutdown(); resolve(); }; if (!o.hold) setImmediate(() => quit()); }),
   };
   return { dataDir, lines, events, deps, load, newAgent, startServer, bridge, closed, sent, keys, callsMade, quit: () => quit(), cleanup: () => fs.rmSync(dataDir, { recursive: true, force: true }) };
@@ -190,7 +191,7 @@ describe('clawdcursor realtime', () => {
   it('uses Codex when it is the only agent; says one run per request', async () => {
     const r = rig({ claude: false, codex: true });
     await runVoice({}, ctx(r.dataDir), r.deps);
-    expect(r.newAgent).toHaveBeenCalledWith('codex', expect.anything(), expect.anything(), expect.anything());
+    expect(r.newAgent.mock.calls[0][0]).toBe('codex');
     r.cleanup();
   });
   it('--agent codex with both installed picks Codex; with neither installed fails before downloading anything', async () => {
@@ -263,5 +264,111 @@ describe('clawdcursor realtime', () => {
     await new Promise(res => setTimeout(res, 30));
     expect(r.sent).toEqual(['draw a clock']);
     r.quit(); await done; r.cleanup();
+  });
+
+  describe('stop ends realtime', () => {
+    it('a stop while running ends it: one goodbye line, hook, agent and server closed, exit 0', async () => {
+      const r = rig({ hold: true });
+      let stop = () => {};
+      r.deps.watchStop = (_d, on) => { stop = on; return () => {}; };
+      const done = runVoice({}, ctx(r.dataDir), r.deps);
+      await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true));
+      stop();
+      const res = await done;
+      expect(res.exitCode).toBe(0);
+      expect(r.lines.filter(l => l === 'Stopped. Goodbye.')).toHaveLength(1);
+      expect(r.events).toEqual(expect.arrayContaining(['hook stop', 'agent closed', 'bridge closed']));
+      expect(r.closed.bridge).toBe(1);
+      r.cleanup();
+    });
+    it('starting again clears a stop from before, and says so in one line', async () => {
+      const r = rig();
+      const resume = vi.fn(async () => true);
+      r.deps.stopped = () => true; r.deps.resume = resume;
+      await runVoice({}, ctx(r.dataDir), r.deps);
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(r.lines.filter(l => /Control was stopped earlier/.test(l))).toHaveLength(1);
+      r.cleanup();
+    });
+    it('no stop in force: nothing is cleared and nothing is said', async () => {
+      const r = rig();
+      const resume = vi.fn(async () => true);
+      r.deps.resume = resume;
+      await runVoice({}, ctx(r.dataDir), r.deps);
+      expect(resume).not.toHaveBeenCalled();
+      expect(r.lines.join('\n')).not.toMatch(/stopped earlier/);
+      r.cleanup();
+    });
+  });
+  describe('hotkey choice', () => {
+    const save = (r: ReturnType<typeof rig>, c: unknown) => fs.writeFileSync(path.join(r.dataDir, 'realtime.json'), JSON.stringify(c));
+    it('uses the saved hotkey, and --hotkey overrides it for one run', async () => {
+      const a = rig(); save(a, { hotkey: 'Ctrl+Alt+F9' });
+      await runVoice({}, ctx(a.dataDir), a.deps);
+      expect(a.lines.find(l => l.startsWith('Ready'))).toMatch(/hold Ctrl\+Alt\+F9 to talk/);
+      const b = rig(); save(b, { hotkey: 'Ctrl+Alt+F9' });
+      await runVoice({ hotkey: 'Ctrl+Shift+F9' }, ctx(b.dataDir), b.deps);
+      expect(b.lines.find(l => l.startsWith('Ready'))).toMatch(/hold Ctrl\+Shift\+F9/);
+      a.cleanup(); b.cleanup();
+    });
+    it('a clashing hotkey is refused with the reason, before anything loads', async () => {
+      const r = rig();
+      expect((await runVoice({ hotkey: 'Ctrl+Alt+Space' }, ctx(r.dataDir), r.deps)).exitCode).toBe(1);
+      expect(r.lines.join('\n')).toMatch(/Claude desktop app.*clawdcursor hotkey/);
+      expect(r.load).not.toHaveBeenCalled();
+      r.cleanup();
+    });
+  });
+  describe('agent and model choice', () => {
+    const save = (r: ReturnType<typeof rig>, c: unknown) => fs.writeFileSync(path.join(r.dataDir, 'realtime.json'), JSON.stringify(c));
+    const ready = (r: ReturnType<typeof rig>) => r.lines.find(l => l.startsWith('Ready'))!;
+
+    it('with nothing saved: the default model, and the Ready line names only the agent', async () => {
+      const r = rig();
+      await runVoice({}, ctx(r.dataDir), r.deps);
+      expect(r.newAgent.mock.calls[0][4]).toBeUndefined();
+      expect(ready(r)).toMatch(/^Ready \(claude\): hold/);
+      r.cleanup();
+    });
+    it('the saved model is used and named in the Ready line', async () => {
+      const r = rig();
+      save(r, { agent: 'claude', model: 'sonnet' });
+      await runVoice({}, ctx(r.dataDir), r.deps);
+      expect(r.newAgent.mock.calls[0][4]).toBe('sonnet');
+      expect(ready(r)).toMatch(/^Ready \(claude, Sonnet 5\.5\): hold/);
+      r.cleanup();
+    });
+    it('the saved agent is used when --agent is not given', async () => {
+      const r = rig({ codex: true });
+      save(r, { agent: 'codex' });
+      await runVoice({}, ctx(r.dataDir), r.deps);
+      expect(r.newAgent.mock.calls[0][0]).toBe('codex');
+      expect(ready(r)).toMatch(/^Ready \(codex, one run per request\)/);
+      r.cleanup();
+    });
+    it('--model overrides the saved model for one run', async () => {
+      const r = rig();
+      save(r, { agent: 'claude', model: 'sonnet' });
+      await runVoice({ model: 'opus' }, ctx(r.dataDir), r.deps);
+      expect(r.newAgent.mock.calls[0][4]).toBe('opus');
+      expect(ready(r)).toMatch(/Ready \(claude, Opus 5\.5\)/);
+      r.cleanup();
+    });
+    it('--agent overrides the saved agent, and the saved model (which belongs to the other agent) is not used', async () => {
+      const r = rig({ codex: true });
+      save(r, { agent: 'claude', model: 'sonnet' });
+      await runVoice({ agent: 'codex' }, ctx(r.dataDir), r.deps);
+      expect(r.newAgent.mock.calls[0][0]).toBe('codex');
+      expect(r.newAgent.mock.calls[0][4]).toBeUndefined();
+      expect(ready(r)).not.toMatch(/Sonnet/);
+      r.cleanup();
+    });
+    it('--model with --agent codex passes the name as given', async () => {
+      const r = rig({ codex: true });
+      await runVoice({ agent: 'codex', model: 'gpt-x' }, ctx(r.dataDir), r.deps);
+      expect(r.newAgent.mock.calls[0][4]).toBe('gpt-x');
+      expect(ready(r)).toMatch(/Ready \(codex, gpt-x, one run per request\)/);
+      r.cleanup();
+    });
   });
 });

@@ -40,6 +40,13 @@ describe('scoreStep: the table', () => {
     }
     expect(act('desktop_screenshot', {}, 'img')).toBe('look');
   });
+  it('a read by name that finds something is a look; one that comes back empty is neither', () => {
+    const hit = '<untrusted-screen-content>\n[Button] "Pause" (12,34)\n</untrusted-screen-content>';
+    for (const a of ['find', 'get_value']) expect(act('accessibility', { action: a }, hit)).toBe('look');
+    expect(act('accessibility', { action: 'find' }, '(no elements found)\nsearched:\n...')).toBe('neutral');
+    expect(act('accessibility', { action: 'find' }, 'Not found in the readable part of the window. — it may be in the part that did not answer')).toBe('neutral');
+    expect(act('accessibility', { action: 'find' }, 'boom', true)).toMatchObject({ score: 0 });
+  });
   it('waiting and finding are neither', () => {
     expect(act('computer', { action: 'wait' }, 'ok')).toBe('neutral');
     expect(act('window', { action: 'list' }, 'ok')).toBe('neutral');
@@ -160,6 +167,44 @@ describe('Certainty: the line appended to a result', () => {
     const x = new Certainty();
     x.record({ tool: 'batch', args: { steps: [{ name: 'computer', arguments: { action: 'key' } }] } }, 'step 1 errored', true);
     expect(x.value()).toBe(0);
+  });
+});
+
+describe('Certainty: a failed step is superseded', () => {
+  const rec = (x: Certainty, tool: string, action: string, text: string, err = false) => x.record({ tool, args: { action } }, text, err);
+  const hit = '<untrusted-screen-content>\n[Button] "Pause"\n</untrusted-screen-content>';
+
+  it('"play a song by Ad": an ambiguous click and a failed evaluate early on, then a success and a read of the Pause button', () => {
+    const x = new Certainty();
+    rec(x, 'accessibility', 'smart_click', 'AMBIGUOUS: 3 matches\n[failed · AMBIGUOUS]', true);
+    rec(x, 'browser', 'evaluate', 'NOT_CONNECTED', true);
+    expect(x.describe()).toBe('certainty 0%, not checked');
+    rec(x, 'accessibility', 'invoke', 'Invoked (read back ✓) "Play"');
+    expect(x.describe()).toBe('certainty 95%');
+    rec(x, 'accessibility', 'find', hit);
+    expect(x.describe()).toBe('checked on screen');
+    rec(x, 'accessibility', 'get_value', 'Pause');
+    expect(x.describe()).toBe('checked on screen');
+  });
+  it('a failure after the last success still counts', () => {
+    const x = new Certainty();
+    rec(x, 'accessibility', 'invoke', 'Invoked (read back ✓) "Play"');
+    rec(x, 'accessibility', 'smart_click', 'nope', true);
+    expect(x.describe()).toBe('certainty 0%, not checked');
+  });
+  it('a look supersedes a failure too, and an empty find does not', () => {
+    const x = new Certainty();
+    rec(x, 'accessibility', 'smart_click', 'nope', true);
+    rec(x, 'accessibility', 'find', '(no elements found)');
+    expect(x.describe()).toBe('certainty 0%, not checked');
+    rec(x, 'accessibility', 'read_tree', 'tree');
+    expect(x.describe()).toBe('checked on screen');
+  });
+  it('a weak success also supersedes the failure (the agent tried another way)', () => {
+    const x = new Certainty();
+    rec(x, 'accessibility', 'invoke', 'no', true);
+    rec(x, 'computer', 'click', 'Clicked');
+    expect(x.describe()).toBe('certainty 40%, not checked');
   });
 });
 

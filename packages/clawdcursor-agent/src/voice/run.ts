@@ -9,16 +9,20 @@ import type { CoreContext } from '../task';
 import { createAgent, pickAgent, type VoiceAgent } from './agent';
 import { connectUpstream, startBridge, type Bridge } from './bridge';
 import { createHook, createMicFactory, createRecognizer, depsRequire, type Hook, type Mic, type Recognizer } from './engine';
-import { defaultHotkey, describeHotkey, parseHotkey } from './hotkey';
+import { defaultHotkey, describeHotkey, hotkeyClash, parseHotkey } from './hotkey';
+import { modelLabel, readRealtimeConfig } from './config';
 import { modelPaths } from './models';
 import { createHandoff, sweepStaleHandoffs } from './handoff';
 import { VoiceSession } from './session';
+import { isStoppedNow, resumeControl, watchStop } from './stop-watch';
 import { defaultSetupDeps, ensureVoiceModels, ensureVoicePackages, unsupportedReason, type SetupDeps } from './setup';
 
 /** Half a second of silence at the model's 16 kHz. */
 const WARMUP_SAMPLES = 8000;
 
 export interface VoiceOptions { agent?: string; hotkey?: string; saveAudio?: string; yes?: boolean;
+  /** One run's model (--model); the saved choice (doctor) otherwise. */
+  model?: string;
   /** false (--no-instant): every request goes to the agent. */
   instant?: boolean }
 
@@ -30,9 +34,14 @@ export interface VoiceDeps {
   load(dataDir: string, hotkey: string, modelsFor: ReturnType<typeof modelPaths>): { hook: Hook; newMic(): Mic; recognizer: Promise<Recognizer> };
   /** The one clawdcursor server both the instant commands and the agent use (bridge.ts); `runId` is its CLAWDCURSOR_RUN_ID. */
   startServer(ctx: CoreContext, runId: string): Promise<Bridge>;
-  newAgent(which: 'claude' | 'codex', cli: CliStatus & { exe: string }, ctx: CoreContext, server: { url: string; token: string; runId: string }): VoiceAgent;
+  newAgent(which: 'claude' | 'codex', cli: CliStatus & { exe: string }, ctx: CoreContext, server: { url: string; token: string; runId: string }, model?: string): VoiceAgent;
   /** Resolves when the person quits (Ctrl+C). */
   untilQuit(shutdown: () => void): Promise<void>;
+  /** A stop (pill, `clawdcursor stop`) is the person ending realtime: call `onStop` once. Returns the function that stops watching. */
+  watchStop(dataDir: string, onStop: () => void): () => void;
+  /** Is a stop from before still in force? And clear it (`clawdcursor resume`). */
+  stopped(dataDir: string): boolean;
+  resume(ctx: CoreContext): Promise<boolean>;
 }
 
 /** How realtime starts its clawdcursor: core's PowerShell bridge stops after 10 idle minutes and the next call pays a cold start of seconds, so it is kept for a day. */
@@ -48,14 +57,18 @@ const REAL: Omit<VoiceDeps, 'setup'> = {
     return { hook: createHook(req, hotkey), newMic: createMicFactory(req), recognizer: createRecognizer(req, models) };
   },
   startServer: async (ctx, runId) => startBridge(await connectUpstream(realtimeEntry(ctx, runId))),
-  newAgent: (which, cli, ctx, server) => createAgent(which, { cli, node: ctx.node, coreEntry: ctx.coreEntry, server }),
+  newAgent: (which, cli, ctx, server, model) => createAgent(which, { cli, node: ctx.node, coreEntry: ctx.coreEntry, server, model }),
   untilQuit(shutdown) {
     return new Promise(resolve => {
-      const quit = () => { process.removeListener('SIGINT', quit); process.removeListener('SIGTERM', quit); shutdown(); resolve(); };
-      process.on('SIGINT', quit);
-      process.on('SIGTERM', quit);
+      // Ctrl+C, a kill, and the terminal window being closed (SIGHUP; SIGBREAK on Windows): all end it cleanly.
+      const signals = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as const;
+      const quit = () => { for (const sg of signals) process.removeListener(sg, quit); shutdown(); resolve(); };
+      for (const sg of signals) process.on(sg, quit);
     });
   },
+  watchStop,
+  stopped: isStoppedNow,
+  resume: ctx => resumeControl(ctx.node, ctx.coreEntry),
 };
 
 export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Partial<VoiceDeps> = {}): Promise<{ exitCode: number }> {
@@ -64,19 +77,30 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
   const out = setup.out;
   const fail = (line: string) => { out(line); return { exitCode: 1 }; };
 
+  const saved = readRealtimeConfig(ctx.dataDir);
   let hotkey: ReturnType<typeof parseHotkey>;
-  try { hotkey = parseHotkey(opts.hotkey ?? defaultHotkey(setup.platform)); } catch (e) { return fail((e as Error).message); }
+  try { hotkey = parseHotkey(opts.hotkey ?? saved.hotkey ?? defaultHotkey(setup.platform)); } catch (e) { return fail((e as Error).message); }
+  const clash = hotkeyClash(hotkey, setup.platform);
+  if (clash) return fail(`${clash} Choose another with \`clawdcursor hotkey\`.`);
   const unsupported = unsupportedReason(setup.platform, setup.arch);
   if (unsupported) return fail(unsupported);
 
   const [claude, codex] = await Promise.all([d.detect.claude(), d.detect.codex()]);
-  const picked = pickAgent(opts.agent, claude, codex);
+  const picked = pickAgent(opts.agent ?? saved.agent, claude, codex);
   if ('error' in picked) return fail(picked.error);
+  // The saved model belongs to the saved agent: another agent given with --agent runs on its own default.
+  const model = opts.model ?? (picked.agent === saved.agent ? saved.model : undefined);
 
   const pk = await ensureVoicePackages(setup, opts.yes === true);
   if (pk !== 'ready') return { exitCode: pk };
   const md = await ensureVoiceModels(setup, opts.yes === true);
   if (md !== 'ready') return { exitCode: md };
+
+  // Starting clawdcursor again is the person giving control back: a stop left from before is cleared, as `clawdcursor resume` does.
+  if (d.stopped(ctx.dataDir)) {
+    await d.resume(ctx);
+    out('Control was stopped earlier; starting realtime gives it back (as `clawdcursor resume` does).');
+  }
 
   // One clawdcursor server for both ways in, the speech model and the agent all load in the background, in parallel. Ready
   // is printed as soon as the hook and the microphone are live: what is said before the rest is up waits for what it needs.
@@ -84,11 +108,14 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
   const serverP = d.startServer(ctx, runId);
   let server: Bridge | null = null;
   serverP.then(b => { server = b; }, () => { /* reported by fatal() */ });
+  // The server is closed once, whichever path ends first.
+  let closing: Promise<void> | null = null;
+  const closeServer = (): Promise<void> => (closing ??= serverP.then(b => b.close(), () => undefined));
   let native: ReturnType<VoiceDeps['load']>;
   try {
     native = d.load(ctx.dataDir, describeSpec(hotkey), modelPaths(ctx.dataDir));
   } catch (e) {
-    await serverP.then(b => b.close(), () => undefined);
+    await closeServer();
     return fail(`Could not start voice: ${(e as Error).message}${setup.platform === 'darwin' ? ' (macOS: allow the Microphone and Input Monitoring for your terminal; see docs/realtime.md.)' : ''}`);
   }
 
@@ -103,7 +130,7 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
   // not delay Ready; a real recording waits for it only if it is already running.
   const warmedUp = modelP.then(r => r.transcribe(new Float32Array(WARMUP_SAMPLES))).then(() => undefined, () => undefined);
   const agentP = serverP.then(async s => {
-    const a = d.newAgent(picked.agent, picked.cli, ctx, { url: s.url, token: s.token, runId });
+    const a = d.newAgent(picked.agent, picked.cli, ctx, { url: s.url, token: s.token, runId }, model);
     agent = a;
     const w = await (a.warm?.() ?? Promise.resolve({ ok: true } as { ok: boolean; note?: string }));
     if (!w.ok) throw new Error(`Could not start ${picked.agent}: ${w.note ?? 'it exited'}`);
@@ -122,8 +149,15 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
     out(e.message);
     if (session?.busy()) out('What you said meanwhile was discarded.');
     session?.shutdown();
-    void serverP.then(b => b.close(), () => undefined);
-    finish(1);
+    void closeServer().then(() => finish(1));
+  };
+  let cancelWatch: () => void = () => {};
+  const stoppedByPerson = () => {
+    if (stopping) return;
+    stopping = true;
+    out('Stopped. Goodbye.');
+    session?.shutdown();
+    void closeServer().then(() => finish(0));
   };
   modelP.catch(fatal);
   agentP.catch(fatal);
@@ -153,26 +187,36 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
       return (await serverP).caller.call(tool, args);
     },
   };
+  const media = instant && {
+    async call(tool: string, args: Record<string, unknown>) {
+      if (!server) once('server', 'Still starting clawdcursor ...');
+      return (await serverP).direct.call(tool, args);
+    },
+  };
   const certainty = { reset: () => (server as Bridge | null)?.certainty.reset(), describe: () => (server as Bridge | null)?.certainty.describe() ?? '' };
 
   try {
     sweepStaleHandoffs(ctx.dataDir);
     session = new VoiceSession({ hook: native.hook, newMic: native.newMic, recognizer, agent: lazyAgent, out, saveAudio: opts.saveAudio,
-      instant, certainty, handoff: createHandoff(ctx.dataDir, runId) });
+      instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId) });
     session.start();
   } catch (e) {
     stopping = true;
-    await serverP.then(b => b.close(), () => undefined);
+    await closeServer();
     return fail(`Could not start voice: ${(e as Error).message}${setup.platform === 'darwin' ? ' (macOS: allow the Microphone and Input Monitoring for your terminal; see docs/realtime.md.)' : ''}`);
   }
 
   const label = describeHotkey(hotkey, setup.platform);
-  out(`Ready (${picked.agent}${lazyAgent.followUps ? '' : ', one run per request'}): hold ${label} to talk, release to send. Escape while held, or saying "stop", cancels. Ctrl+C to quit.`);
+  out(`Ready (${picked.agent}${model ? `, ${modelLabel(model)}` : ''}${lazyAgent.followUps ? '' : ', one run per request'}): hold ${label} to talk, release to send. Escape while held, or saying "stop", cancels. Ctrl+C to quit.`);
   const sess = session;
+  cancelWatch = d.watchStop(ctx.dataDir, stoppedByPerson);
   const code = await Promise.race([
-    d.untilQuit(() => { stopping = true; sess.shutdown(); void serverP.then(b => b.close(), () => undefined); }).then(() => 0),
+    d.untilQuit(() => { stopping = true; sess.shutdown(); }).then(() => 0),
     failed,
   ]);
+  cancelWatch();
+  // The clawdcursor process is closed before this returns, so that it exits cleanly and the next start finds no unclean exit.
+  await closeServer();
   return { exitCode: code };
 }
 

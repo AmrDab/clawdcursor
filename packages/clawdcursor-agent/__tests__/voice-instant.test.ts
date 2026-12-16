@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { matchInstant } from '../src/voice/instant';
+import { matchInstant, matchMedia } from '../src/voice/instant';
 import { runInstant, type ToolCaller } from '../src/voice/instant-runner';
 
 const call = (t: string) => matchInstant(t)?.call;
@@ -123,5 +123,32 @@ describe('runInstant', () => {
   it('a throwing server is a failure, not a throw', async () => {
     const caller: ToolCaller = { async call() { throw new Error('connection closed'); } };
     expect(await runInstant(cmd, caller)).toEqual({ ok: false, text: 'connection closed' });
+  });
+});
+
+describe('matchMedia: media commands', () => {
+  const key = (t: string) => { const m = matchMedia(t); return m ? (m.call.args as { combo: string }).combo : null; };
+  it.each([
+    ['pause', 'playpause'], ['Pause.', 'playpause'], ['pause the music', 'playpause'], ['pause the video', 'playpause'], ['stop the music', 'playpause'],
+    ['play', 'playpause'], ['resume', 'playpause'], ['continue', 'playpause'], ['resume playing', 'playpause'], ['play the music', 'playpause'], ['resume the song', 'playpause'],
+    ['play pause', 'playpause'], ['play/pause', 'playpause'], ['please pause', 'playpause'],
+    ['next song', 'nexttrack'], ['next track', 'nexttrack'], ['skip', 'nexttrack'], ['skip this song', 'nexttrack'], ['skip the track', 'nexttrack'], ['play the next song', 'nexttrack'], ['go to the next track', 'nexttrack'],
+    ['previous song', 'prevtrack'], ['previous track', 'prevtrack'], ['last song', 'prevtrack'], ['play the previous track', 'prevtrack'], ['go back a song', 'prevtrack'],
+    ['mute', 'mute'], ['unmute', 'mute'], ['mute the sound', 'mute'], ['unmute the volume', 'mute'],
+    ['volume up', 'volumeup volumeup volumeup volumeup volumeup'], ['turn the volume down', 'volumedown volumedown volumedown volumedown volumedown'],
+    ['turn up the volume', 'volumeup volumeup volumeup volumeup volumeup'], ['lower the volume', 'volumedown volumedown volumedown volumedown volumedown'], ['louder', 'volumeup volumeup volumeup volumeup volumeup'],
+    ['volume up by 10', 'volumeup volumeup volumeup volumeup volumeup'], ['volume down by 4', 'volumedown volumedown'], ['volume up by 1', 'volumeup'],
+  ])('%s -> %s', (text, combo) => { expect(key(text)).toBe(combo); });
+  it('volume by a large number is capped', () => {
+    expect(key('volume up by 999')!.split(' ')).toHaveLength(50);
+  });
+  it.each([
+    'pause the download', 'play a song by Adele', 'play some jazz', 'play music', 'skip two minutes', 'skip ahead', 'next', 'next week', 'previous',
+    'pause the music and open paint', 'pause, then play', 'volume', 'mute it and send the message', 'play the video on youtube', 'resume the download', 'unmute the call and talk',
+    'turn up the heat', 'send next song', 'next song please and open spotify',
+  ])('%s goes to the agent', text => { expect(matchMedia(text)).toBeNull(); });
+  it('presses keys only: one computer key call, said in one short line', () => {
+    expect(matchMedia('mute')).toEqual({ call: { tool: 'computer', args: { action: 'key', combo: 'mute' } }, done: 'Mute (toggled).' });
+    expect(matchMedia('skip')?.done).toBe('Next track.');
   });
 });
