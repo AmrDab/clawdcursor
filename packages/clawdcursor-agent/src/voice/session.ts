@@ -33,6 +33,8 @@ export interface SessionDeps {
   now?(): Date;
   /** Milliseconds, for the timings printed (default Date.now). */
   clock?(): number;
+  /** Written at each release (handoff.ts) and removed on shutdown. */
+  handoff?: { stamp(at: number): void; clear(): void };
 }
 
 export class VoiceSession {
@@ -106,6 +108,7 @@ export class VoiceSession {
     this.d.out(`Heard ${(audio.length / SAMPLE_RATE).toFixed(1)} s, transcribing...`);
     this.save(audio);
     const released = this.clock();
+    this.d.handoff?.stamp(released);   // the release is the person's own input: clawdcursor need not wait for it to go quiet
     const last = this.splitter.flush();
     if (last) this.decodeChunk(last);
     const texts = this.texts; this.texts = [];
@@ -182,6 +185,7 @@ export class VoiceSession {
     this.d.hook.stop();
     this.queue = [];
     this.d.agent.close();
+    this.d.handoff?.clear();
   }
 }
 

@@ -34,6 +34,8 @@ export interface VoiceAgent {
   /** Kill the process and remove the temporary files. */
   close(): void;
   readonly followUps: boolean;
+  /** The CLAWDCURSOR_RUN_ID of the MCP server this agent starts (same for every process it starts). */
+  readonly runId: string;
   /**
    * Start the agent now, with its clawdcursor server connected, so the first request does not pay for it. Makes no model
    * call. Absent when there is nothing to keep warm (Codex runs a process per request).
@@ -63,6 +65,7 @@ export function codexVoiceCommand(o: { exe: string; model?: string; entry: McpEn
 
 export class ClaudeVoiceAgent implements VoiceAgent {
   readonly followUps = true;
+  readonly runId = `voice-${Date.now()}`;
   private child: ChildProcess | null = null;
   private workDir: string | null = null;
   private pending: ((r: AgentReply) => void) | null = null;
@@ -77,7 +80,7 @@ export class ClaudeVoiceAgent implements VoiceAgent {
   private launch(): ChildProcess {
     this.workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawdcursor-voice-'));   // an empty cwd: none of the person's CLAUDE.md
     const mcpConfigPath = path.join(this.workDir, 'mcp.json');
-    const entry = mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: `voice-${Date.now()}` });
+    const entry = mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: this.runId });
     fs.writeFileSync(mcpConfigPath, claudeMcpConfig(entry), { flag: 'wx', mode: 0o600 });
     const c = claudeVoiceCommand({ exe: this.o.cli.exe, model: this.o.model, mcpConfigPath });
     const child = this.spawn(c.cmd, c.args, { cwd: this.workDir, env: spawnEnv(c), stdio: ['pipe', 'pipe', 'pipe'] });
@@ -160,6 +163,7 @@ export class ClaudeVoiceAgent implements VoiceAgent {
 /** codex exec per request: no follow-up memory between requests (Codex takes one prompt per process). */
 export class CodexVoiceAgent implements VoiceAgent {
   readonly followUps = false;
+  readonly runId = `voice-${Date.now()}`;
   private child: ChildProcess | null = null;
   private stopped = false;
   private readonly spawn: Spawn;
@@ -169,7 +173,7 @@ export class CodexVoiceAgent implements VoiceAgent {
   send(text: string): Promise<AgentReply> {
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawdcursor-voice-'));
     const lastMessagePath = path.join(workDir, 'last-message.txt');
-    const entry = mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: `voice-${Date.now()}` });
+    const entry = mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: this.runId });
     const c = codexVoiceCommand({ exe: this.o.cli.exe, model: this.o.model, entry, workDir, lastMessagePath, task: text });
     this.stopped = false;
     return new Promise(resolve => {
