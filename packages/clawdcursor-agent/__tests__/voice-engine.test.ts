@@ -8,10 +8,10 @@ describe('recognizer threads', () => {
   it('leaves one core free, at least 1, at most 4', () => {
     expect([1, 2, 3, 4, 5, 8, 22].map(c => recognizerThreads(c))).toEqual([1, 1, 2, 3, 4, 4, 4]);
   });
-  it('is what the recognizer is loaded with', () => {
+  it('is what the recognizer is loaded with', async () => {
     const configs: any[] = [];
     class OfflineRecognizer { constructor(c: unknown) { configs.push(c); } }
-    createRecognizer(() => ({ OfflineRecognizer }), models, 3);
+    await createRecognizer(() => ({ OfflineRecognizer }), models, 3);
     expect(configs[0].modelConfig.numThreads).toBe(3);
   });
 });
@@ -28,15 +28,15 @@ describe('recognizer (sherpa-onnx faked)', () => {
     return { mod: { OfflineRecognizer }, decoded, configs };
   }
 
-  it('loads Parakeet as a NeMo transducer from the model paths, and no voice detector', () => {
+  it('loads Parakeet as a NeMo transducer from the model paths, and no voice detector', async () => {
     const f = fakeSherpa();
-    createRecognizer(() => f.mod, models);
+    await createRecognizer(() => f.mod, models);
     expect(f.configs).toHaveLength(1);
     expect(f.configs[0]).toMatchObject({ modelConfig: { transducer: { encoder: 'e.onnx', decoder: 'd.onnx', joiner: 'j.onnx' }, tokens: 't.txt', modelType: 'nemo_transducer' } });
   });
   it('decodes the whole recording once and trims the text', async () => {
     const f = fakeSherpa();
-    const r = createRecognizer(() => f.mod, models);
+    const r = await createRecognizer(() => f.mod, models);
     const audio = Float32Array.from([0, 0.1, -0.2, 0]);
     expect(await r.transcribe(audio)).toBe('open notepad');
     expect(f.decoded).toHaveLength(1);
@@ -44,10 +44,33 @@ describe('recognizer (sherpa-onnx faked)', () => {
   });
   it('returns "" for silence (the model returns no text) and for an empty recording without decoding', async () => {
     const f = fakeSherpa('');
-    const r = createRecognizer(() => f.mod, models);
+    const r = await createRecognizer(() => f.mod, models);
     expect(await r.transcribe(new Float32Array(16000))).toBe('');
     expect(await r.transcribe(new Float32Array(0))).toBe('');
     expect(f.decoded).toHaveLength(1);
+  });
+});
+
+describe('recognizer loading', () => {
+  it('uses createAsync when sherpa has it: the event loop is not blocked and the constructor is never called', async () => {
+    let constructed = 0; const created: unknown[] = [];
+    class OfflineRecognizer {
+      constructor() { constructed++; }
+      static async createAsync(c: unknown) { created.push(c); return { createStream: () => ({ acceptWaveform() {} }), decodeAsync: async () => ({ text: 'hi' }) }; }
+    }
+    const r = await createRecognizer(() => ({ OfflineRecognizer }), models, 2);
+    expect(constructed).toBe(0);
+    expect(created).toHaveLength(1);
+    expect(await r.transcribe(new Float32Array(10))).toBe('hi');
+  });
+  it('without createAsync it yields a tick before the blocking constructor, so what is queued runs first', async () => {
+    const order: string[] = [];
+    class OfflineRecognizer { constructor() { order.push('construct'); } createStream() { return { acceptWaveform() {} }; } async decodeAsync() { return { text: '' }; } }
+    const p = createRecognizer(() => ({ OfflineRecognizer }), models);
+    order.push('after call');
+    await new Promise(r => setImmediate(r)); // let the yield pass
+    await p;
+    expect(order).toEqual(['after call', 'construct']);
   });
 });
 

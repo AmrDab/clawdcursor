@@ -70,8 +70,12 @@ export class VoiceSession {
   private running = false;
   private closed = false;
   private saved = 0;
+  private inflight = 0;                               // recordings released and not yet transcribed
 
   constructor(private readonly d: SessionDeps) {}
+
+  /** Something said is on its way (being recorded, transcribed or queued): it would be lost if realtime stopped now. */
+  busy(): boolean { return this.recording || this.inflight > 0 || this.queue.length > 0; }
 
   start(): void { this.d.hook.start(ev => this.onKey(ev)); }
 
@@ -193,7 +197,8 @@ export class VoiceSession {
     const last = this.splitter.flush();
     if (last) this.decodeChunk(last);
     const texts = this.texts; this.texts = [];
-    this.chain = this.chain.then(() => this.transcribe(texts, released));
+    this.inflight++;
+    this.chain = this.chain.then(() => this.transcribe(texts, released)).finally(() => { this.inflight--; });
   }
 
   private clock(): number { return (this.d.clock ?? Date.now)(); }
