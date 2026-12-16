@@ -6,7 +6,7 @@ import type { CliStatus } from '../src/detect';
 import type { VoiceAgent } from '../src/voice/agent';
 import { realtimeEntry, runVoice, type VoiceDeps } from '../src/voice/run';
 import { VOICE_PACKAGES, depsDir, type SetupDeps } from '../src/voice/setup';
-import { modelPaths } from '../src/voice/models';
+import { modelPaths, wakePaths } from '../src/voice/models';
 
 const ctx = (dataDir: string) => ({ coreVersion: '2.5.0', coreEntry: '/c/cli.js', node: 'node', dataDir });
 const cli = (id: 'claude' | 'codex', ok = true): CliStatus => ok
@@ -24,6 +24,9 @@ function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: bo
     const m = modelPaths(dataDir);
     fs.mkdirSync(path.dirname(m.encoder), { recursive: true });
     for (const f of [m.encoder, m.decoder, m.joiner, m.tokens]) fs.writeFileSync(f, 'x');
+    const w = wakePaths(dataDir);
+    fs.mkdirSync(path.dirname(w.encoder), { recursive: true });
+    for (const f of [w.encoder, w.decoder, w.joiner, w.tokens]) fs.writeFileSync(f, 'x');
   }
   const lines: string[] = [];
   const events: string[] = [];
