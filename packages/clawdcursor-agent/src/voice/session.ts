@@ -76,6 +76,8 @@ export interface SessionDeps {
   makeWake?: () => WakeWord;
   /** The hotkey as the person knows it ("Ctrl+Win"), for the lines printed when it listens or goes dormant. */
   hotkeyLabel?: string;
+  /** The wake model is installed: realtime starts dormant (mic open, wake word only) and returns to dormant after a request. */
+  startDormant?: boolean;
   /** Overrides, for tests. */
   idleMs?: number;
   followMs?: number;
@@ -137,6 +139,7 @@ export class VoiceSession {
 
   start(): void {
     this.d.hook.start(ev => this.onKey(ev));
+    if (this.d.startDormant) this.startDormant();
     this.showPill();   // the pill is up, and blank, while realtime runs
   }
 
@@ -195,7 +198,7 @@ export class VoiceSession {
 
   private onAudio(c: Float32Array): void {
     // The pill says Listening only once the open mic has really delivered audio, and (for the pre-open at a chord's first key) not before the chord formed.
-    if (!this.micLive && !this.armed && (this.recording || this.state === 'listening')) { this.micLive = true; this.showPill(); }
+    if (!this.micLive) { this.micLive = true; this.showPill(); }   // audio flows: from now on a recording or listening is real
     if (this.armed) {   // before the chord: only the last PREROLL_SECONDS are kept
       this.preroll.push(c); this.prerollSamples += c.length;
       while (this.preroll.length > 1 && this.prerollSamples - this.preroll[0].length >= PREROLL_SECONDS * SAMPLE_RATE) this.prerollSamples -= this.preroll.shift()!.length;
@@ -301,7 +304,7 @@ export class VoiceSession {
     if (this.closed) return;
     const woke = stripWake(heard);
     const text = woke.text;
-    if (woke.woke && this.state === 'dormant') this.wakeUp();
+    if (woke.woke && source === 'hf' && this.state === 'dormant') this.wakeUp();
     if (!text) { if (woke.woke) this.thread?.add('ack', 'Listening.'); this.showPill(); return; }
     if (isStopWord(text)) { this.abortAll('Stopped.'); return; }
     if (this.card) { this.answerCard(text); return; }
@@ -367,6 +370,8 @@ export class VoiceSession {
       next = this.queue.shift();
     }
     this.running = false;
+    // A request from the held hotkey leaves hands-free as it was (dormant, when the wake word is on); one in hands-free
+    // keeps listening for a follow-up, then goes dormant when the idle time is up.
     this.armIdle();
     this.showPill();
   }
@@ -478,6 +483,14 @@ export class VoiceSession {
     if (this.wake || this.wakeTried || !this.d.makeWake) return;
     this.wakeTried = true;
     try { this.wake = this.d.makeWake(); } catch (e) { this.d.out(`Could not load the wake word (${(e as Error).message}): wake it with the hotkey.`); }
+  }
+
+  /** Realtime starts dormant when the wake word is on: the mic must be open for "hey realtime" to be heard at all. */
+  private startDormant(): void {
+    this.ensureWake();
+    if (!this.wake || !this.openMic()) return;   // no wake word, or no mic: push-to-talk only, mic closed
+    this.state = 'dormant';
+    this.wake.reset();
   }
 
   /** The mic stays open, but only the wake word is listened for. */
