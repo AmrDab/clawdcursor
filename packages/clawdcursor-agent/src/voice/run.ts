@@ -10,6 +10,7 @@ import { createAgent, pickAgent, type VoiceAgent } from './agent';
 import { connectUpstream, startBridge, type Bridge } from './bridge';
 import { createHook, createMicFactory, createRecognizer, depsRequire, type Hook, type Mic, type Recognizer } from './engine';
 import { defaultHotkey, describeHotkey, parseHotkey } from './hotkey';
+import { modelLabel, readRealtimeConfig } from './config';
 import { modelPaths } from './models';
 import { createHandoff, sweepStaleHandoffs } from './handoff';
 import { VoiceSession } from './session';
@@ -19,6 +20,8 @@ import { defaultSetupDeps, ensureVoiceModels, ensureVoicePackages, unsupportedRe
 const WARMUP_SAMPLES = 8000;
 
 export interface VoiceOptions { agent?: string; hotkey?: string; saveAudio?: string; yes?: boolean;
+  /** One run's model (--model); the saved choice (doctor) otherwise. */
+  model?: string;
   /** false (--no-instant): every request goes to the agent. */
   instant?: boolean }
 
@@ -30,7 +33,7 @@ export interface VoiceDeps {
   load(dataDir: string, hotkey: string, modelsFor: ReturnType<typeof modelPaths>): { hook: Hook; newMic(): Mic; recognizer: Promise<Recognizer> };
   /** The one clawdcursor server both the instant commands and the agent use (bridge.ts); `runId` is its CLAWDCURSOR_RUN_ID. */
   startServer(ctx: CoreContext, runId: string): Promise<Bridge>;
-  newAgent(which: 'claude' | 'codex', cli: CliStatus & { exe: string }, ctx: CoreContext, server: { url: string; token: string; runId: string }): VoiceAgent;
+  newAgent(which: 'claude' | 'codex', cli: CliStatus & { exe: string }, ctx: CoreContext, server: { url: string; token: string; runId: string }, model?: string): VoiceAgent;
   /** Resolves when the person quits (Ctrl+C). */
   untilQuit(shutdown: () => void): Promise<void>;
 }
@@ -48,7 +51,7 @@ const REAL: Omit<VoiceDeps, 'setup'> = {
     return { hook: createHook(req, hotkey), newMic: createMicFactory(req), recognizer: createRecognizer(req, models) };
   },
   startServer: async (ctx, runId) => startBridge(await connectUpstream(realtimeEntry(ctx, runId))),
-  newAgent: (which, cli, ctx, server) => createAgent(which, { cli, node: ctx.node, coreEntry: ctx.coreEntry, server }),
+  newAgent: (which, cli, ctx, server, model) => createAgent(which, { cli, node: ctx.node, coreEntry: ctx.coreEntry, server, model }),
   untilQuit(shutdown) {
     return new Promise(resolve => {
       const quit = () => { process.removeListener('SIGINT', quit); process.removeListener('SIGTERM', quit); shutdown(); resolve(); };
@@ -70,8 +73,11 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
   if (unsupported) return fail(unsupported);
 
   const [claude, codex] = await Promise.all([d.detect.claude(), d.detect.codex()]);
-  const picked = pickAgent(opts.agent, claude, codex);
+  const saved = readRealtimeConfig(ctx.dataDir);
+  const picked = pickAgent(opts.agent ?? saved.agent, claude, codex);
   if ('error' in picked) return fail(picked.error);
+  // The saved model belongs to the saved agent: another agent given with --agent runs on its own default.
+  const model = opts.model ?? (picked.agent === saved.agent ? saved.model : undefined);
 
   const pk = await ensureVoicePackages(setup, opts.yes === true);
   if (pk !== 'ready') return { exitCode: pk };
@@ -103,7 +109,7 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
   // not delay Ready; a real recording waits for it only if it is already running.
   const warmedUp = modelP.then(r => r.transcribe(new Float32Array(WARMUP_SAMPLES))).then(() => undefined, () => undefined);
   const agentP = serverP.then(async s => {
-    const a = d.newAgent(picked.agent, picked.cli, ctx, { url: s.url, token: s.token, runId });
+    const a = d.newAgent(picked.agent, picked.cli, ctx, { url: s.url, token: s.token, runId }, model);
     agent = a;
     const w = await (a.warm?.() ?? Promise.resolve({ ok: true } as { ok: boolean; note?: string }));
     if (!w.ok) throw new Error(`Could not start ${picked.agent}: ${w.note ?? 'it exited'}`);
@@ -167,7 +173,7 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
   }
 
   const label = describeHotkey(hotkey, setup.platform);
-  out(`Ready (${picked.agent}${lazyAgent.followUps ? '' : ', one run per request'}): hold ${label} to talk, release to send. Escape while held, or saying "stop", cancels. Ctrl+C to quit.`);
+  out(`Ready (${picked.agent}${model ? `, ${modelLabel(model)}` : ''}${lazyAgent.followUps ? '' : ', one run per request'}): hold ${label} to talk, release to send. Escape while held, or saying "stop", cancels. Ctrl+C to quit.`);
   const sess = session;
   const code = await Promise.race([
     d.untilQuit(() => { stopping = true; sess.shutdown(); void serverP.then(b => b.close(), () => undefined); }).then(() => 0),

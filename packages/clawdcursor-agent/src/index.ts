@@ -8,3 +8,4 @@ export { detectClaude, detectCodex, type CliStatus } from './detect';
 export { readConfig, configPath, RUNNERS, type AgentConfig, type Runner } from './config';
 export { ANTHROPIC_DEFAULT_MODEL } from './api';
 export { runVoice, type VoiceOptions } from './voice/run';
+export { readRealtimeConfig, realtimeConfigPath, modelLabel, CLAUDE_MODELS, type RealtimeConfig } from './voice/config';

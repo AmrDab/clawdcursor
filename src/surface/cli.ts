@@ -213,11 +213,12 @@ program
   .command('realtime')
   .description('🎙️  Realtime mode, push-to-talk: hold a hotkey, speak, release. Transcribed offline on this computer (no cloud, no key) and handed to your Claude Code or Codex, which does it with clawdcursor; the on-screen pill shows the work. Add-on: downloaded on first use, after asking (about 640 MB of speech model)')
   .option('--agent <agent>', 'claude | codex (default: Claude Code when installed, else Codex)')
+  .option('--model <model>', 'Model for this run (Claude: sonnet, opus, haiku or a full name; Codex: its model name). The saved choice is set in `clawdcursor doctor --setup`')
   .option('--hotkey <keys>', 'Hold-to-talk keys, modifiers held together or with a key, e.g. Ctrl+Win (default; macOS: Ctrl+Cmd, Linux: Ctrl+Super), Ctrl+Alt+Space or Ctrl+Shift+F9')
   .option('--save-audio <dir>', 'Debugging only: also write each recording to this folder as a WAV (by default no audio is saved)')
   .option('--no-instant', 'Send every request to the agent: no instant commands (open, close, scroll, back, type ... run directly with no model)')
   .option('--yes', 'Download the add-on, speech packages and model without asking')
-  .action(async (opts: { agent?: string; hotkey?: string; saveAudio?: string; yes?: boolean; instant?: boolean }) => {
+  .action(async (opts: { agent?: string; model?: string; hotkey?: string; saveAudio?: string; yes?: boolean; instant?: boolean }) => {
     const { runVoiceCommand } = await import('./addons');
     process.exit(await runVoiceCommand(opts));
   });

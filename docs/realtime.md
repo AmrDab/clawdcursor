@@ -43,6 +43,10 @@ Ready (claude): hold Ctrl+Win to talk, release to send. Escape while held, or sa
 
 The hotkey is only observed, not swallowed: the key press also reaches the program that has focus. That is why the default is held modifiers alone: a chord such as Ctrl+Win types nothing, and some apps already own combinations like Ctrl+Alt+Space (the Claude desktop app does). While you hold a modifier-only chord, pressing any other key (for example Windows' own Ctrl+Win+D) abandons the recording without sending it, and Shift or Alt held as well are ignored. `clawdcursor realtime` sends no keys of its own while you hold the chord.
 
+## Agent and model
+
+`clawdcursor doctor --setup` has a Realtime step: choose Claude Code (its own default model, Sonnet 5.5, Opus 5.5 or Haiku 5.5) or Codex (its default). The choice is saved in `realtime.json` in the clawdcursor folder. `--agent` and `--model` override it for one run, and the Ready line names the model, for example `Ready (claude, Sonnet 5.5)`.
+
 ## Instant commands
 
 A few plain spoken commands run straight through clawdcursor's tools with no model, in well under a second. Anything else goes to your agent as before. Leading "please" or "can you" and a trailing "please" are fine.

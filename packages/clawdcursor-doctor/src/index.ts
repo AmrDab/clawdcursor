@@ -4,3 +4,4 @@
  */
 export { runSetup, TEST_TASK, type SetupContext, type AgentApi } from './setup';
 export { writePrivateJson, restrictToOwner, icaclsArgs } from './store';
+export { realtimeStep, describeRealtime, type RealtimeApi, type RealtimeIo } from './realtime';

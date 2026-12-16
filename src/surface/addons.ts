@@ -27,7 +27,7 @@ interface TaskResult { exitCode: number }
 interface AgentAddon {
   runTask(opts: { task: string; with?: string; model?: string; granular?: boolean }, ctx: CoreContext): Promise<TaskResult>;
   runLogs(opts: Record<string, unknown>, ctx: CoreContext): Promise<number>;
-  runVoice(opts: { agent?: string; hotkey?: string; saveAudio?: string; yes?: boolean; instant?: boolean }, ctx: CoreContext): Promise<{ exitCode: number }>;
+  runVoice(opts: { agent?: string; model?: string; hotkey?: string; saveAudio?: string; yes?: boolean; instant?: boolean }, ctx: CoreContext): Promise<{ exitCode: number }>;
 }
 interface DoctorAddon { runSetup(ctx: CoreContext & { agent: AgentAddon; hasConsent(): boolean }): Promise<number> }
 
@@ -183,7 +183,7 @@ export async function runLogsCommand(opts: { follow?: boolean; session?: string;
 }
 
 /** `clawdcursor realtime`: push-to-talk, transcribed offline, handed to the person's own agent CLI. The add-on installs its own speech packages and models, asking first. */
-export async function runVoiceCommand(opts: { agent?: string; hotkey?: string; saveAudio?: string; yes?: boolean; instant?: boolean }): Promise<number> {
+export async function runVoiceCommand(opts: { agent?: string; model?: string; hotkey?: string; saveAudio?: string; yes?: boolean; instant?: boolean }): Promise<number> {
   if (!hasConsent()) { DEFAULT_DEPS.out(CONSENT_FIRST); return 1; }
   const ready = await ensureAddons([AGENT_ADDON], '`clawdcursor realtime`', { preApproved: opts.yes });
   if (ready !== 'ready') return ready;
