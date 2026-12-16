@@ -95,17 +95,17 @@ describe('recording', () => {
     const r = rig({ transcripts: ['open the calculator'] });
     await r.speak(1);
     expect(r.agent.sent).toEqual(['open the calculator']);
-    expect(r.lines).toContain('You: open the calculator');
+    expect(r.lines).toContain('You: open the calculator  (0.0 s)');
     r.agent.settle({ ok: true, text: 'Working on it.\nOpened the Calculator.' });
     await tick();
-    expect(r.lines).toContain('Done: Opened the Calculator.');
+    expect(r.lines).toContain('Done in 0.0 s: Opened the Calculator.');
   });
   it('a failed request is reported as such', async () => {
     const r = rig({ transcripts: ['x y'] });
     await r.speak(1);
     r.agent.settle({ ok: false, text: 'claude exited (code 1)' });
     await tick();
-    expect(r.lines).toContain('Failed: claude exited (code 1)');
+    expect(r.lines).toContain('Failed in 0.0 s: claude exited (code 1)');
   });
 });
 
@@ -128,7 +128,7 @@ describe('queueing', () => {
     r.session.onKey('down'); r.mics[1].onChunk!(seconds(1)); r.session.onKey('up');
     await tick(); await tick(); await tick();
     expect(r.agent.sent).toEqual(['a b']);
-    expect(r.lines.indexOf('You: a b')).toBeLessThan(r.lines.indexOf('You: c d'));
+    expect(r.lines.findIndex(l => l.startsWith('You: a b'))).toBeLessThan(r.lines.findIndex(l => l.startsWith('You: c d')));
   });
 });
 
@@ -149,6 +149,24 @@ describe('abandon (another key joined the chord)', () => {
     expect(r.agent.aborted).toBe(0);
     r.agent.settle({ ok: true, text: 'one' }); await tick(); await tick();
     expect(r.agent.sent).toEqual(['long job', 'queued job']);
+  });
+});
+
+describe('timings', () => {
+  it('prints release-to-text on the transcript and submit-to-done on the result', async () => {
+    let now = 1000;
+    const lines: string[] = [];
+    const mics: FakeMic[] = [];
+    const agent = new FakeAgent();
+    const recognizer = { transcribe: async () => { now += 400; return 'open paint'; } };
+    const session = new VoiceSession({ hook: { start() {}, stop() {} }, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, out: l => lines.push(l), clock: () => now });
+    session.onKey('down'); mics[0].onChunk!(seconds(1)); session.onKey('up');
+    await tick(); await tick();
+    expect(lines).toContain('You: open paint  (0.4 s)');
+    now += 12300;
+    agent.settle({ ok: true, text: 'Opened Paint.' });
+    await tick();
+    expect(lines).toContain('Done in 12.3 s: Opened Paint.');
   });
 });
 

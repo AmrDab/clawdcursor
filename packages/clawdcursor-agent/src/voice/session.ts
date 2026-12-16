@@ -30,6 +30,8 @@ export interface SessionDeps {
   /** A directory to write each recording to as a WAV (debugging only); unset = no audio is ever written. */
   saveAudio?: string;
   now?(): Date;
+  /** Milliseconds, for the timings printed (default Date.now). */
+  clock?(): number;
 }
 
 export class VoiceSession {
@@ -97,16 +99,19 @@ export class VoiceSession {
     if (audio.length < MIN_SECONDS * SAMPLE_RATE) { this.d.out('(too short, ignored)'); return; }
     this.d.out(`Heard ${(audio.length / SAMPLE_RATE).toFixed(1)} s, transcribing...`);
     this.save(audio);
-    this.chain = this.chain.then(() => this.transcribe(audio));
+    const released = this.clock();
+    this.chain = this.chain.then(() => this.transcribe(audio, released));
   }
 
-  private async transcribe(audio: Float32Array): Promise<void> {
+  private clock(): number { return (this.d.clock ?? Date.now)(); }
+
+  private async transcribe(audio: Float32Array, released: number): Promise<void> {
     if (this.closed) return;
     let text = '';
     try { text = await this.d.recognizer.transcribe(audio); } catch (e) { this.d.out(`Could not transcribe: ${(e as Error).message}`); return; }
     if (this.closed) return;
     if (!text) { this.d.out('(no speech heard, ignored)'); return; }
-    this.d.out(`You: ${text}`);
+    this.d.out(`You: ${text}  (${seconds(this.clock() - released)})`);
     if (isStopWord(text)) { this.abortAll('Stopped.'); return; }
     this.submit(text);
   }
@@ -120,9 +125,10 @@ export class VoiceSession {
     this.running = true;
     let next: string | undefined = first;
     while (next !== undefined && !this.closed) {
+      const submitted = this.clock();
       const reply = await this.d.agent.send(next);
       if (this.closed) break;
-      if (!reply.stopped) this.d.out(reply.ok ? `Done: ${lastLine(reply.text)}` : `Failed: ${lastLine(reply.text)}`);
+      if (!reply.stopped) this.d.out(`${reply.ok ? 'Done' : 'Failed'} in ${seconds(this.clock() - submitted)}: ${lastLine(reply.text)}`);
       next = this.queue.shift();
     }
     this.running = false;
@@ -161,6 +167,8 @@ export class VoiceSession {
     this.d.agent.close();
   }
 }
+
+const seconds = (ms: number) => `${(Math.max(0, ms) / 1000).toFixed(1)} s`;
 
 function lastLine(t: string): string {
   return t.split('\n').map(l => l.trim()).filter(Boolean).pop() ?? '(no reply)';
