@@ -16,6 +16,11 @@ import { wavBytes } from './wav';
 
 export const MIN_SECONDS = 0.3;
 export const MAX_SECONDS = 60;
+/** Audio kept from before the chord formed (the microphone opens at its first key), and how long that wait may last. */
+export const PREROLL_SECONDS = 1;
+export const ARM_TIMEOUT_MS = 1500;
+/** The microphone stays open this long after the release, for a last syllable spoken as the keys come up. */
+export const POSTROLL_MS = 250;
 
 /** "Stop." / "cancel" / "Cancel!" and nothing else: said alone, it aborts instead of being sent to the agent. */
 export function isStopWord(text: string): boolean {
@@ -35,6 +40,9 @@ export interface SessionDeps {
   clock?(): number;
   /** Written at each release (handoff.ts) and removed on shutdown. */
   handoff?: { stamp(at: number): void; clear(): void };
+  /** Overrides, for tests. */
+  postRollMs?: number;
+  armTimeoutMs?: number;
 }
 
 export class VoiceSession {
@@ -42,6 +50,12 @@ export class VoiceSession {
   private chunks: Float32Array[] = [];
   private samples = 0;
   private recording = false;
+  private armed = false;                              // the microphone is open for a chord that has not formed yet
+  private preroll: Float32Array[] = [];
+  private prerollSamples = 0;
+  private armTimer: ReturnType<typeof setTimeout> | null = null;
+  private postTimer: ReturnType<typeof setTimeout> | null = null;
+  private releasing: (() => void) | null = null;       // a release waiting out its post-roll
   private splitter = new ChunkSplitter();
   private texts: Promise<string>[] = [];            // the closed chunks of this recording, decoding in order
   private decoding: Promise<unknown> = Promise.resolve();   // one decode at a time, across recordings
@@ -57,36 +71,81 @@ export class VoiceSession {
 
   onKey(ev: HotkeyEvent): void {
     if (this.closed) return;
-    if (ev === 'down') this.beginRecording();
-    else if (ev === 'up') this.endRecording();
+    if (ev === 'arm') this.arm();
+    else if (ev === 'disarm') this.disarm();
+    else if (ev === 'down') this.beginRecording();
+    else if (ev === 'up') this.release();
     else if (ev === 'abandon') this.takeRecording();   // another key joined the chord: not for us, dropped silently
     else this.cancelByKey();
   }
 
+  /** The first key of the chord is down: open the microphone now and keep the last second, so the start is not lost to the wait. */
+  private arm(): void {
+    this.finishRelease();   // a release still in its post-roll gives the microphone up first
+    if (this.recording || this.armed) return;
+    this.preroll = []; this.prerollSamples = 0;
+    if (!this.openMic()) return;
+    this.armed = true;
+    this.armTimer = setTimeout(() => this.disarm(), this.d.armTimeoutMs ?? ARM_TIMEOUT_MS);
+  }
+
+  /** The chord did not form: close the microphone and forget what it heard. */
+  private disarm(): void {
+    if (!this.armed) return;
+    this.armed = false;
+    this.clearArmTimer();
+    this.mic?.stop(); this.mic = null;
+    this.preroll = []; this.prerollSamples = 0;
+  }
+
+  private clearArmTimer(): void { if (this.armTimer) { clearTimeout(this.armTimer); this.armTimer = null; } }
+
+  /** Start the microphone; false (and a message) when it cannot be opened. */
+  private openMic(): boolean {
+    const mic = this.d.newMic();
+    try {
+      mic.start(c => this.onAudio(c));
+      this.mic = mic;
+      return true;
+    } catch (e) {
+      this.d.out(`Cannot open the microphone: ${(e as Error).message}`);
+      return false;
+    }
+  }
+
+  private onAudio(c: Float32Array): void {
+    if (this.armed) {   // before the chord: only the last PREROLL_SECONDS are kept
+      this.preroll.push(c); this.prerollSamples += c.length;
+      while (this.preroll.length > 1 && this.prerollSamples - this.preroll[0].length >= PREROLL_SECONDS * SAMPLE_RATE) this.prerollSamples -= this.preroll.shift()!.length;
+      return;
+    }
+    if (!this.recording) return;
+    this.append(c);
+  }
+
+  private append(c: Float32Array): void {
+    const room = MAX_SECONDS * SAMPLE_RATE - this.samples;
+    if (room <= 0) return;
+    const part = c.length > room ? c.subarray(0, room) : c;
+    this.chunks.push(part); this.samples += part.length;
+    for (const chunk of this.splitter.feed(part)) this.decodeChunk(chunk);   // a pause: decode what came before it now
+    if (this.samples >= MAX_SECONDS * SAMPLE_RATE && !this.releasing) {
+      this.d.out(`(${MAX_SECONDS} s limit reached: sending what was said)`);
+      this.endRecording();
+    }
+  }
+
   private beginRecording(): void {
     if (this.recording) return;
-    this.recording = true;
+    this.finishRelease();
     this.chunks = []; this.samples = 0;
     this.splitter = new ChunkSplitter(); this.texts = [];
-    this.mic = this.d.newMic();
+    const lead = this.armed ? this.preroll : null;
+    if (this.armed) { this.armed = false; this.clearArmTimer(); this.preroll = []; this.prerollSamples = 0; }
+    else if (!this.openMic()) return;
+    this.recording = true;
     this.d.out('Listening... (release to send)');
-    try {
-      this.mic.start(c => {
-        if (!this.recording) return;
-        const room = MAX_SECONDS * SAMPLE_RATE - this.samples;
-        if (room <= 0) return;
-        const part = c.length > room ? c.subarray(0, room) : c;
-        this.chunks.push(part); this.samples += part.length;
-        for (const chunk of this.splitter.feed(part)) this.decodeChunk(chunk);   // a pause: decode what came before it now
-        if (this.samples >= MAX_SECONDS * SAMPLE_RATE) {
-          this.d.out(`(${MAX_SECONDS} s limit reached: sending what was said)`);
-          this.endRecording();
-        }
-      });
-    } catch (e) {
-      this.recording = false; this.mic = null;
-      this.d.out(`Cannot open the microphone: ${(e as Error).message}`);
-    }
+    for (const c of lead ?? []) this.append(c);   // what was heard between the first key and the chord
   }
 
   /** Stop the microphone; the recording, if there is one, is returned. */
@@ -101,14 +160,30 @@ export class VoiceSession {
     return all;
   }
 
-  private endRecording(): void {
+  /** The key came up: stamp the release now, keep recording for the post-roll, then send. */
+  private release(): void {
+    if (!this.recording || this.releasing) return;
+    const released = this.clock();
+    // The release is the person's own input: clawdcursor need not wait for it to go quiet. Stamped now, not after the post-roll.
+    const stamped = this.samples >= MIN_SECONDS * SAMPLE_RATE;
+    if (stamped) this.d.handoff?.stamp(released);
+    const wait = this.d.postRollMs ?? POSTROLL_MS;
+    if (wait <= 0) { this.endRecording(released, stamped); return; }
+    const done = () => { this.releasing = null; if (this.postTimer) { clearTimeout(this.postTimer); this.postTimer = null; } this.endRecording(released, stamped); };
+    this.releasing = done;
+    this.postTimer = setTimeout(done, wait);
+  }
+
+  /** A release waiting out its post-roll ends now (the person is already talking again). */
+  private finishRelease(): void { this.releasing?.(); }
+
+  private endRecording(released: number = this.clock(), stamped = false): void {
     const audio = this.takeRecording();
     if (!audio) return;
     if (audio.length < MIN_SECONDS * SAMPLE_RATE) { this.d.out('(too short, ignored)'); return; }
+    if (!stamped) this.d.handoff?.stamp(released);
     this.d.out(`Heard ${(audio.length / SAMPLE_RATE).toFixed(1)} s, transcribing...`);
     this.save(audio);
-    const released = this.clock();
-    this.d.handoff?.stamp(released);   // the release is the person's own input: clawdcursor need not wait for it to go quiet
     const last = this.splitter.flush();
     if (last) this.decodeChunk(last);
     const texts = this.texts; this.texts = [];
@@ -180,7 +255,9 @@ export class VoiceSession {
   shutdown(): void {
     if (this.closed) return;
     this.closed = true;
-    this.recording = false;
+    this.recording = false; this.armed = false; this.releasing = null;
+    this.clearArmTimer();
+    if (this.postTimer) { clearTimeout(this.postTimer); this.postTimer = null; }
     this.mic?.stop(); this.mic = null;
     this.d.hook.stop();
     this.queue = [];

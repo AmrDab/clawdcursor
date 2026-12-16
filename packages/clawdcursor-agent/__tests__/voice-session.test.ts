@@ -42,7 +42,7 @@ function rig(opts: { saveAudio?: string; transcripts?: string[] } = {}) {
   const heard = [...(opts.transcripts ?? [])];
   const hook: Hook & { stopped: boolean } = { stopped: false, start() { /* the test calls onKey */ }, stop() { this.stopped = true; } };
   const recognizer = { transcribe: vi.fn(async () => heard.shift() ?? '') };
-  const session = new VoiceSession({
+  const session = new VoiceSession({ postRollMs: 0,
     hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, out: l => lines.push(l),
     saveAudio: opts.saveAudio, now: () => new Date('2026-12-15T12:00:00Z'),
   });
@@ -159,7 +159,7 @@ describe('timings', () => {
     const mics: FakeMic[] = [];
     const agent = new FakeAgent();
     const recognizer = { transcribe: async () => { now += 400; return 'open paint'; } };
-    const session = new VoiceSession({ hook: { start() {}, stop() {} }, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, out: l => lines.push(l), clock: () => now });
+    const session = new VoiceSession({ postRollMs: 0, hook: { start() {}, stop() {} }, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, out: l => lines.push(l), clock: () => now });
     session.onKey('down'); mics[0].onChunk!(seconds(1)); session.onKey('up');
     await tick(); await tick();
     expect(lines).toContain('You: open paint  (0.4 s)');
@@ -283,7 +283,7 @@ describe('transcribing while the person is still talking', () => {
     const decoded: number[] = [];
     const words = ['open paint', 'and draw', 'a clock'];
     const recognizer = { transcribe: async (a: Float32Array) => { decoded.push(Math.round(a.length / SAMPLE_RATE * 10) / 10); return words[decoded.length - 1]; } };
-    const session = new VoiceSession({ hook: { start() {}, stop() {} }, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, out: l => lines.push(l) });
+    const session = new VoiceSession({ postRollMs: 0, hook: { start() {}, stop() {} }, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, out: l => lines.push(l) });
     session.onKey('down');
     const feed = (a: Float32Array) => { for (let at = 0; at < a.length; at += 1600) mics[0].onChunk!(a.subarray(at, at + 1600)); };
     feed(tone(1.8)); feed(hush(0.5));
@@ -304,7 +304,7 @@ describe('transcribing while the person is still talking', () => {
     const mics: FakeMic[] = [];
     const agent = new FakeAgent();
     const recognizer = { transcribe: vi.fn(async () => 'partial') };
-    const session = new VoiceSession({ hook: { start() {}, stop() {} }, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, out: () => {} });
+    const session = new VoiceSession({ postRollMs: 0, hook: { start() {}, stop() {} }, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, out: () => {} });
     session.onKey('down');
     for (const a of [tone(1.8), hush(0.5)]) for (let at = 0; at < a.length; at += 1600) mics[0].onChunk!(a.subarray(at, at + 1600));
     await tick();
@@ -320,7 +320,7 @@ describe('hand-off to clawdcursor', () => {
     let cleared = 0;
     const mics: FakeMic[] = [];
     let now = 5000;
-    const session = new VoiceSession({
+    const session = new VoiceSession({ postRollMs: 0,
       hook: { start() {}, stop() {} }, newMic: () => { const m = new FakeMic(); mics.push(m); return m; },
       recognizer: { transcribe: async () => transcripts.shift() ?? '' }, agent: new FakeAgent(), out: () => {}, clock: () => now,
       handoff: { stamp: at => stamps.push(at), clear: () => { cleared++; } },
@@ -341,5 +341,137 @@ describe('hand-off to clawdcursor', () => {
     h.session.onKey('down'); h.mics[0].onChunk!(seconds(0.1)); h.session.onKey('up');
     h.session.onKey('down'); h.mics[1].onChunk!(seconds(1)); h.session.onKey('abandon'); h.session.onKey('up');
     expect(h.stamps).toEqual([]);
+  });
+});
+
+describe('microphone pre-open and post-roll', () => {
+  const secs = (s: number, v = 0.1) => new Float32Array(Math.round(s * SAMPLE_RATE)).fill(v);
+  function rig2(o: { postRollMs?: number; armTimeoutMs?: number; transcripts?: string[] } = {}) {
+    const lines: string[] = [];
+    const mics: FakeMic[] = [];
+    const stamps: number[] = [];
+    const agent = new FakeAgent();
+    const heard: Float32Array[] = [];
+    const t = [...(o.transcripts ?? ['open paint'])];
+    let now = 1000;
+    const session = new VoiceSession({
+      postRollMs: o.postRollMs ?? 250, armTimeoutMs: o.armTimeoutMs ?? 1500, clock: () => now,
+      hook: { start() {}, stop() {} }, newMic: () => { const m = new FakeMic(); mics.push(m); return m; },
+      recognizer: { transcribe: async a => { heard.push(a); return t.shift() ?? ''; } }, agent, out: l => lines.push(l),
+      handoff: { stamp: at => stamps.push(at), clear() {} },
+    });
+    return { session, lines, mics, stamps, heard, agent, setNow: (n: number) => { now = n; } };
+  }
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('arm opens the microphone; the audio heard before the chord is the start of the recording', async () => {
+    const r = rig2({ postRollMs: 0 });
+    r.session.onKey('arm');
+    expect(r.mics).toHaveLength(1);
+    r.mics[0].onChunk!(secs(0.4, 0.1));
+    r.session.onKey('down');
+    expect(r.mics).toHaveLength(1);        // the same microphone carries on
+    r.mics[0].onChunk!(secs(0.6, 0.2));
+    r.session.onKey('up');
+    await tick(); await tick();
+    const audio = r.heard[0];
+    expect(audio.length).toBe(Math.round(1.0 * SAMPLE_RATE));
+    expect(audio[0]).toBeCloseTo(0.1);     // pre-roll first
+    expect(audio[audio.length - 1]).toBeCloseTo(0.2);
+    expect(r.lines).toContain('Heard 1.0 s, transcribing...');
+  });
+  it('keeps only the last second before the chord', async () => {
+    const r = rig2({ postRollMs: 0 });
+    r.session.onKey('arm');
+    for (let i = 0; i < 10; i++) r.mics[0].onChunk!(secs(0.3, i / 100));   // 3 s of pre-roll
+    r.session.onKey('down');
+    r.mics[0].onChunk!(secs(0.5));
+    r.session.onKey('up');
+    await tick(); await tick();
+    const len = r.heard[0].length / SAMPLE_RATE;
+    expect(len).toBeGreaterThanOrEqual(1.4);
+    expect(len).toBeLessThan(1.9);          // about 1 s (whole 0.3 s pieces) + 0.5 s, never 3.5 s
+    expect(r.heard[0][0]).toBeCloseTo(0.06);   // the oldest pieces were dropped
+  });
+  it('disarm (released alone, or Ctrl+C) closes the microphone and keeps nothing', async () => {
+    const r = rig2({ postRollMs: 0 });
+    r.session.onKey('arm');
+    r.mics[0].onChunk!(secs(1));
+    r.session.onKey('disarm');
+    expect(r.mics[0].stopped).toBe(true);
+    r.session.onKey('arm'); r.session.onKey('down');           // the next chord starts from nothing
+    r.mics[1].onChunk!(secs(0.5));
+    r.session.onKey('up');
+    await tick(); await tick();
+    expect(r.heard[0].length).toBe(Math.round(0.5 * SAMPLE_RATE));   // none of the discarded second
+    expect(r.lines.filter(l => l.startsWith('Listening')).length).toBe(1);
+  });
+  it('a chord that does not form within 1.5 s closes the microphone silently', async () => {
+    const r = rig2();
+    r.session.onKey('arm');
+    r.mics[0].onChunk!(secs(1));
+    vi.advanceTimersByTime(1499);
+    expect(r.mics[0].stopped).toBe(false);
+    vi.advanceTimersByTime(2);
+    expect(r.mics[0].stopped).toBe(true);
+    expect(r.lines).toEqual([]);
+    r.session.onKey('down');                      // a late chord opens a fresh microphone
+    expect(r.mics).toHaveLength(2);
+    r.mics[1].onChunk!(secs(0.5));
+    r.session.onKey('abandon');
+    expect(r.heard).toEqual([]);
+  });
+  it('an armed microphone that is discarded sends nothing, whatever it heard', async () => {
+    const r = rig2({ postRollMs: 0 });
+    r.session.onKey('arm'); r.mics[0].onChunk!(secs(1)); r.session.onKey('disarm');
+    r.session.onKey('up');
+    await tick(); await tick();
+    expect(r.heard).toEqual([]);
+    expect(r.agent.sent).toEqual([]);
+  });
+  it('after the release the microphone stays open for 250 ms and its audio is included; Heard counts it', async () => {
+    const r = rig2();
+    r.session.onKey('down');
+    r.mics[0].onChunk!(secs(1, 0.1));
+    r.session.onKey('up');
+    expect(r.mics[0].stopped).toBe(false);
+    r.mics[0].onChunk!(secs(0.2, 0.3));            // the last syllable
+    vi.advanceTimersByTime(249);
+    expect(r.mics[0].stopped).toBe(false);
+    vi.advanceTimersByTime(2);
+    expect(r.mics[0].stopped).toBe(true);
+    await vi.waitFor(() => expect(r.heard).toHaveLength(1));
+    expect(r.heard[0].length).toBe(Math.round(1.2 * SAMPLE_RATE));
+    expect(r.heard[0][r.heard[0].length - 1]).toBeCloseTo(0.3);
+    expect(r.lines).toContain('Heard 1.2 s, transcribing...');
+  });
+  it('the hand-off stamp is written at the release, not after the post-roll', async () => {
+    const r = rig2();
+    r.session.onKey('down');
+    r.mics[0].onChunk!(secs(1));
+    r.setNow(4000);
+    r.session.onKey('up');
+    expect(r.stamps).toEqual([4000]);              // already, before the 250 ms are up
+    r.setNow(4250);
+    vi.advanceTimersByTime(250);
+    await vi.waitFor(() => expect(r.heard).toHaveLength(1));
+    expect(r.stamps).toEqual([4000]);              // once, with the release time
+  });
+  it('pressing again during the post-roll ends the first recording at once and starts the next', async () => {
+    const r = rig2({ transcripts: ['one', 'two'] });
+    r.session.onKey('down'); r.mics[0].onChunk!(secs(1));
+    r.session.onKey('up');
+    r.session.onKey('arm');
+    expect(r.mics[0].stopped).toBe(true);
+    expect(r.mics).toHaveLength(2);
+    await vi.waitFor(() => expect(r.heard).toHaveLength(1));
+  });
+  it('shutdown during a post-roll or an arm leaves no timer or microphone running', () => {
+    const r = rig2();
+    r.session.onKey('arm');
+    r.session.shutdown();
+    expect(r.mics[0].stopped).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

@@ -62,7 +62,7 @@ clawdcursor waits a few seconds after you last touched the keyboard or mouse bef
 ## Privacy
 
 - Speech recognition runs entirely on your computer. Audio never leaves it, and nothing in `clawdcursor realtime` listens on the network.
-- Audio is held in memory only while you hold the key and is not saved (unless you pass `--save-audio`). The microphone is open only while the hotkey is held.
+- Audio is held in memory only while you hold the key and is not saved (unless you pass `--save-audio`). The microphone opens briefly as soon as the first key of the chord (Ctrl or Win) goes down, so the start of your sentence is not lost while you press the second key. Nothing from that moment is kept unless the chord is held: if you let go, press another key (Ctrl+C) or the chord does not form within 1.5 s, the microphone closes and what it heard is thrown away. Only the last second before the chord is ever kept. It stays open for about 0.25 s after you release, so a last syllable is not cut. Windows may show the microphone indicator briefly when you press Ctrl or Win.
 - The only network use is the one-time download of the packages (npm) and the model (GitHub), after you say yes. The model is checked against its published size and SHA-256.
 - The **text** of your request goes to your own agent (Claude Code or Codex), under that product's own terms, like anything you type to it.
 

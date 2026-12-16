@@ -72,7 +72,11 @@ export function describeHotkey(h: Hotkey, platform: string = process.platform): 
 
 export interface KeyEvent { keycode: number; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; metaKey: boolean }
 /** `abandon`: another key was pressed during a modifier-only chord (Ctrl+Win+D is Windows' own): drop the recording. */
-export type HotkeyEvent = 'down' | 'up' | 'escape' | 'abandon';
+/**
+ * `arm`: the first required modifier of a chord went down (the microphone can start warming up); `disarm`: the chord will
+ * not form after all (released alone, or another key joined: Ctrl+C), so what was heard is thrown away.
+ */
+export type HotkeyEvent = 'down' | 'up' | 'escape' | 'abandon' | 'arm' | 'disarm';
 
 /** UiohookKey's key names -> keycodes (the module's own table is handed in, so none is copied here). */
 export type KeyMap = Record<string, number>;
@@ -96,6 +100,7 @@ const FLAG: Record<Modifier, keyof KeyEvent> = { ctrl: 'ctrlKey', alt: 'altKey',
 export class HotkeyTracker {
   private held = false;
   private abandoned = false;
+  private armed = false;
   private readonly down = new Set<number>();
   private readonly main: number | null;
   private readonly escape: number;
@@ -154,10 +159,16 @@ export class HotkeyTracker {
         return 'abandon';
       }
       this.abandoned = true;   // a key is down: forming the chord now is not a hold-to-talk
+      if (this.armed) { this.armed = false; return 'disarm'; }
       return null;
     }
     if (this.held || this.abandoned) return null;
-    if (!this.required.every(f => this.familyDown(f))) return null;
+    if (!this.required.every(f => this.familyDown(f))) {
+      if (this.armed || !this.modCodes.has(e.keycode)) return null;
+      this.armed = true;
+      return 'arm';
+    }
+    this.armed = false;
     this.held = true;
     return 'down';
   }
@@ -167,6 +178,7 @@ export class HotkeyTracker {
     let out: HotkeyEvent | null = null;
     if (this.held && !this.required.every(f => this.familyDown(f))) { this.held = false; out = 'up'; }
     if (this.abandoned && !this.required.some(f => this.familyDown(f))) this.abandoned = false;
+    if (this.armed && !this.required.some(f => this.familyDown(f))) { this.armed = false; out = 'disarm'; }
     return out;
   }
 }
