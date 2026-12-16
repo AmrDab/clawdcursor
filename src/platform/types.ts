@@ -72,6 +72,8 @@ export interface WindowInfo {
   isMinimized: boolean;
   /** Platform-opaque handle for re-targeting. */
   handle?: number | string;
+  /** Windows, the window in front only: an owned window (a dialog, a message box): it belongs to another window of the app. */
+  owned?: boolean;
   /**
    * Windows: the app a frame window hosts. A UWP app's top-level window belongs to ApplicationFrameHost; the app
    * itself owns the `Windows.UI.Core.CoreWindow` child. Reported by the launch's Win32 window read, so the app is

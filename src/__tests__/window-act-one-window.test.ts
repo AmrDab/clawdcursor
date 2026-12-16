@@ -34,6 +34,7 @@ const run = vi.fn();
 vi.mock('../platform/ps-runner', () => ({ psRunner: { run: (c: unknown) => run(c), start: vi.fn(), stop: vi.fn() } }));
 
 import { WindowsAdapter } from '../platform/windows';
+import { setTarget, resetTarget } from '../core/target-window';
 import { matchWindows, selectionProblem } from '../platform/window-match';
 import type { WindowInfo } from '../platform/types';
 
@@ -109,10 +110,24 @@ describe('WindowsAdapter — close, minimize and focus act on one named window',
     expect(adapter.takeWindowNote()).toBe('Minimized window "Inbox - Google Chrome" [chrome] pid:10.');
   });
 
-  it('focus with a title two windows hold is an error that lists them, and the bridge is not asked', async () => {
-    expect(await adapter.focusWindow({ processName: 'chrome', title: 'e' })).toBe(false);
-    expect(adapter.takeFocusFailure()).toMatch(/windows match processName "chrome" and title "e"/);
-    expect(run.mock.calls.filter(c => (c[0] as { cmd: string }).cmd === 'focus-window')).toHaveLength(0);
+  it('focus with a title two windows hold picks one by a stated rule (the newest handle), and the reply says which and why', async () => {
+    resetTarget();
+    run.mockResolvedValue({ success: true, foreground: true, processId: 10, title: 'Restore pages?' });
+    expect(await adapter.focusWindow({ processName: 'chrome', title: 'e' })).toBe(true);
+    expect(run).toHaveBeenCalledWith({ cmd: 'focus-window', restore: true, handle: 1002 });
+    const note = adapter.takeWindowNote()!;
+    expect(note).toContain('2 windows matched, chose the newest by window handle');
+    expect(note).toContain('handle:1002');
+  });
+
+  it('focus with such a title prefers the window the agent is working in', async () => {
+    setTarget({ handle: 1001, processId: 10, processName: 'chrome', title: 'Inbox - Google Chrome' });
+    run.mockResolvedValue({ success: true, foreground: true, processId: 10, title: 'Inbox - Google Chrome' });
+    try {
+      expect(await adapter.focusWindow({ processName: 'chrome', title: 'e' })).toBe(true);
+      expect(run).toHaveBeenCalledWith({ cmd: 'focus-window', restore: true, handle: 1001 });
+      expect(adapter.takeWindowNote()).toContain('chose the window you are working in');
+    } finally { resetTarget(); }
   });
 
   it('focus by an app name alone brings up its first window and names it (not an error)', async () => {

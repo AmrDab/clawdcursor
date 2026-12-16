@@ -1281,7 +1281,7 @@ function Cmd-GetForegroundWindow {
         }
     } catch {}
     $cls = ''; try { $cls = [ScreenPM]::ClassOf($fgWin) } catch {}
-    $fg = [ordered]@{ handle=[int]$fgWin; processId=$wpid; processName=$pName; appName=(Get-AppName $wpid $pName); title=$title; className=$cls; bounds=$bounds; isMinimized=$isMin; success=$true }
+    $fg = [ordered]@{ handle=[int]$fgWin; processId=$wpid; processName=$pName; appName=(Get-AppName $wpid $pName); title=$title; className=$cls; bounds=$bounds; isMinimized=$isMin; success=$true; owned=([ScreenPM]::GetWindow($fgWin, 4) -ne [IntPtr]::Zero) }
     # The taskbar or a flyout of the shell in front (the tray overflow, Start): the input guard reads this (control.ts).
     $ex = 0; try { $ex = [ScreenPM]::GetWindowLong($fgWin, -20) } catch {}
     if (Test-ShellSurface $cls $pName $ex) { $fg.shell = $true }
