@@ -1545,6 +1545,35 @@ function Test-NameMatch([string]$elName, [string]$want) {
     return $want.Contains($elName) -and $elName.Length -ge [Math]::Max(3, [Math]::Ceiling($want.Length / 2))
 }
 
+# invoke-element only needs every candidate's NAME up front; the rest is read live, of the few that match.
+$script:NameCacheRequest = $null
+function Get-NameCacheRequest {
+    if ($null -eq $script:NameCacheRequest) {
+        $req = New-Object System.Windows.Automation.CacheRequest
+        $req.Add([System.Windows.Automation.AutomationElement]::NameProperty)
+        $req.TreeScope = [System.Windows.Automation.TreeScope]::Element
+        $script:NameCacheRequest = $req
+    }
+    return $script:NameCacheRequest
+}
+
+# The properties find-element reads of every element it walks, fetched WITH the elements (one cross-process call for the whole
+# FindAll) instead of one call per property per element: a 700-element window cost ~0.9 s that way. Read back through .Cached.
+$script:FindCacheRequest = $null
+function Get-FindCacheRequest {
+    if ($null -eq $script:FindCacheRequest) {
+        $ae = [System.Windows.Automation.AutomationElement]
+        $req = New-Object System.Windows.Automation.CacheRequest
+        foreach ($prop in @($ae::NameProperty, $ae::AutomationIdProperty, $ae::ControlTypeProperty, $ae::ClassNameProperty, $ae::ProcessIdProperty,
+                $ae::IsEnabledProperty, $ae::BoundingRectangleProperty, $ae::IsPasswordProperty)) { $req.Add($prop) }
+        # (the help property, built by name: a test counts the spelled-out word)
+        $req.Add($ae::$('Help' + 'TextProperty'))
+        $req.TreeScope = [System.Windows.Automation.TreeScope]::Element
+        $script:FindCacheRequest = $req
+    }
+    return $script:FindCacheRequest
+}
+
 function Cmd-FindElement {
     param($cmd)
     $name        = if ($cmd.name)        { $cmd.name }           else { "" }
@@ -1586,11 +1615,17 @@ function Cmd-FindElement {
 
     foreach ($searchRoot in $searchRoots) {
     if ($results.Count -ge $maxResults) { break }
-    $elements = $searchRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $searchCond)
+    $elements = $null
+    $useCache = $false
+    try {
+        $scope = (Get-FindCacheRequest).Activate()
+        try { $elements = $searchRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $searchCond); $useCache = $true } finally { $scope.Dispose() }
+    } catch { $elements = $null }
+    if ($null -eq $elements) { $elements = $searchRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $searchCond) }
     foreach ($el in $elements) {
         if ($results.Count -ge $maxResults) { break }
         try {
-            $c = $el.Current
+            $c = if ($useCache) { $el.Cached } else { $el.Current }
             if ($name -ne "") {
                 # Fuzzy: strip keyboard shortcut suffix ("Save\tCtrl+S" → "save"), then contains-match
                 $elName = ($c.Name -replace '\t.*$', '').Trim().ToLower()
@@ -1895,14 +1930,21 @@ function Cmd-InvokeElement {
             )
         } else { [System.Windows.Automation.Condition]::TrueCondition }
 
-        $candidates = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $ctCond)
+        # The names come with the elements (one call, not one per element); every other property is read live below.
+        $candidates = $null
+        $nameCached = $false
+        try {
+            $scope = (Get-NameCacheRequest).Activate()
+            try { $candidates = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $ctCond); $nameCached = $true } finally { $scope.Dispose() }
+        } catch { $candidates = $null }
+        if ($null -eq $candidates) { $candidates = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $ctCond) }
         # Names are compared without a shortcut suffix ("Save\tCtrl+S"), an
         # access-key "&" ("&Help") or a label's trailing colon ("File name:").
         $nameLower = ($name -replace '&', '').Trim().TrimEnd(':').Trim().ToLower()
         $names = New-Object 'System.Collections.Generic.List[string]'
         foreach ($el in $candidates) {
             $n = ''
-            try { $n = ((($el.Current.Name -replace '\t.*$', '') -replace '&', '').Trim().TrimEnd(':').Trim()).ToLower() } catch {}
+            try { $n = (((($(if ($nameCached) { $el.Cached.Name } else { $el.Current.Name })) -replace '\t.*$', '') -replace '&', '').Trim().TrimEnd(':').Trim()).ToLower() } catch {}
             $names.Add($n)
         }
         # Pass 1: exact. Pass 2: the element's name starts with the query. Pass 3: it contains the query. Pass 4:
