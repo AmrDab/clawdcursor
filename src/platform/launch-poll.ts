@@ -51,6 +51,12 @@ export interface LaunchPollOpts {
    * bridge calls instead of one per 300 ms, and the window is seen within ~40 ms of its appearing.
    */
   waitForChange?: (known: readonly string[], maxMs: number) => Promise<readonly WindowInfo[]>;
+  /**
+   * The launch hands work to an app that is already running (a URL given to a browser with a window open opens a tab in
+   * that window): no new window will appear. A visible window of the app whose title differs from the one it had before
+   * the launch is the launch arriving. A new window still wins when both are seen.
+   */
+  acceptTitleChange?: boolean;
 }
 
 /** What `waitForChange` compares: a window's handle (else pid), title and minimized state. Windows' bridge builds the same string. */
@@ -109,6 +115,7 @@ export async function waitForLaunchedWindow(
     w.handle !== undefined ? String(w.handle) : `pid:${w.processId}`;
 
   const beforeIds = new Set(windowsBefore.map(idOf));
+  const beforeTitles = new Map(windowsBefore.map(w => [idOf(w), w.title ?? ''] as const));
 
   let lastSeenAnyMatch: WindowInfo | null = null;
   const seen = new Set(windowsBefore.map(windowSignature));
@@ -152,6 +159,10 @@ export async function waitForLaunchedWindow(
     if (pidNew) return pidNew;
     if (predNew) return predNew;
     if (opts.spawnPid && unownedNews.length === 1) return unownedNews[0];
+    if (opts.acceptTitleChange) {
+      const changed = current.find(w => !w.isMinimized && beforeTitles.has(idOf(w)) && (w.title ?? '') !== beforeTitles.get(idOf(w)) && predicate(w));
+      if (changed) return changed;
+    }
 
     if (opts.spawnPid) {
       const pidAny = current.find(w => !w.isMinimized && w.processId === opts.spawnPid);

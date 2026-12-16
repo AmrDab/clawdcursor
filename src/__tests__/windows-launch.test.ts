@@ -627,3 +627,41 @@ describe('open_app of a packaged app — IApplicationActivationManager first, ex
     expect(focusedPids()).toEqual([400]);
   });
 });
+
+describe('open_url on Windows — a browser that is already open shows the page as a tab, with no new window', () => {
+  const CHROME_EXE = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+  const URL_OPTS = { url: 'https://example.com/' };
+
+  it('browser open: its window changing title is the launch, long before the 4 s budget', async () => {
+    const shown = { ...GMAIL, title: 'Example Domain - Google Chrome' };
+    desktop(DESKTOP, [OUTLOOK, shown, EXPLORER]);
+    const t0 = Date.now();
+    const res = await settle(adapter.launchApp(CHROME_EXE, URL_OPTS));
+    expect(res).toMatchObject({ pid: 200, title: 'Example Domain - Google Chrome' });
+    expect(Date.now() - t0).toBeLessThan(2_000);
+    expect(focusedPids()).toContain(200);
+  });
+
+  it('browser not running: the new window is the launch, as before', async () => {
+    const fresh = W('Example Domain - Google Chrome', 'chrome', 210);
+    desktop([OUTLOOK, EXPLORER], [OUTLOOK, EXPLORER, fresh]);
+    const res = await settle(adapter.launchApp(CHROME_EXE, URL_OPTS));
+    expect(res).toMatchObject({ pid: 210, title: 'Example Domain - Google Chrome' });
+  });
+
+  it('nothing changes: the wait runs out its 4 s budget and answers with the open window, as before', async () => {
+    desktop(DESKTOP);
+    const t0 = Date.now();
+    const res = await settle(adapter.launchApp(CHROME_EXE, { ...URL_OPTS, noStartMenuFallback: true }));
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(3_900);
+    expect(res).toMatchObject({ pid: 200, title: GMAIL.title });
+  });
+
+  it('a title change does not end a non-URL launch (open_app of a running browser keeps its path)', async () => {
+    const shown = { ...GMAIL, title: 'Something else - Google Chrome' };
+    desktop(DESKTOP, [OUTLOOK, shown, EXPLORER]);
+    const t0 = Date.now();
+    await settle(adapter.launchApp(CHROME_EXE, { alwaysNewInstance: true, noStartMenuFallback: true }));
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(3_900);
+  });
+});
