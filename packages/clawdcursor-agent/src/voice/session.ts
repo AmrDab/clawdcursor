@@ -247,11 +247,13 @@ export class VoiceSession {
     this.running = false;
   }
 
-  /** What the agent has not been told: a line for each instant command, with the window it left in front. */
-  private noteInstant(done: string, raw?: string): void {
-    const title = /window="([^"]*)"/.exec(raw ?? '')?.[1];
-    const what = done.replace(/\.$/, '').replace(/^./, c => c.toLowerCase());
-    this.instantLog.push(title ? `${what}; "${title}" is in front` : what);
+  /**
+   * What the agent has not been told: a line for each instant command, from the matcher's own words (the command and the app or
+   * site the person named). Nothing from clawdcursor's result goes in: a window title is screen text, and in the user message it
+   * would pass for the person's words. The agent can read the window itself, through the tools, where core marks it untrusted.
+   */
+  private noteInstant(done: string): void {
+    this.instantLog.push(done.replace(/\.$/, '').replace(/^./, c => c.toLowerCase()));
     if (this.instantLog.length > MAX_INSTANT_NOTES) this.instantLog.shift();
   }
 
@@ -271,7 +273,7 @@ export class VoiceSession {
     this.d.certainty?.reset();
     const r = await runInstant(cmd, this.d.instant);
     if (this.closed) return 'done';
-    if (r.ok) { this.noteInstant(cmd.done, r.raw); this.d.out(`Done in ${seconds(this.clock() - started)} (instant${this.sure() ? `, ${this.sure()}` : ''}): ${r.text}`); return 'done'; }
+    if (r.ok) { this.noteInstant(cmd.done); this.d.out(`Done in ${seconds(this.clock() - started)} (instant${this.sure() ? `, ${this.sure()}` : ''}): ${r.text}`); return 'done'; }
     const why = lastLine(r.text);
     this.d.out(`Instant command failed (${why}); passing it to the agent.`);
     return `${text}\n\n(Tried directly first and clawdcursor answered: ${why})`;
