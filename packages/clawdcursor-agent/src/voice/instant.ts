@@ -1,0 +1,164 @@
+/**
+ * Instant commands: a few plain spoken commands run straight through clawdcursor's tools, with no model. A pure
+ * function: `matchInstant(text)` returns the tool call to make, or null. Null is the answer to anything it is not
+ * sure of, and the text then goes to the agent. A wrong instant action is worse than a slow correct one, so every rule
+ * here refuses when in doubt. English only.
+ */
+
+export interface InstantCall { tool: string; args: Record<string, unknown> }
+export interface InstantCommand {
+  call: InstantCall;
+  /** The line printed on success, e.g. "Opened Paint." */
+  done: string;
+}
+
+/** Words that send the whole request to the agent: acting on the world, or pressing Enter or Delete. */
+const NEVER = new Set([
+  'send', 'delete', 'remove', 'erase', 'pay', 'buy', 'purchase', 'order', 'submit', 'confirm', 'post', 'publish',
+  'transfer', 'format', 'install', 'uninstall', 'download', 'approve', 'accept', 'agree', 'checkout', 'subscribe',
+  'enter', 'return', 'press', 'hit', 'click', 'password', 'login', 'sign', 'yes', 'ok', 'okay',
+]);
+/** A second clause or a second step. */
+const JOINERS = new Set(['and', 'then', 'also', 'after', 'before', 'while', 'but', 'plus', 'so', 'because', 'if', 'when']);
+
+const WORDS_IN_APP = 3;
+/** Not an app name: a reference to something else, or a part of a sentence. */
+const NOT_AN_APP = new Set([
+  'it', 'this', 'that', 'them', 'these', 'those', 'here', 'there', 'a', 'an', 'my', 'me', 'new', 'next', 'previous',
+  'last', 'first', 'tab', 'tabs', 'window', 'windows', 'file', 'folder', 'document', 'website', 'site', 'page', 'url',
+  'link', 'recording', 'timer', 'over', 'again', 'up', 'down', 'back', 'forward', 'everything', 'all', 'something',
+  'apps', 'programs', 'another', 'other', 'one', 'both', 'tag', 'tags', 'in', 'on', 'off', 'to', 'for', 'with', 'from', 'of',
+]);
+
+/** Spoken name to process name, for the window actions (the title of a window rarely holds the app's name). */
+const PROCESS: Record<string, string> = {
+  chrome: 'chrome', 'google chrome': 'chrome', edge: 'msedge', 'microsoft edge': 'msedge', firefox: 'firefox',
+  notepad: 'notepad', paint: 'mspaint', word: 'winword', excel: 'excel', powerpoint: 'powerpnt', outlook: 'outlook',
+};
+
+const SITES: Record<string, string> = {
+  youtube: 'https://www.youtube.com', google: 'https://www.google.com', gmail: 'https://mail.google.com',
+  github: 'https://github.com', reddit: 'https://www.reddit.com', facebook: 'https://www.facebook.com',
+  amazon: 'https://www.amazon.com', netflix: 'https://www.netflix.com', wikipedia: 'https://www.wikipedia.org',
+  linkedin: 'https://www.linkedin.com', instagram: 'https://www.instagram.com', twitch: 'https://www.twitch.tv',
+  spotify: 'https://open.spotify.com', chatgpt: 'https://chatgpt.com',
+};
+const DOMAIN = /^(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|co|app|ai|edu|gov|uk|de|fr|tv|me|info)$/;
+
+const MAX_TYPED = 160;
+
+const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** Lowercase words with the punctuation a transcriber adds taken off; null when the text has a second clause. */
+function words(text: string): string[] | null {
+  if (/[,;:\n]/.test(text)) return null;
+  const w = text.toLowerCase().replace(/[.!?]+(?=\s|$)/g, ' ').replace(/["'`()]/g, '').split(/\s+/).filter(Boolean);
+  return w.length ? w : null;
+}
+
+/** The request without "please", "can you" and the like at its two ends, in the speaker's own case. */
+function core(text: string): string {
+  let t = text.trim().replace(/[.!?\s]+$/, '');
+  for (;;) {
+    const before = t;
+    t = t.replace(/^(?:hey\s+)?(?:please|kindly|(?:can|could|would|will)\s+you(?:\s+please)?|i\s+(?:want|need|would\s+like)\s+you\s+to)\s*,?\s+/i, '');
+    t = t.replace(/\s*,?\s+(?:please|for me|thanks|thank you)$/i, '');
+    if (t === before) break;
+  }
+  return t.trim();
+}
+
+function appName(raw: string): string | null {
+  const w = words(raw.replace(/\s+(?:app|application)$/i, ''));
+  if (!w || w.length > WORDS_IN_APP) return null;
+  if (w.join(' ') !== 'file explorer' && w.some(x => NOT_AN_APP.has(x))) return null;
+  if (!w.every(x => /^[a-z0-9][a-z0-9+#.\-]*$/.test(x))) return null;
+  if (w.some(x => x.includes('.'))) return null;        // a site or a file, not an app
+  return w.join(' ');
+}
+
+function windowArgs(action: string, app: string): Record<string, unknown> {
+  const p = PROCESS[app];
+  return p ? { action, processName: p } : { action, title: app };
+}
+
+function site(raw: string): string | null {
+  const t = raw.toLowerCase().replace(/\s+dot\s+/g, '.').replace(/^the\s+/, '').replace(/\s+(?:website|site|page)$/, '').trim();
+  if (SITES[t]) return SITES[t];
+  if (DOMAIN.test(t)) return `https://${t}`;
+  return null;
+}
+
+/** The command in a spoken request, or null when it is anything else. */
+export function matchInstant(text: string): InstantCommand | null {
+  const c = core(text);
+  const w = words(c);
+  if (!w) return null;
+  if (w.some(x => NEVER.has(x) || JOINERS.has(x))) return null;
+  const s = w.join(' ');
+  const rest = (re: RegExp): string | null => { const m = re.exec(s); return m ? m[1] : null; };
+
+  const key = (combo: string, done: string): InstantCommand => ({ call: { tool: 'computer', args: { action: 'key', combo } }, done });
+
+  // Whole-phrase commands first, so that "new tab" is never an app called "new tab".
+  if (/^(?:open (?:up )?)?(?:a )?new tab$/.test(s)) return key('mod+t', 'Opened a new tab.');
+  if (/^close (?:the |this |current |that )?(?:current )?tab$/.test(s)) return key('mod+w', 'Closed the tab.');
+  if (/^(?:go|navigate|move) back$/.test(s)) return key('alt+Left', 'Went back.');
+  if (/^(?:go|navigate|move) forward$/.test(s)) return key('alt+Right', 'Went forward.');
+  const dir = rest(/^scroll (up|down)$/);
+  if (dir) return { call: { tool: 'computer', args: { action: 'scroll', direction: dir } }, done: `Scrolled ${dir}.` };
+
+  const typed = /^type (?:out )?(.+)$/i.exec(c);
+  if (typed) {
+    const t = typed[1].trim();
+    const first = t.toLowerCase().split(/\s+/)[0];
+    if (!t || t.length > MAX_TYPED || ['in', 'into', 'out', 'up', 'something', 'anything', 'it', 'this', 'that', 'here', 'there', 'a', 'an', 'my', 'your', 'the', 'what', 'whatever'].includes(first)) return null;
+    return { call: { tool: 'computer', args: { action: 'type', text: t } }, done: 'Typed it.' };
+  }
+
+  const goto = rest(/^go to (.+)$/);
+  if (goto) {
+    const url = site(goto);
+    if (url) return { call: { tool: 'window', args: { action: 'open_url', url } }, done: `Opened ${url.replace(/^https:\/\/(?:www\.)?/, '')}.` };
+    // "go to paint" could be an app or a page: the agent decides.
+    return null;
+  }
+
+  const open = rest(/^(?:open|launch|start)(?: up)?(?: the)?(?: app| application)? (.+)$/);
+  if (open) {
+    const app = appName(open);
+    if (!app) return null;
+    const shown = cap(app);
+    return { call: { tool: 'window', args: { action: 'open_app', name: app } }, done: `Opened ${shown}.` };
+  }
+
+  const focus = rest(/^(?:switch to|focus|bring up) (.+)$/);
+  if (focus) {
+    const app = appName(focus);
+    if (!app) return null;
+    return { call: { tool: 'window', args: windowArgs('focus', app) }, done: `Switched to ${cap(app)}.` };
+  }
+
+  const close = rest(/^close (.+)$/);
+  if (close) {
+    if (/^(?:this |the |current )?window$/.test(close)) return { call: { tool: 'window', args: { action: 'close' } }, done: 'Closed the window.' };
+    const app = appName(close);
+    if (!app) return null;
+    return { call: { tool: 'window', args: windowArgs('close', app) }, done: `Closed ${cap(app)}.` };
+  }
+
+  const sized = /^(minimi[sz]e|maximi[sz]e)(?: (.+))?$/.exec(s);
+  if (sized) {
+    const action = sized[1].startsWith('min') ? 'minimize' : 'maximize';
+    const past = action === 'minimize' ? 'Minimized' : 'Maximized';
+    const target = sized[2];
+    if (!target || /^(?:this|the|current|this window|the window|window|the current window|current window)$/.test(target)) {
+      return { call: { tool: 'window', args: { action } }, done: `${past} the window.` };
+    }
+    const app = appName(target);
+    if (!app) return null;
+    return { call: { tool: 'window', args: windowArgs(action, app) }, done: `${past} ${cap(app)}.` };
+  }
+
+  return null;
+}

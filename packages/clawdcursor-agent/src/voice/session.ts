@@ -11,6 +11,8 @@ import * as path from 'path';
 import type { VoiceAgent } from './agent';
 import { SAMPLE_RATE, type Hook, type Mic, type Recognizer } from './engine';
 import type { HotkeyEvent } from './hotkey';
+import { matchInstant } from './instant';
+import { runInstant, type ToolCaller } from './instant-runner';
 import { ChunkSplitter } from './splitter';
 import { wavBytes } from './wav';
 
@@ -32,6 +34,8 @@ export interface SessionDeps {
   newMic(): Mic;
   recognizer: Recognizer;
   agent: VoiceAgent;
+  /** The shared clawdcursor server for instant commands (instant.ts); unset = every request goes to the agent. */
+  instant?: ToolCaller;
   out(line: string): void;
   /** A directory to write each recording to as a WAV (debugging only); unset = no audio is ever written. */
   saveAudio?: string;
@@ -221,12 +225,27 @@ export class VoiceSession {
     let next: string | undefined = first;
     while (next !== undefined && !this.closed) {
       const submitted = this.clock();
-      const reply = await this.d.agent.send(next);
+      const direct = await this.tryInstant(next);
+      if (direct === 'done') { next = this.queue.shift(); continue; }
+      const reply = await this.d.agent.send(direct ?? next);
       if (this.closed) break;
       if (!reply.stopped) this.d.out(`${reply.ok ? 'Done' : 'Failed'} in ${seconds(this.clock() - submitted)}: ${lastLine(reply.text)}`);
       next = this.queue.shift();
     }
     this.running = false;
+  }
+
+  /** 'done' when an instant command handled the request; otherwise the text for the agent (changed after a refusal), or null. */
+  private async tryInstant(text: string): Promise<'done' | string | null> {
+    const cmd = this.d.instant ? matchInstant(text) : null;
+    if (!cmd || !this.d.instant) return null;
+    const started = this.clock();
+    const r = await runInstant(cmd, this.d.instant);
+    if (this.closed) return 'done';
+    if (r.ok) { this.d.out(`Done in ${seconds(this.clock() - started)} (instant): ${r.text}`); return 'done'; }
+    const why = lastLine(r.text);
+    this.d.out(`Instant command failed (${why}); passing it to the agent.`);
+    return `${text}\n\n(Tried directly first and clawdcursor answered: ${why})`;
   }
 
   private cancelByKey(): void {
