@@ -540,13 +540,45 @@ class ControlBanner {
     this.showActivity();
   }
 
+  private activityListeners = new Set<(label: string) => void>();
+  /** Told each new activity label ("Typing in Edge"): realtime shows it as its step line (realtime-link.ts). Returns the unsubscribe. */
+  onActivity(fn: (label: string) => void): () => void {
+    this.activityListeners.add(fn);
+    return () => { this.activityListeners.delete(fn); };
+  }
+
   /** What the agent is doing now ("Typing in Edge"): the running pill shows it after the mode; a new pill starts with it. */
   setActivity(label: string, foreground = false): void {
     const base = label.replace(/[\r\n]+/g, ' ').trim().slice(0, 60);
     if (!base) return;
+    for (const fn of this.activityListeners) { try { fn(base); } catch { /* cosmetic */ } }
     this.base = base;
     this.baseFg = foreground;
     this.showActivity();
+  }
+
+  // ── Realtime (the person's own `clawdcursor realtime` run, over realtime-link.ts): the pill is its interface. Windows only. ──
+  private rtMic = '';     // idle | listening | transcribing | working | dormant
+  private rtLines = '';   // the thread under the pill, as one JSON line
+
+  /** The mic state the pill shows: a mic icon and its words, or blank when idle. The pill is kept up while realtime runs. */
+  realtimeMic(state: string): void {
+    if (process.platform !== 'win32' || !/^(idle|listening|transcribing|working|dormant)$/.test(state)) return;
+    const first = this.rtMic === '';
+    this.rtMic = state;
+    if (first) this.pin();
+    if (!this.paused) send(this.child, `MIC ${state}`);
+  }
+  /** The microphone level, 0..1, about ten times a second while listening. */
+  realtimeLevel(v: number): void {
+    if (process.platform !== 'win32' || !this.rtMic || this.paused) return;
+    send(this.child, `LEVEL ${Math.max(0, Math.min(1, Number(v) || 0)).toFixed(2)}`);
+  }
+  /** The thread under the pill: [{t: text, d: dimmed}], at most 3. An empty list clears it. */
+  realtimeLines(lines: { t: string; d?: boolean }[]): void {
+    if (process.platform !== 'win32' || !this.rtMic) return;
+    this.rtLines = JSON.stringify(lines.slice(-3).map(l => ({ t: String(l.t).replace(/[\r\n]+/g, ' ').slice(0, 300), d: !!l.d })));
+    if (!this.paused) send(this.child, `LINES ${this.rtLines}`);
   }
 
   /** Wire the double-click → stop callback (the `clawdcursor stop` flow). */
@@ -756,6 +788,7 @@ class ControlBanner {
     this.publish();
     if (!this.paused && this.userHold === 'held') send(child, 'HELD ON');   // a pill shown again while held offers Resume
     if (!this.paused && this.turnLabel) send(child, 'ORB paused');            // ...and its orb is stopped
+    if (!this.paused && this.rtMic) { send(child, `MIC ${this.rtMic}`); if (this.rtLines) send(child, `LINES ${this.rtLines}`); }   // realtime's state, for a pill drawn again
     const started = Date.now();
     let spoke = false;
     // A write to a pill that already exited is EPIPE on this stream — never an uncaught error.

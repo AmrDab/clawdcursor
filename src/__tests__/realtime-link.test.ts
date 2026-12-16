@@ -1,0 +1,96 @@
+/**
+ * The channel between `clawdcursor realtime` and its own clawdcursor server: on only for that run, every message carries
+ * the run's token, and a card can be answered through it (by the person's voice) but not by anything else.
+ */
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { attachRealtimeLink, handleRealtimeNotification, realtimeToken, type RealtimeTarget } from '../core/realtime-link';
+import { pauseGate } from '../core/pause-gate';
+
+const TOKEN = 'a'.repeat(64);
+const target = () => {
+  const t = { mic: vi.fn(), level: vi.fn(), lines: vi.fn(), answer: vi.fn(() => true) };
+  return t as RealtimeTarget & typeof t;
+};
+const note = (method: string, params: Record<string, unknown> = {}, ...token: unknown[]) => ({ method: `realtime/${method}`, params: { token: token.length ? token[0] : TOKEN, ...params } });
+
+describe('realtimeToken: only a realtime run has a channel', () => {
+  it('needs the run id and a token of 32+ characters', () => {
+    expect(realtimeToken({ CLAWDCURSOR_RUN_ID: 'r1', CLAWDCURSOR_RT_TOKEN: TOKEN })).toBe(TOKEN);
+    expect(realtimeToken({ CLAWDCURSOR_RT_TOKEN: TOKEN })).toBeNull();
+    expect(realtimeToken({ CLAWDCURSOR_RUN_ID: 'r1' })).toBeNull();
+    expect(realtimeToken({ CLAWDCURSOR_RUN_ID: 'r1', CLAWDCURSOR_RT_TOKEN: 'short' })).toBeNull();
+    expect(realtimeToken({})).toBeNull();
+  });
+});
+
+describe('handleRealtimeNotification', () => {
+  it('drives the pill and answers a card with a valid token', () => {
+    const t = target();
+    expect(handleRealtimeNotification(note('pill', { state: 'listening' }), TOKEN, t)).toBe(true);
+    expect(handleRealtimeNotification(note('level', { v: 0.4 }), TOKEN, t)).toBe(true);
+    expect(handleRealtimeNotification(note('lines', { lines: [{ t: 'On it.', d: true }, { nope: 1 }] }), TOKEN, t)).toBe(true);
+    expect(handleRealtimeNotification(note('answer', { id: 3, choice: 1 }), TOKEN, t)).toBe(true);
+    expect(handleRealtimeNotification(note('answer', { id: 3, reply: 'Adele' }), TOKEN, t)).toBe(true);
+    expect(handleRealtimeNotification(note('answer', { id: 3, resume: true }), TOKEN, t)).toBe(true);
+    expect(handleRealtimeNotification(note('answer', { id: 3, end: true }), TOKEN, t)).toBe(true);
+    expect(t.mic).toHaveBeenCalledWith('listening');
+    expect(t.level).toHaveBeenCalledWith(0.4);
+    expect(t.lines).toHaveBeenCalledWith([{ t: 'On it.', d: true }]);
+    expect(t.answer.mock.calls).toEqual([[3, { choice: 1 }], [3, { reply: 'Adele' }], [3, { resume: true }], [3, { end: true }]]);
+  });
+  it('a missing, wrong or non-string token is ignored: nothing is driven, nothing answered', () => {
+    const t = target();
+    for (const token of [undefined, '', 'b'.repeat(64), 'a'.repeat(63), 12345, null]) {
+      expect(handleRealtimeNotification(note('answer', { id: 1, resume: true }, token), TOKEN, t)).toBe(false);
+      expect(handleRealtimeNotification(note('pill', { state: 'dormant' }, token), TOKEN, t)).toBe(false);
+    }
+    expect(handleRealtimeNotification({ method: 'realtime/answer', params: { id: 1, resume: true } }, TOKEN, t)).toBe(false);
+    expect(t.answer).not.toHaveBeenCalled();
+    expect(t.mic).not.toHaveBeenCalled();
+  });
+  it('other methods and malformed messages are ignored', () => {
+    const t = target();
+    expect(handleRealtimeNotification({ method: 'notifications/progress', params: { token: TOKEN } }, TOKEN, t)).toBe(false);
+    expect(handleRealtimeNotification(note('unknown'), TOKEN, t)).toBe(false);
+    expect(handleRealtimeNotification(note('pill', { state: 5 }), TOKEN, t)).toBe(false);
+    expect(handleRealtimeNotification(note('answer', { id: 'x', resume: true }), TOKEN, t)).toBe(false);
+    expect(handleRealtimeNotification(note('answer', { id: 1 }), TOKEN, t)).toBe(false);
+    expect(t.answer).not.toHaveBeenCalled();
+  });
+});
+
+describe('attachRealtimeLink', () => {
+  const server = () => {
+    const sent: { method: string; params: Record<string, unknown> }[] = [];
+    const s = { server: { fallbackNotificationHandler: undefined as undefined | ((n: { method: string; params?: unknown }) => Promise<void>), notification: async (n: { method: string; params?: Record<string, unknown> }) => { sent.push({ method: n.method, params: n.params ?? {} }); } } };
+    return { s, sent };
+  };
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('is off without a realtime run: no handler is installed', () => {
+    const { s } = server();
+    expect(attachRealtimeLink(s, {}, target())).toBe(false);
+    expect(attachRealtimeLink(s, { CLAWDCURSOR_RUN_ID: 'r1' }, target())).toBe(false);
+    expect(s.server.fallbackNotificationHandler).toBeUndefined();
+  });
+  it('is on for a realtime run: the handler takes the token\'s messages only', async () => {
+    const { s } = server();
+    const t = target();
+    expect(attachRealtimeLink(s, { CLAWDCURSOR_RUN_ID: 'r1', CLAWDCURSOR_RT_TOKEN: TOKEN }, t)).toBe(true);
+    await s.server.fallbackNotificationHandler!(note('answer', { id: 2, resume: true }));
+    await s.server.fallbackNotificationHandler!(note('answer', { id: 2, resume: true }, 'wrong'));
+    expect(t.answer).toHaveBeenCalledTimes(1);
+  });
+  it('tells realtime when a card goes up and comes down', async () => {
+    const { s, sent } = server();
+    attachRealtimeLink(s, { CLAWDCURSOR_RUN_ID: 'r1', CLAWDCURSOR_RT_TOKEN: TOKEN }, target());
+    const ac = new AbortController();
+    const done = pauseGate.requestWithReply({ message: 'Send it?', choices: ['Yes, send it', "No, don't"] }, { signal: ac.signal });
+    await new Promise(r => setTimeout(r, 5));
+    const card = sent.find(n => n.method === 'realtime/card');
+    expect(card?.params).toMatchObject({ token: TOKEN, message: 'Send it?', choices: ['Yes, send it', "No, don't"] });
+    ac.abort();
+    await done;
+    expect(sent.some(n => n.method === 'realtime/cardEnd' && n.params.id === card?.params.id)).toBe(true);
+  });
+});

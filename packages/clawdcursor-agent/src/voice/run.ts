@@ -7,6 +7,7 @@ import { detectClaude, detectCodex, type CliStatus } from '../detect';
 import { mcpEntry } from '../runners';
 import type { CoreContext } from '../task';
 import { createAgent, pickAgent, type VoiceAgent } from './agent';
+import { randomBytes } from 'crypto';
 import { connectUpstream, startBridge, type Bridge } from './bridge';
 import { createHook, createMicFactory, createRecognizer, depsRequire, type Hook, type Mic, type Recognizer } from './engine';
 import { defaultHotkey, describeHotkey, hotkeyClash, parseHotkey } from './hotkey';
@@ -45,9 +46,10 @@ export interface VoiceDeps {
 }
 
 /** How realtime starts its clawdcursor: core's PowerShell bridge stops after 10 idle minutes and the next call pays a cold start of seconds, so it is kept for a day. */
-export function realtimeEntry(ctx: CoreContext, runId: string) {
+export function realtimeEntry(ctx: CoreContext, runId: string, rtToken?: string) {
   const e = mcpEntry({ node: ctx.node, coreEntry: ctx.coreEntry, runId });
-  return { ...e, env: { ...e.env, CLAWD_BRIDGE_IDLE_MS: '86400000' } };
+  // The token is in this server's environment alone: not the agent's (it gets the bridge's own token), not its prompt, not its MCP config.
+  return { ...e, env: { ...e.env, CLAWD_BRIDGE_IDLE_MS: '86400000', ...(rtToken ? { CLAWDCURSOR_RT_TOKEN: rtToken } : {}) } };
 }
 
 const REAL: Omit<VoiceDeps, 'setup'> = {
@@ -56,7 +58,10 @@ const REAL: Omit<VoiceDeps, 'setup'> = {
     const req = depsRequire(dataDir);
     return { hook: createHook(req, hotkey), newMic: createMicFactory(req), recognizer: createRecognizer(req, models) };
   },
-  startServer: async (ctx, runId) => startBridge(await connectUpstream(realtimeEntry(ctx, runId))),
+  startServer: async (ctx, runId) => {
+    const rtToken = randomBytes(32).toString('hex');
+    return startBridge(await connectUpstream(realtimeEntry(ctx, runId, rtToken)), { rtToken });
+  },
   newAgent: (which, cli, ctx, server, model) => createAgent(which, { cli, node: ctx.node, coreEntry: ctx.coreEntry, server, model }),
   untilQuit(shutdown) {
     return new Promise(resolve => {

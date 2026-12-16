@@ -372,3 +372,13 @@ describe('clawdcursor realtime', () => {
     });
   });
 });
+
+describe('the realtime entry', () => {
+  it('puts the channel token in the clawdcursor server\'s environment, and not in the agent\'s', async () => {
+    const { realtimeEntry } = await import('../src/voice/run');
+    const e = realtimeEntry({ node: 'node', coreEntry: '/c/cli.js', coreVersion: '1', dataDir: '/d' }, 'run1', 'tok'.repeat(12));
+    expect(e.env.CLAWDCURSOR_RT_TOKEN).toBe('tok'.repeat(12));
+    expect(e.env.CLAWDCURSOR_RUN_ID).toBe('run1');
+    expect(realtimeEntry({ node: 'node', coreEntry: '/c/cli.js', coreVersion: '1', dataDir: '/d' }, 'run1').env.CLAWDCURSOR_RT_TOKEN).toBeUndefined();
+  });
+});
