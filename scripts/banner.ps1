@@ -152,6 +152,9 @@ public class NoActivateBannerForm : Form {
     public event Action<string> MicChanged;
     public event Action<double> LevelChanged;
     public event Action<string> LinesChanged;
+    // ...and the right-click menu: "MENU <json>" (what it says), "MENUOPEN" and "MENUPICK <id>" (the pill's own tests).
+    public event Action<string> MenuChanged;
+    public event Action<string> MenuCommand;
     System.Windows.Forms.Timer reshow;
     public void StartStdinCommands() {
         var t = new System.Threading.Thread(() => {
@@ -174,6 +177,12 @@ public class NoActivateBannerForm : Form {
                     } else if (line.StartsWith("ORB ") && OrbChanged != null) {
                         string orb = line.Substring(4).Trim();
                         try { BeginInvoke((Action)(() => OrbChanged(orb))); } catch { }
+                    } else if (line.StartsWith("MENU ") && MenuChanged != null) {
+                        string json = line.Substring(5);
+                        try { BeginInvoke((Action)(() => MenuChanged(json))); } catch { }
+                    } else if ((line == "MENUOPEN" || line.StartsWith("MENUPICK ")) && MenuCommand != null) {
+                        string cmd = line;
+                        try { BeginInvoke((Action)(() => MenuCommand(cmd))); } catch { }
                     } else if (line.StartsWith("MIC ") && MicChanged != null) {
                         string mic = line.Substring(4).Trim();
                         try { BeginInvoke((Action)(() => MicChanged(mic))); } catch { }
@@ -293,6 +302,27 @@ public class PillBackdrop : Form {
         return gp;
     }
 
+    // The panel: the shadow (about 0 2 8 at low alpha: layers of the panel's shape, each a little larger and a little fainter
+    // outside, kept out of the panel itself), the fill (98 %) and the hairline (white, 13 %). Also the right-click menu's.
+    public static void PaintPanel(Graphics g, int pad, int w, int h, int radius, double scale) {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using (GraphicsPath panel = RoundRect(pad, pad, w, h, radius)) {
+            g.SetClip(panel, CombineMode.Exclude);
+            float step = (float)scale, dy = (float)(2 * scale);
+            using (var br = new SolidBrush(Color.FromArgb(9, 0, 0, 0))) {
+                for (int i = 8; i >= 1; i--) {
+                    float e = i * step;
+                    using (GraphicsPath s = RoundRect(pad - e, pad - e + dy, w + 2 * e, h + 2 * e, radius + e)) g.FillPath(br, s);
+                }
+            }
+            g.ResetClip();
+            using (var fill = new SolidBrush(Color.FromArgb(250, 23, 28, 39))) g.FillPath(fill, panel);
+        }
+        float hair = Math.Max(1f, (float)Math.Round(scale));
+        using (GraphicsPath edge = RoundRect(pad + hair / 2f, pad + hair / 2f, w - hair, h - hair, radius - hair / 2f))
+        using (var pen = new Pen(Color.FromArgb(33, 255, 255, 255), hair)) g.DrawPath(pen, edge);
+    }
+
     // Draw the panel for a pill of w x h pixels: the shadow (about 0 2 8 at low alpha: layers of the panel's shape, each a
     // little larger and a little fainter outside, kept out of the panel itself), the fill (98 %), the hairline (white, 13 %).
     void Render(int w, int h, int radius, double scale) {
@@ -309,25 +339,7 @@ public class PillBackdrop : Form {
         oldBitmap = SelectObject(memDc, hBitmap);
         // GDI+ draws straight into the DIB, as premultiplied ARGB: what UpdateLayeredWindow wants.
         bmp = new Bitmap(bw, bh, bw * 4, PixelFormat.Format32bppPArgb, bits);
-        using (Graphics g = Graphics.FromImage(bmp)) {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(Color.Transparent);
-            using (GraphicsPath panel = RoundRect(pad, pad, w, h, radius)) {
-                g.SetClip(panel, CombineMode.Exclude);
-                float step = (float)scale, dy = (float)(2 * scale);
-                using (var br = new SolidBrush(Color.FromArgb(9, 0, 0, 0))) {
-                    for (int i = 8; i >= 1; i--) {
-                        float e = i * step;
-                        using (GraphicsPath s = RoundRect(pad - e, pad - e + dy, w + 2 * e, h + 2 * e, radius + e)) g.FillPath(br, s);
-                    }
-                }
-                g.ResetClip();
-                using (var fill = new SolidBrush(Color.FromArgb(250, 23, 28, 39))) g.FillPath(fill, panel);
-            }
-            float hair = Math.Max(1f, (float)Math.Round(scale));
-            using (GraphicsPath edge = RoundRect(pad + hair / 2f, pad + hair / 2f, w - hair, h - hair, radius - hair / 2f))
-            using (var pen = new Pen(Color.FromArgb(33, 255, 255, 255), hair)) g.DrawPath(pen, edge);
-        }
+        using (Graphics g = Graphics.FromImage(bmp)) { g.SmoothingMode = SmoothingMode.AntiAlias; g.Clear(Color.Transparent); PaintPanel(g, pad, w, h, radius, scale); }
         key_w = w; key_h = h; key_r = radius; key_s = scale;
     }
 
@@ -351,6 +363,319 @@ public class PillBackdrop : Form {
         if (hBitmap != IntPtr.Zero) { SelectObject(memDc, oldBitmap); DeleteObject(hBitmap); hBitmap = IntPtr.Zero; }
         if (memDc != IntPtr.Zero) { DeleteDC(memDc); memDc = IntPtr.Zero; }
         base.Dispose(disposing);
+    }
+}
+
+// One row of the right-click menu (filled by the script's MENU parser): a choice, a separator (Line), a parent with children
+// (Kids; its children follow it with Child set).
+public class MenuRow {
+    public string Id = "", Label = "", Hint = "";
+    public bool Checked, Disabled, Fix, Line, Child, Kids;
+}
+
+// The pill's right-click menu: one layered window drawn here (the pill's panel look: smooth corners, hairline, soft shadow),
+// with its own hover and keyboard focus. The session owns what it says (stdin "MENU <json>"); this only draws it and reports
+// a choice (Chosen id -> "CHOOSE <id>" on stdout). Closed, it holds no bitmap and runs no timer. Children open inline under
+// their parent, one parent at a time. It takes the keyboard while open (a menu needs it) and gives it back to the user's window.
+public class PillMenu : Form {
+    [StructLayout(LayoutKind.Sequential)] struct POINT { public int x, y; public POINT(int a, int b) { x = a; y = b; } }
+    [StructLayout(LayoutKind.Sequential)] struct SIZE { public int cx, cy; public SIZE(int a, int b) { cx = a; cy = b; } }
+    [StructLayout(LayoutKind.Sequential, Pack = 1)] struct BLENDFUNCTION { public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat; }
+    [StructLayout(LayoutKind.Sequential)] struct BITMAPINFOHEADER {
+        public int biSize, biWidth, biHeight; public short biPlanes, biBitCount;
+        public int biCompression, biSizeImage, biXPelsPerMeter, biYPelsPerMeter, biClrUsed, biClrImportant;
+    }
+    [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint affinity);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int cmd);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize,
+        IntPtr hdcSrc, ref POINT pptSrc, int crKey, ref BLENDFUNCTION pblend, int dwFlags);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hWnd, IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFOHEADER bmi, uint usage, out IntPtr bits, IntPtr section, uint offset);
+
+    public event Action<string> Chosen;
+    public string Face = "Segoe UI", FaceSemi = "Segoe UI Semibold";
+    const int W = 260, HeaderH = 46, RowH = 32, LineH = 13, Pad = 6;   // DIP
+    string title = "clawdcursor realtime", state = "Starting…", kind = "busy";
+    System.Collections.Generic.List<MenuRow> rows = new System.Collections.Generic.List<MenuRow>();
+    System.Collections.Generic.List<int> vis = new System.Collections.Generic.List<int>();
+    System.Collections.Generic.List<RectangleF> rects = new System.Collections.Generic.List<RectangleF>();
+    int openRow = -1, hot = -1, shadow, bw, bh;
+    double scale = 1;
+    Rectangle anchor, area;
+    IntPtr prevFg, memDc, hBitmap, oldBitmap;
+    Bitmap bmp;
+    bool opened, armed;
+    public bool IsOpen { get { return opened; } }
+
+    public PillMenu() {
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+    }
+    protected override CreateParams CreateParams {
+        get {
+            CreateParams p = base.CreateParams;
+            p.ExStyle |= 0x00080000;   // WS_EX_LAYERED
+            p.ExStyle |= 0x00000080;   // WS_EX_TOOLWINDOW
+            p.ExStyle |= 0x00000008;   // WS_EX_TOPMOST
+            return p;
+        }
+    }
+    protected override void OnHandleCreated(EventArgs e) {
+        base.OnHandleCreated(e);
+        try { SetWindowDisplayAffinity(Handle, 0x11); } catch { }   // out of every capture, like the pill
+    }
+    int S(double v) { return (int)Math.Round(v * scale); }
+
+    // The session's menu (kept while closed; redrawn in place while open, keeping the open parent and the focused row).
+    public void SetData(string t, string st, string k, System.Collections.Generic.List<MenuRow> r) {
+        string openId = openRow >= 0 && openRow < rows.Count ? rows[openRow].Id : null;
+        string hotId = hot >= 0 && hot < vis.Count ? rows[vis[hot]].Id : null;
+        title = t; state = st; kind = k; rows = r; openRow = -1; hot = -1;
+        for (int i = 0; i < rows.Count; i++) if (openId != null && rows[i].Kids && rows[i].Id == openId) openRow = i;
+        if (opened) {
+            Rebuild();
+            for (int i = 0; i < vis.Count; i++) if (hotId != null && rows[vis[i]].Id == hotId) hot = i;
+            Redraw();
+        }
+    }
+    // A choice made without the mouse (the pill's own tests): true when the id is an enabled choice.
+    public bool Pick(string id) {
+        foreach (MenuRow r in rows) if (r.Id == id && !r.Line && !r.Disabled && !r.Kids) { if (Chosen != null) Chosen(id); return true; }
+        return false;
+    }
+    public void Open(Rectangle pill, Rectangle workArea, double dpiScale) {
+        scale = dpiScale; anchor = pill; area = workArea;
+        prevFg = GetForegroundWindow();
+        openRow = -1; hot = -1; armed = false;
+        Rebuild();
+        opened = true;
+        Redraw();
+        ShowWindow(Handle, 5);          // SW_SHOW: a menu takes the keyboard
+        SetForegroundWindow(Handle);
+        armed = true;
+    }
+    public void CloseMenu() {
+        if (!opened) return;
+        opened = false; armed = false;
+        ShowWindow(Handle, 0);
+        if (bmp != null) { bmp.Dispose(); bmp = null; }
+        if (hBitmap != IntPtr.Zero) { SelectObject(memDc, oldBitmap); DeleteObject(hBitmap); hBitmap = IntPtr.Zero; }
+        // Back to the window the user was in (only if the menu still holds the keyboard).
+        if (prevFg != IntPtr.Zero && GetForegroundWindow() == Handle) SetForegroundWindow(prevFg);
+    }
+    protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); if (armed) CloseMenu(); }
+    protected override void Dispose(bool disposing) {
+        if (bmp != null) { bmp.Dispose(); bmp = null; }
+        if (hBitmap != IntPtr.Zero) { SelectObject(memDc, oldBitmap); DeleteObject(hBitmap); hBitmap = IntPtr.Zero; }
+        if (memDc != IntPtr.Zero) { DeleteDC(memDc); memDc = IntPtr.Zero; }
+        base.Dispose(disposing);
+    }
+
+    // Which rows show: every parent and plain row, and the children of the open parent.
+    void Rebuild() {
+        vis.Clear();
+        int parent = -1;
+        for (int i = 0; i < rows.Count; i++) {
+            if (!rows[i].Child) { parent = i; vis.Add(i); }
+            else if (parent == openRow && openRow >= 0) vis.Add(i);
+        }
+    }
+    bool Choosable(int k) { MenuRow r = rows[vis[k]]; return !r.Line && !r.Disabled; }
+
+    // Draw into a fresh DIB (premultiplied ARGB) and put it on screen, above or below the pill within the work area.
+    void Redraw() {
+        shadow = (int)Math.Ceiling(12 * scale);
+        int pw = S(W);
+        int y = S(Pad + HeaderH);
+        rects.Clear();
+        if (rows.Count > 0) y += S(LineH);
+        for (int k = 0; k < vis.Count; k++) {
+            int h = rows[vis[k]].Line ? S(LineH) : S(RowH);
+            rects.Add(new RectangleF(S(Pad), y, pw - 2 * S(Pad), h));
+            y += h;
+        }
+        int ph = y + S(Pad);
+        bw = pw + 2 * shadow; bh = ph + 2 * shadow;
+        if (memDc == IntPtr.Zero) { IntPtr sdc = GetDC(IntPtr.Zero); memDc = CreateCompatibleDC(sdc); ReleaseDC(IntPtr.Zero, sdc); }
+        if (bmp != null) { bmp.Dispose(); bmp = null; }
+        if (hBitmap != IntPtr.Zero) { SelectObject(memDc, oldBitmap); DeleteObject(hBitmap); hBitmap = IntPtr.Zero; }
+        BITMAPINFOHEADER bi = new BITMAPINFOHEADER();
+        bi.biSize = 40; bi.biWidth = bw; bi.biHeight = -bh; bi.biPlanes = 1; bi.biBitCount = 32;
+        IntPtr bits;
+        hBitmap = CreateDIBSection(IntPtr.Zero, ref bi, 0, out bits, IntPtr.Zero, 0);
+        if (hBitmap == IntPtr.Zero) return;
+        oldBitmap = SelectObject(memDc, hBitmap);
+        bmp = new Bitmap(bw, bh, bw * 4, PixelFormat.Format32bppPArgb, bits);
+        using (Graphics g = Graphics.FromImage(bmp)) DrawAll(g, pw, ph);
+        int x = Math.Max(area.X, Math.Min(anchor.X, area.Right - pw));
+        int below = anchor.Bottom + S(6), top = below + ph <= area.Bottom ? below : anchor.Y - S(6) - ph;
+        top = Math.Max(area.Y, top);
+        POINT dst = new POINT(x - shadow, top - shadow), src = new POINT(0, 0);
+        SIZE size = new SIZE(bw, bh);
+        BLENDFUNCTION blend = new BLENDFUNCTION();
+        blend.BlendOp = 0; blend.SourceConstantAlpha = 255; blend.AlphaFormat = 1;
+        UpdateLayeredWindow(Handle, IntPtr.Zero, ref dst, ref size, memDc, ref src, 0, ref blend, 2);
+    }
+
+    static GraphicsPath Round(float x, float y, float w, float h, float r) {
+        r = Math.Max(0.5f, Math.Min(r, Math.Min(w, h) / 2f));
+        float d = r * 2;
+        var gp = new GraphicsPath();
+        gp.AddArc(x, y, d, d, 180, 90); gp.AddArc(x + w - d, y, d, d, 270, 90);
+        gp.AddArc(x + w - d, y + h - d, d, d, 0, 90); gp.AddArc(x, y + h - d, d, d, 90, 90);
+        gp.CloseFigure();
+        return gp;
+    }
+    void DrawAll(Graphics g, int pw, int ph) {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        g.Clear(Color.Transparent);
+        PillBackdrop.PaintPanel(g, shadow, pw, ph, S(16), scale);
+        float ox = shadow, oy = shadow;
+        Color ink = Color.FromArgb(241, 245, 255), blue = Color.FromArgb(137, 182, 255), amber = Color.FromArgb(251, 191, 36);
+        using (Font fSemi = new Font(FaceSemi, (float)(13.5 * scale), FontStyle.Regular, GraphicsUnit.Pixel))
+        using (Font fText = new Font(Face, (float)(13 * scale), FontStyle.Regular, GraphicsUnit.Pixel))
+        using (Font fSmall = new Font(Face, (float)(11.5 * scale), FontStyle.Regular, GraphicsUnit.Pixel))
+        using (StringFormat left = new StringFormat(StringFormatFlags.NoWrap))
+        using (StringFormat right = new StringFormat(StringFormatFlags.NoWrap))
+        using (var b = new SolidBrush(ink))
+        using (var hair = new Pen(Color.FromArgb(33, 255, 255, 255), Math.Max(1f, (float)Math.Round(scale)))) {
+            left.LineAlignment = StringAlignment.Center; left.Trimming = StringTrimming.EllipsisCharacter;
+            right.LineAlignment = StringAlignment.Center; right.Alignment = StringAlignment.Far; right.Trimming = StringTrimming.EllipsisCharacter;
+            // header: the mark, the title, and the state with its dot
+            float mx = ox + S(Pad + 8), my = oy + S(Pad + 9), ms = S(28);
+            using (GraphicsPath mark = Round(mx, my, ms, ms, S(8))) using (var mb = new SolidBrush(Color.FromArgb(40, 137, 182, 255))) g.FillPath(mb, mark);
+            float u = ms / 28f;
+            PointF[] arrow = { new PointF(mx + 9 * u, my + 6 * u), new PointF(mx + 9 * u, my + 21 * u), new PointF(mx + 13.5f * u, my + 17 * u), new PointF(mx + 17 * u, my + 24 * u),
+                               new PointF(mx + 20 * u, my + 22.5f * u), new PointF(mx + 16.5f * u, my + 16 * u), new PointF(mx + 22 * u, my + 15.5f * u) };
+            using (var ab = new SolidBrush(blue)) g.FillPolygon(ab, arrow);
+            float tx = mx + ms + S(10);
+            using (Font fb = new Font(FaceSemi, (float)(13.5 * scale), FontStyle.Bold, GraphicsUnit.Pixel))
+                g.DrawString(title, fb, b, new RectangleF(tx, oy + S(Pad + 5), pw - (tx - ox) - S(Pad + 8), S(18)), left);
+            Color dot = kind == "ok" ? Color.FromArgb(22, 183, 125) : kind == "warn" ? Color.FromArgb(245, 158, 11) : Color.FromArgb(48, 140, 255);
+            float dsz = S(7), dy = oy + S(Pad + 24) + (S(16) - dsz) / 2f;
+            using (var db = new SolidBrush(dot)) g.FillEllipse(db, tx, dy, dsz, dsz);
+            using (var sb = new SolidBrush(Color.FromArgb(172, 184, 205)))
+                g.DrawString(state, fSmall, sb, new RectangleF(tx + dsz + S(6), oy + S(Pad + 24), pw - (tx - ox) - dsz - S(6) - S(Pad + 8), S(16)), left);
+            if (rows.Count > 0) { float ly = oy + S(Pad + HeaderH) + S(6); g.DrawLine(hair, ox + S(Pad + 4), ly, ox + pw - S(Pad + 4), ly); }
+            for (int k = 0; k < vis.Count; k++) {
+                MenuRow r = rows[vis[k]];
+                RectangleF rc = rects[k]; rc.X += ox; rc.Y += oy;
+                if (r.Line) { float ly = rc.Y + rc.Height / 2f; g.DrawLine(hair, rc.X + S(4), ly, rc.Right - S(4), ly); continue; }
+                bool on = k == hot && !r.Disabled;
+                if (on || r.Fix) {
+                    using (GraphicsPath hp = Round(rc.X, rc.Y, rc.Width, rc.Height, S(8)))
+                    using (var hb = new SolidBrush(r.Fix ? Color.FromArgb(on ? 56 : 28, 245, 158, 11) : Color.FromArgb(36, 137, 182, 255))) g.FillPath(hb, hp);
+                }
+                Color lc = r.Disabled ? Color.FromArgb(100, 113, 134) : r.Fix ? amber : ink;
+                float cy = rc.Y + rc.Height / 2f;
+                if (r.Checked) {
+                    using (var cp = new Pen(blue, (float)(1.8 * scale))) {
+                        cp.StartCap = LineCap.Round; cp.EndCap = LineCap.Round; cp.LineJoin = LineJoin.Round;
+                        float cx = rc.X + S(12);
+                        g.DrawLines(cp, new PointF[] { new PointF(cx, cy), new PointF(cx + (float)(3.2 * scale), cy + (float)(3.4 * scale)), new PointF(cx + (float)(9 * scale), cy - (float)(3.6 * scale)) });
+                    }
+                }
+                float right0 = rc.Right - S(10);
+                if (r.Kids) {
+                    using (var cp = new Pen(Color.FromArgb(on ? 200 : 140, 172, 184, 205), (float)(1.6 * scale))) {
+                        cp.StartCap = LineCap.Round; cp.EndCap = LineCap.Round; cp.LineJoin = LineJoin.Round;
+                        float cx = right0 - S(4);
+                        PointF[] ch = openRow == vis[k]
+                            ? new PointF[] { new PointF(cx - S(4), cy - S(2)), new PointF(cx, cy + S(2.5)), new PointF(cx + S(4), cy - S(2)) }
+                            : new PointF[] { new PointF(cx - S(2), cy - S(4)), new PointF(cx + S(2.5), cy), new PointF(cx - S(2), cy + S(4)) };
+                        g.DrawLines(cp, ch);
+                    }
+                    right0 -= S(18);
+                }
+                float lx = rc.X + S(10 + 18 + (r.Child ? 16 : 0));
+                float hintW = 0;
+                if (r.Hint.Length > 0) {
+                    hintW = Math.Min(g.MeasureString(r.Hint, fSmall).Width, (right0 - lx) * 0.5f);
+                    using (var hb = new SolidBrush(on ? Color.FromArgb(172, 184, 205) : Color.FromArgb(124, 135, 155)))
+                        g.DrawString(r.Hint, fSmall, hb, new RectangleF(right0 - hintW, rc.Y, hintW, rc.Height), right);
+                }
+                using (var lb = new SolidBrush(lc))
+                    g.DrawString(r.Label, fText, lb, new RectangleF(lx, rc.Y, Math.Max(1, right0 - hintW - S(8) - lx), rc.Height), left);
+            }
+        }
+    }
+
+    int RowAt(Point p) {
+        for (int k = 0; k < rects.Count; k++) {
+            RectangleF rc = rects[k]; rc.X += shadow; rc.Y += shadow;
+            if (rc.Contains(p) && Choosable(k)) return k;
+        }
+        return -1;
+    }
+    protected override void OnMouseMove(MouseEventArgs e) {
+        base.OnMouseMove(e);
+        int k = RowAt(e.Location);
+        if (k != hot && k >= 0) { hot = k; Redraw(); }
+    }
+    protected override void OnMouseDown(MouseEventArgs e) {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left) return;
+        int k = RowAt(e.Location);
+        if (k >= 0) Choose(k);
+    }
+    void Choose(int k) {
+        MenuRow r = rows[vis[k]];
+        if (r.Disabled || r.Line) return;
+        if (r.Kids) {
+            int idx = vis[k];
+            openRow = openRow == idx ? -1 : idx;
+            Rebuild();
+            hot = vis.IndexOf(idx);
+            Redraw();
+            return;
+        }
+        string id = r.Id;
+        CloseMenu();
+        if (Chosen != null) Chosen(id);
+    }
+    void Step(int dir, bool ends) {
+        if (vis.Count == 0) return;
+        int k = hot;
+        if (ends) { k = dir > 0 ? vis.Count : -1; }
+        for (int n = 0; n < vis.Count; n++) {
+            k += dir;
+            if (k < 0) k = vis.Count - 1; else if (k >= vis.Count) k = 0;
+            if (Choosable(k)) { hot = k; Redraw(); return; }
+        }
+    }
+    protected override void OnKeyDown(KeyEventArgs e) {
+        base.OnKeyDown(e);
+        e.Handled = true;
+        switch (e.KeyCode) {
+            case Keys.Escape: CloseMenu(); break;
+            case Keys.Down: Step(1, false); break;
+            case Keys.Up: Step(-1, false); break;
+            case Keys.Home: Step(1, true); break;
+            case Keys.End: Step(-1, true); break;
+            case Keys.Enter: case Keys.Space: if (hot >= 0) Choose(hot); break;
+            case Keys.Right: if (hot >= 0 && rows[vis[hot]].Kids && openRow != vis[hot]) Choose(hot); break;
+            case Keys.Left: if (openRow >= 0) { int idx = openRow; openRow = -1; Rebuild(); hot = vis.IndexOf(idx); Redraw(); } break;
+            default: e.Handled = false; break;
+        }
+    }
+    // A typed letter: the next row (after the focused one, round) whose label starts with it.
+    protected override void OnKeyPress(KeyPressEventArgs e) {
+        base.OnKeyPress(e);
+        if (!char.IsLetterOrDigit(e.KeyChar)) return;
+        string c = e.KeyChar.ToString();
+        for (int n = 1; n <= vis.Count; n++) {
+            int k = (hot + n + vis.Count) % vis.Count;
+            if (Choosable(k) && rows[vis[k]].Label.StartsWith(c, StringComparison.CurrentCultureIgnoreCase)) { hot = k; Redraw(); e.Handled = true; return; }
+        }
     }
 }
 
@@ -641,6 +966,10 @@ public class PillButton : Control {
         SetStyle(ControlStyles.Selectable, false);
         Cursor = Cursors.Hand;
     }
+    MouseButtons lastButton = MouseButtons.Left;
+    protected override void OnMouseDown(MouseEventArgs e) { lastButton = e.Button; base.OnMouseDown(e); }
+    // A right-click is the pill's menu, never a press of Pause or Stop.
+    protected override void OnClick(EventArgs e) { if (lastButton == MouseButtons.Left) base.OnClick(e); }
     protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
     protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = false; Invalidate(); }
     protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Invalidate(); }
@@ -1149,8 +1478,58 @@ $hair.BackColor = Rgb 41 46 57
 $hair.Visible = $false
 foreach ($c in @($dot, $status, $brand, $track, $elapsed, $hold, $stop, $hair)) { $form.Controls.Add($c) }
 
+# The right-click menu: the session sends what it says ("MENU <json>", protocol: title, state, kind ok|busy|warn, items), the
+# pill draws it (class PillMenu) and answers a choice with "CHOOSE <id>" on stdout. Until a MENU line arrives it shows only
+# its header ("Starting...").
+$menu = New-Object PillMenu
+$menu.Face = $faceText; $menu.FaceSemi = $faceSemi
+function Limit-Text($v, [int]$max) { $t = ([string]$v) -replace '[\r\n]+', ' '; if ($t.Length -gt $max) { $t.Substring(0, $max) } else { $t } }
+function New-MenuRow($it, [bool]$child) {
+    if ($it.line -eq $true) { if ($child) { return $null }; $r = New-Object MenuRow; $r.Line = $true; return $r }
+    $id = [string]$it.id
+    if ($id -cnotmatch '^[a-z0-9:._-]{1,80}$' -or -not $it.label) { return $null }
+    $r = New-Object MenuRow
+    $r.Id = $id; $r.Label = Limit-Text $it.label 60; $r.Hint = if ($it.hint) { Limit-Text $it.hint 30 } else { '' }
+    $r.Checked = ($it.checked -eq $true); $r.Disabled = ($it.disabled -eq $true); $r.Fix = ($it.fix -eq $true); $r.Child = $child
+    return $r
+}
+# The rows, flat: a parent is followed by its children (one level); trouble with its fix (fix: true) comes first.
+function ConvertTo-MenuRows($items) {
+    $fixed = New-Object 'System.Collections.Generic.List[MenuRow]'
+    $rest = New-Object 'System.Collections.Generic.List[MenuRow]'
+    foreach ($it in @($items)) {
+        $r = New-MenuRow $it $false
+        if (-not $r) { continue }
+        $group = @($r)
+        if (-not $r.Line -and $it.children) {
+            foreach ($c in @($it.children)) { $cr = New-MenuRow $c $true; if ($cr) { $group += $cr } }
+            if ($group.Count -gt 1) { $r.Kids = $true }
+        }
+        foreach ($g in $group) { if ($r.Fix) { $fixed.Add($g) } else { $rest.Add($g) } }
+    }
+    $fixed.AddRange($rest)
+    Write-Output $fixed -NoEnumerate
+}
+function Set-Menu([string]$json) {
+    try { $m = $json | ConvertFrom-Json } catch { return }
+    if (-not $m) { return }
+    $kind = if (@('ok', 'busy', 'warn') -contains [string]$m.kind) { [string]$m.kind } else { 'busy' }
+    $menu.SetData((Limit-Text $(if ($m.title) { $m.title } else { 'clawdcursor realtime' }) 40), (Limit-Text $m.state 80), $kind, (ConvertTo-MenuRows $m.items))
+}
+function Show-Menu {
+    if ($menu.IsOpen) { $menu.CloseMenu(); return }
+    $menu.Open($form.Bounds, [System.Windows.Forms.Screen]::FromRectangle($form.Bounds).WorkingArea, $script:scale)
+}
+# Right-click anywhere on the pill opens it (again closes it); a left click on the pill closes it (the pill never takes
+# focus, so the menu would not notice the click as a deactivation).
+function Enable-Menu($c) {
+    $c.Add_MouseUp({ param($s, $e) if ($e.Button -eq 'Right') { Show-Menu } })
+    $c.Add_MouseDown({ param($s, $e) if ($e.Button -eq 'Left' -and $menu.IsOpen) { $menu.CloseMenu() } })
+}
+
 # Every size that is a pixel count, from the current scale: at the start, and again when the monitor's scale changes.
 function Apply-Scale {
+    if ($menu -and $menu.IsOpen) { $menu.CloseMenu() }   # drawn at the old scale
     $brand.Font    = New-PxFont $faceText 10.5
     $activity.Font = New-PxFont $faceSemi 13.5
     $elapsed.Font  = New-PxFont $faceText 12
@@ -1245,6 +1624,7 @@ function Set-Thread($json) {
         $l.Height = Px 20
         $form.Controls.Add($l)
         Enable-Drag $l
+        Enable-Menu $l
         $script:threadRows += $l
     }
     Update-Layout
@@ -1259,6 +1639,13 @@ $form.add_ActivityChanged([Action[string]]{
 $form.add_MicChanged([Action[string]]{ param($s) Set-MicState $s })
 $form.add_LevelChanged([Action[double]]{ param($v) $dot.Level = $v })
 $form.add_LinesChanged([Action[string]]{ param($j) Set-Thread $j })
+$form.add_MenuChanged([Action[string]]{ param($j) Set-Menu $j })
+$form.add_MenuCommand([Action[string]]{
+    param($c)
+    if ($c -eq 'MENUOPEN') { if (-not $menu.IsOpen) { Show-Menu } }
+    elseif ($c.StartsWith('MENUPICK ')) { [void]$menu.Pick($c.Substring(9).Trim()) }
+})
+$menu.add_Chosen([Action[string]]{ param($id) [Console]::Out.WriteLine('CHOOSE ' + $id); [Console]::Out.Flush() })
 $form.add_OrbChanged([Action[string]]{ param($s) $dot.State = $s })
 $form.add_PillDpiChanged([Action[int]]{ param($d) Update-Layout })
 $form.add_HeldChanged([Action[bool]]{
@@ -1282,11 +1669,12 @@ $timer.Add_Tick({
 })
 $timer.Start()
 
-$stopHandler = { Send-Line 'BANNER_STOP' }
+$stopHandler = { param($s, $e) if ($e -isnot [System.Windows.Forms.MouseEventArgs] -or $e.Button -eq 'Left') { Send-Line 'BANNER_STOP' } }
 $stop.Add_Click($stopHandler)
 $form.Add_MouseDoubleClick($stopHandler)
 foreach ($c in @($dot, $status, $brand, $track, $activity, $elapsed)) { $c.Add_MouseDoubleClick($stopHandler) }
 
 foreach ($c in @($form, $dot, $status, $brand, $track, $activity, $elapsed, $hair)) { Enable-Drag $c }
+foreach ($c in @($form, $dot, $status, $brand, $track, $activity, $elapsed, $hair, $hold, $stop)) { Enable-Menu $c }
 $form.Add_Shown({ $form.StartStdinCommands() })
 [System.Windows.Forms.Application]::Run($form)

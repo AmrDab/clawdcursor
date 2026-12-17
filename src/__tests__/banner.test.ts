@@ -885,12 +885,28 @@ describe('the full-screen glow is the foreground-mode drawer only', () => {
     expect(ps).toContain('PixelFormat.Format32bppPArgb');
     expect(ps).toContain('UpdateLayeredWindow(hwnd, IntPtr.Zero, ref dst');
     expect(ps).toContain('SetWindowPos(hwnd, above, 0, 0, 0, 0, 0x13)');   // directly under the pill, never activating
-    expect(ps.match(/SetWindowDisplayAffinity\(Handle, 0x11\)/g)).toHaveLength(2);   // the pill and its backdrop
+    expect(ps.match(/SetWindowDisplayAffinity\(Handle, 0x11\)/g)).toHaveLength(3);   // the pill, its backdrop and the menu
     // The pill keeps a region, inset so its jagged edge lies over the backdrop's fill.
     expect(ps).toContain('$inset = [Math]::Max(1, [int][Math]::Ceiling(1.5 * $script:scale))');
     // No running light around the edge; the orb animates at about 30 fps, only while it is on screen.
     expect(ps).toContain('tick.Interval = 33;');
     expect(ps).toContain('if (Visible) tick.Start(); else tick.Stop();');
+  });
+
+  it('the Windows pill has a right-click menu: MENU <json> in, drawn by the pill, CHOOSE <id> out; ids validated; Pause and Stop stay', () => {
+    const ps = read('scripts', 'banner.ps1');
+    expect(ps).toContain('line.StartsWith("MENU ")');
+    expect(ps).toContain("'^[a-z0-9:._-]{1,80}$'");                       // the protocol's id rule, checked again here
+    expect(ps).toContain('Limit-Text $it.label 60');
+    expect(ps).toContain('Limit-Text $it.hint 30');
+    expect(ps).toContain("'CHOOSE ' + $id");
+    expect(ps).toContain("if ($e.Button -eq 'Right') { Show-Menu }");
+    expect(ps).toContain('public class PillMenu : Form');
+    expect(ps).toContain('p.ExStyle |= 0x00000080;   // WS_EX_TOOLWINDOW');
+    expect(ps.match(/SetWindowDisplayAffinity\(Handle, 0x11\)/g)).toHaveLength(3);   // the pill, its backdrop and the menu
+    expect(ps).toContain('lastButton == MouseButtons.Left');              // a right-click never presses Pause or Stop
+    expect(ps).toContain('$hold.Add_Click(');
+    expect(ps).toContain('$stop.Add_Click($stopHandler)');
   });
 
   it('the Windows outline is click-through, never activates, and stays out of captures', () => {
