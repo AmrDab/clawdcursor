@@ -79,13 +79,15 @@ describe('clawdcursor realtime', () => {
     let server!: () => void;
     const r = rig({ hold: true, model: new Promise(res => { model = res; }), server: new Promise<void>(res => { server = res; }), warm: () => new Promise(() => {}) });
     const done = runVoice({}, ctx(r.dataDir), r.deps);
-    await new Promise(res => setTimeout(res, 30));
-    expect(r.lines.filter(l => l.startsWith('Ready'))).toHaveLength(1);
-    expect(r.lines.find(l => l.startsWith('Ready'))).not.toMatch(/loading|starting/i);
-    expect(r.events).toEqual(['server', 'load ctrl+meta', 'hook start']);   // the server process is spawned first; no agent yet
+    await vi.waitFor(() => {
+      expect(r.lines.filter(l => l.startsWith('Ready'))).toHaveLength(1);
+      expect(r.lines.find(l => l.startsWith('Ready'))).not.toMatch(/loading|starting/i);
+      expect(r.events).toEqual(['server', 'load ctrl+meta', 'hook start']);   // the server process is spawned first; no agent yet
+    }, { timeout: 2000, interval: 5 });
     model({ transcribe: async () => '' }); server();
-    await new Promise(res => setTimeout(res, 10));
-    expect(r.events).toContain('agent claude');
+    await vi.waitFor(() => {
+      expect(r.events).toContain('agent claude');
+    }, { timeout: 2000, interval: 5 });
     r.quit();
     expect((await done).exitCode).toBe(0);
     r.cleanup();
@@ -98,14 +100,15 @@ describe('clawdcursor realtime', () => {
     let model!: (r: { transcribe(s: Float32Array): Promise<string> }) => void;
     const r = rig({ hold: true, model: new Promise(res => { model = res; }) });
     const done = runVoice({}, ctx(r.dataDir), r.deps);
-    await new Promise(res => setTimeout(res, 30));
+    await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true), { timeout: 2000, interval: 5 });
     await speak(r);
     expect(r.lines.filter(l => l === 'Still loading the speech model ...')).toHaveLength(1);
     expect(r.lines.some(l => l.startsWith('You:'))).toBe(false);
     model({ transcribe: async () => 'draw a clock' });
-    await new Promise(res => setTimeout(res, 30));
-    expect(r.lines.some(l => /^You: draw a clock/.test(l))).toBe(true);
-    expect(r.sent).toEqual(['draw a clock']);
+    await vi.waitFor(() => {
+      expect(r.lines.some(l => /^You: draw a clock/.test(l))).toBe(true);
+      expect(r.sent).toEqual(['draw a clock']);
+    }, { timeout: 2000, interval: 5 });
     r.quit(); await done; r.cleanup();
   });
   it('a transcript waits for the server and the agent, saying so once; the order of requests is kept', async () => {
@@ -113,13 +116,14 @@ describe('clawdcursor realtime', () => {
     let server!: () => void;
     const r = rig({ hold: true, model: Promise.resolve({ transcribe: async (s: Float32Array) => (s.length === 8000 ? '' : texts.shift() ?? '') }), server: new Promise<void>(res => { server = res; }) });
     const done = runVoice({}, ctx(r.dataDir), r.deps);
-    await new Promise(res => setTimeout(res, 30));
+    await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true), { timeout: 2000, interval: 5 });
     await speak(r); await speak(r);
     expect(r.lines.filter(l => l === 'Still starting clawdcursor ...')).toHaveLength(1);
     expect(r.sent).toEqual([]);
     server();
-    await new Promise(res => setTimeout(res, 30));
-    expect(r.sent).toEqual(['draw a clock', 'write a poem']);
+    await vi.waitFor(() => {
+      expect(r.sent).toEqual(['draw a clock', 'write a poem']);
+    }, { timeout: 2000, interval: 5 });
     r.quit(); await done; r.cleanup();
   });
   describe('the local test feed', () => {
@@ -160,24 +164,29 @@ describe('clawdcursor realtime', () => {
   it('an instant command needs only the server, not the agent', async () => {
     const r = rig({ hold: true, model: Promise.resolve({ transcribe: async () => 'open paint' }), warm: () => new Promise(() => {}) });
     const done = runVoice({}, ctx(r.dataDir), r.deps);
-    await new Promise(res => setTimeout(res, 30));
+    await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true), { timeout: 2000, interval: 5 });
     await speak(r);
-    expect(r.callsMade).toEqual([['window', { action: 'open_app', name: 'paint' }]]);
+    await vi.waitFor(() => {
+      expect(r.callsMade).toEqual([['window', { action: 'open_app', name: 'paint' }]]);
+    }, { timeout: 2000, interval: 5 });
     expect(r.sent).toEqual([]);
-    expect(r.lines.some(l => /\(instant\): Opened Paint\./.test(l))).toBe(true);
+    await vi.waitFor(() => {
+      expect(r.lines.some(l => /\(instant\): Opened Paint\./.test(l))).toBe(true);
+    }, { timeout: 2000, interval: 5 });
     r.quit(); await done; r.cleanup();
   });
   it('an instant command waits for a server that is not up yet', async () => {
     let server!: () => void;
     const r = rig({ hold: true, model: Promise.resolve({ transcribe: async () => 'scroll down' }), server: new Promise<void>(res => { server = res; }) });
     const done = runVoice({}, ctx(r.dataDir), r.deps);
-    await new Promise(res => setTimeout(res, 30));
+    await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true), { timeout: 2000, interval: 5 });
     await speak(r);
     expect(r.lines).toContain('Still starting clawdcursor ...');
     expect(r.callsMade).toEqual([]);
     server();
-    await new Promise(res => setTimeout(res, 30));
-    expect(r.callsMade).toEqual([['computer', { action: 'scroll', direction: 'down' }]]);
+    await vi.waitFor(() => {
+      expect(r.callsMade).toEqual([['computer', { action: 'scroll', direction: 'down' }]]);
+    }, { timeout: 2000, interval: 5 });
     r.quit(); await done; r.cleanup();
   });
   it('an agent that cannot start, after Ready: the reason, exit 1, everything closed', async () => {
@@ -194,7 +203,7 @@ describe('clawdcursor realtime', () => {
     let fail!: (e: Error) => void;
     const r = rig({ hold: true, model: new Promise((_, rej) => { fail = rej; }) });
     const done = runVoice({}, ctx(r.dataDir), r.deps);
-    await new Promise(res => setTimeout(res, 30));
+    await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true), { timeout: 2000, interval: 5 });
     r.keys.onKey('down'); r.keys.onChunk!(new Float32Array(16000).fill(0.1));   // still holding
     fail(new Error('boom'));
     expect((await done).exitCode).toBe(1);
@@ -285,9 +294,10 @@ describe('clawdcursor realtime', () => {
     const calls: number[] = [];
     const r = rig({ hold: true, model: Promise.resolve({ transcribe: async (s: Float32Array) => { calls.push(s.length); return ''; } }) });
     const done = runVoice({}, ctx(r.dataDir), r.deps);
-    await new Promise(res => setTimeout(res, 30));
-    expect(calls).toEqual([8000]);
-    expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true);
+    await vi.waitFor(() => {
+      expect(calls).toEqual([8000]);
+      expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true);
+    }, { timeout: 2000, interval: 5 });
     r.quit(); await done; r.cleanup();
   });
   it('a recording made during the warm-up waits for it, then is transcribed', async () => {
@@ -296,14 +306,15 @@ describe('clawdcursor realtime', () => {
     const model = { transcribe: async () => { if (n++ === 0) await new Promise<void>(res => { release = res; }); return 'draw a clock'; } };
     const r = rig({ hold: true, model: Promise.resolve(model) });
     const done = runVoice({}, ctx(r.dataDir), r.deps);
-    await new Promise(res => setTimeout(res, 30));
+    await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true), { timeout: 2000, interval: 5 });
     r.keys.onKey('down'); r.keys.onChunk!(new Float32Array(16000).fill(0.1)); await new Promise(res => setTimeout(res, TAP_MS + 20)); r.keys.onKey('up');
     await new Promise(res => setTimeout(res, 400));
     expect(r.sent).toEqual([]);                  // the warm-up is still running
     expect(r.lines).not.toContain('Still loading the speech model ...');   // the model is loaded: not that message
     release();
-    await new Promise(res => setTimeout(res, 30));
-    expect(r.sent).toEqual(['draw a clock']);
+    await vi.waitFor(() => {
+      expect(r.sent).toEqual(['draw a clock']);
+    }, { timeout: 2000, interval: 5 });
     r.quit(); await done; r.cleanup();
   });
 
@@ -527,8 +538,9 @@ describe('the pill menu, as run.ts wires it', () => {
     const r = rig({ hold: true, codex: true, model: Promise.resolve({ transcribe: async () => 'draw a clock' }) });
     const link = menuLink(); (r.bridge as unknown as { link: Link }).link = link;
     const done = runVoice({}, ctx(r.dataDir), r.deps);
-    await new Promise(res => setTimeout(res, 30));
-    expect(r.newAgent).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(r.newAgent).toHaveBeenCalledTimes(1);
+    }, { timeout: 2000, interval: 5 });
     link.onChoose!('model:codex:default');
     expect(readRealtimeConfig(r.dataDir)).toEqual({ agent: 'codex' });
     expect(r.lines).toContain('Model: Codex default.');
@@ -547,9 +559,10 @@ describe('the pill menu, as run.ts wires it', () => {
     const r = rig({ hold: true });   // codex is not installed in this rig
     const link = menuLink(); (r.bridge as unknown as { link: Link }).link = link;
     const done = runVoice({}, ctx(r.dataDir), r.deps);
-    await new Promise(res => setTimeout(res, 30));
-    const model = link.menus.at(-1)!.items.find(i => i.id === 'model')!;
-    expect(model.children!.find(c => c.id === 'model:codex:default')).toMatchObject({ disabled: true, hint: 'not installed' });
+    await vi.waitFor(() => {
+      const model = link.menus.at(-1)!.items.find(i => i.id === 'model')!;
+      expect(model.children!.find(c => c.id === 'model:codex:default')).toMatchObject({ disabled: true, hint: 'not installed' });
+    }, { timeout: 2000, interval: 5 });
     link.onChoose!('model:codex:default');
     expect(readRealtimeConfig(r.dataDir)).toEqual({});
     r.quit(); await done; r.cleanup();
@@ -560,7 +573,7 @@ describe('the pill menu, as run.ts wires it', () => {
     fs.writeFileSync(path.join(r.dataDir, 'realtime.json'), JSON.stringify({ agent: 'claude', model: 'sonnet' }));
     const link = menuLink(); (r.bridge as unknown as { link: Link }).link = link;
     const done = runVoice({}, ctx(r.dataDir), r.deps);
-    await new Promise(res => setTimeout(res, 30));
+    await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true), { timeout: 2000, interval: 5 });
     link.onChoose!('wake:toggle');
     expect(readRealtimeConfig(r.dataDir)).toEqual({ agent: 'claude', model: 'sonnet', wake: false });
     link.onChoose!('wake:toggle');
@@ -580,7 +593,7 @@ describe('the pill menu, as run.ts wires it', () => {
     const r = rig({ hold: true });
     const link = menuLink(); (r.bridge as unknown as { link: Link }).link = link;
     const done = runVoice({}, ctx(r.dataDir), r.deps);
-    await new Promise(res => setTimeout(res, 30));
+    await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true), { timeout: 2000, interval: 5 });
     link.onChoose!('quit');
     expect((await done).exitCode).toBe(0);
     expect(r.closed.bridge).toBe(1);
@@ -636,15 +649,16 @@ describe('the speech model, as run.ts wires it', () => {
     withLoader(r, made);
     const link = menuLink(); (r.bridge as unknown as { link: Link }).link = link;
     const done = runVoice({}, ctx(r.dataDir), r.deps);
-    await new Promise(res => setTimeout(res, 30));
+    await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true), { timeout: 2000, interval: 5 });
     await speakOnce(r);
     expect(r.sent).toEqual(['old model heard this']);
     link.onChoose!('speech:parakeet-110m');
-    await new Promise(res => setTimeout(res, 30));
-    expect(made.paths).toHaveLength(1);
-    expect(made.paths[0]).toContain('110m');
-    expect(readRealtimeConfig(r.dataDir)).toEqual({ speech: 'parakeet-110m' });
-    expect(r.lines).toContain('Speech model: Parakeet 110M.');
+    await vi.waitFor(() => {
+      expect(made.paths).toHaveLength(1);
+      expect(made.paths[0]).toContain('110m');
+      expect(readRealtimeConfig(r.dataDir)).toEqual({ speech: 'parakeet-110m' });
+      expect(r.lines).toContain('Speech model: Parakeet 110M.');
+    }, { timeout: 2000, interval: 5 });
     await speakOnce(r);
     expect(r.sent).toEqual(['old model heard this', 'new model heard this']);
     r.quit(); await done; r.cleanup();
@@ -662,10 +676,11 @@ describe('the speech model, as run.ts wires it', () => {
     link.onChoose!('speech:parakeet-110m');   // not in place: no download from this
     expect(got).toEqual([]);
     link.onChoose!('speech-get:parakeet-110m');
-    await new Promise(res => setTimeout(res, 50));
-    expect(got).toEqual(['sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2']);
-    expect(made.paths).toHaveLength(1);
-    expect(readRealtimeConfig(r.dataDir)).toEqual({ speech: 'parakeet-110m' });
+    await vi.waitFor(() => {
+      expect(got).toEqual(['sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2']);
+      expect(made.paths).toHaveLength(1);
+      expect(readRealtimeConfig(r.dataDir)).toEqual({ speech: 'parakeet-110m' });
+    }, { timeout: 2000, interval: 5 });
     r.quit(); await done; r.cleanup();
   });
   it('the wake check is run again for the new model (and its result written for doctor)', async () => {
@@ -677,11 +692,13 @@ describe('the speech model, as run.ts wires it', () => {
     withLoader(r, made);
     const link = menuLink(); (r.bridge as unknown as { link: Link }).link = link;
     const done = runVoice({}, ctx(r.dataDir), r.deps);
-    await new Promise(res => setTimeout(res, 30));
-    expect(probed).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(probed).toHaveLength(1);
+    }, { timeout: 2000, interval: 5 });
     link.onChoose!('speech:parakeet-110m');
-    await new Promise(res => setTimeout(res, 50));
-    expect(probed).toHaveLength(2);
+    await vi.waitFor(() => {
+      expect(probed).toHaveLength(2);
+    }, { timeout: 2000, interval: 5 });
     r.quit(); await done; r.cleanup();
   });
 });
@@ -714,15 +731,22 @@ describe('the faster English model, when the default is too slow', () => {
     if (o.saved) fs.writeFileSync(path.join(r.dataDir, 'realtime.json'), JSON.stringify(o.saved));
     return { r, got, made, probed };
   };
-  const run = async (t: ReturnType<typeof setup>) => {
+  /** Runs, waits until `until` holds (no `until`: a short fixed window, for the tests that show nothing else happens), then quits. */
+  const run = async (t: ReturnType<typeof setup>, until?: () => void) => {
     const done = runVoice({}, ctx(t.r.dataDir), t.r.deps);
-    await new Promise(res => setTimeout(res, 80));
+    if (until) await vi.waitFor(until, { timeout: 2000, interval: 5 });
+    else await new Promise(res => setTimeout(res, 80));
     t.r.quit(); await done;
   };
 
   it('English and too slow: the 110M is fetched without asking, tried, used when it passes, and says so once', async () => {
     const t = setup();
-    await run(t);
+    await run(t, () => {
+      expect(t.probed).toHaveLength(3);
+      expect(readWakeStatus(t.r.dataDir)).toMatchObject({ ok: true, ms: 150 });
+      expect(readRealtimeConfig(t.r.dataDir)).toEqual({ speechAuto: 'parakeet-110m' });
+      expect(t.r.lines.filter(l => /slow with the accurate speech model/.test(l))).toHaveLength(1);
+    });
     expect(t.got).toEqual([NAME]);
     expect(t.made).toHaveLength(1);
     expect(t.probed).toHaveLength(3);
@@ -738,7 +762,8 @@ describe('the faster English model, when the default is too slow', () => {
     r.deps.wakeProbe = async () => (n++ === 0 ? { ok: false, ms: 1500, at: 'x' } : { ok: true, ms: 200, at: 'y' });
     r.deps.downloadSpeech = async () => { throw new Error('must not download'); };
     const done = runVoice({}, ctx(r.dataDir), r.deps);
-    await new Promise(res => setTimeout(res, 80));
+    await vi.waitFor(() => expect(n).toBeGreaterThanOrEqual(2), { timeout: 2000, interval: 5 });
+    await new Promise(res => setTimeout(res, 30));   // a third probe would show by now
     expect(n).toBe(2);
     r.quit(); await done;
     expect(r.lines.some(l => /slow with the accurate/.test(l) || /^Wake word off/.test(l))).toBe(false);
@@ -747,39 +772,42 @@ describe('the faster English model, when the default is too slow', () => {
   });
   it('the next start uses the one it picked, and the default is probed first no more', async () => {
     const t = setup({ saved: { speechAuto: 'parakeet-110m' }, have110: true });
-    await run(t);
+    await run(t, () => expect(t.r.load.mock.calls.length).toBeGreaterThan(0));
     expect(t.r.load.mock.calls[0][2]).toMatchObject({ encoder: expect.stringContaining('110m') });
     expect(t.got).toEqual([]);
   });
   it('not English: the default is kept, nothing is fetched, the wake word is off as before', async () => {
     const t = setup({ locale: 'de-DE' });
-    await run(t);
+    await run(t, () => expect(t.r.lines).toContain('Wake word off: this PC is too slow for it; tap Ctrl+Win.'));
     expect(t.got).toEqual([]);
     expect(t.r.lines).toContain('Wake word off: this PC is too slow for it; tap Ctrl+Win.');
   });
   it('a model the person chose is never replaced', async () => {
     const t = setup({ saved: { speech: 'parakeet-0.6b' } });
-    await run(t);
+    await run(t, () => expect(t.r.lines).toContain('Wake word off: this PC is too slow for it; tap Ctrl+Win.'));
     expect(t.got).toEqual([]);
     expect(readRealtimeConfig(t.r.dataDir)).toEqual({ speech: 'parakeet-0.6b' });
     expect(t.r.lines).toContain('Wake word off: this PC is too slow for it; tap Ctrl+Win.');
   });
   it('already downloaded: nothing is fetched, it is only tried', async () => {
     const t = setup({ have110: true });
-    await run(t);
+    await run(t, () => expect(readRealtimeConfig(t.r.dataDir)).toEqual({ speechAuto: 'parakeet-110m' }));
     expect(t.got).toEqual([]);
     expect(readRealtimeConfig(t.r.dataDir)).toEqual({ speechAuto: 'parakeet-110m' });
   });
   it('the 110M is no quicker: the default is kept, said so, and nothing is saved', async () => {
     const t = setup({ fast: false });
-    await run(t);
+    await run(t, () => {
+      expect(t.r.lines).toContain('The faster model is no quicker on this PC: keeping the accurate one.');
+      expect(t.r.lines).toContain('Wake word off: this PC is too slow for it; tap Ctrl+Win.');
+    });
     expect(t.r.lines).toContain('The faster model is no quicker on this PC: keeping the accurate one.');
     expect(t.r.lines).toContain('Wake word off: this PC is too slow for it; tap Ctrl+Win.');
     expect(readRealtimeConfig(t.r.dataDir)).toEqual({});
   });
   it('a download that fails is said plainly and the default is kept', async () => {
     const t = setup({ downloadFails: true });
-    await run(t);
+    await run(t, () => expect(t.r.lines).toContain('Could not get the faster speech model: HTTP 503 from github.com.'));
     expect(t.r.lines).toContain('Could not get the faster speech model: HTTP 503 from github.com.');
     expect(t.made).toEqual([]);
     expect(readRealtimeConfig(t.r.dataDir)).toEqual({});

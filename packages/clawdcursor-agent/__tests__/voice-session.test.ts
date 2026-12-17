@@ -502,19 +502,21 @@ describe('instant commands', () => {
     const c = { call: async (t: string, a: Record<string, unknown>) => { calls.push([t, a]); return calls.length === 1 ? { ok: false, text: 'the user is using the computer, nothing was sent (USER_ACTIVE)' } : { ok: true, text: 'ok' }; } };
     const r = rig({ transcripts: ['Open Paint.'], instant: c });
     await r.speak(1);
-    await new Promise(res => setTimeout(res, 30));
-    expect(calls).toHaveLength(2);
+    await vi.waitFor(() => {
+      expect(calls).toHaveLength(2);
+      expect(r.lines.some(l => /^Done in \d+\.\d s \(instant\): Opened Paint\.$/.test(l))).toBe(true);
+    }, { timeout: 2000, interval: 5 });
     expect(r.agent.sent).toEqual([]);
-    expect(r.lines.some(l => /^Done in \d+\.\d s \(instant\): Opened Paint\.$/.test(l))).toBe(true);
   });
   it('...and still refused the second time: handed to the agent, after exactly two tries', async () => {
     const calls: unknown[] = [];
     const c = { call: async () => { calls.push(1); return { ok: false, text: 'the user is using the computer (USER_ACTIVE)' }; } };
     const r = rig({ transcripts: ['Open Paint.'], instant: c });
     await r.speak(1);
-    await new Promise(res => setTimeout(res, 30));
-    expect(calls).toHaveLength(2);
-    expect(r.agent.sent).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(calls).toHaveLength(2);
+      expect(r.agent.sent).toHaveLength(1);
+    }, { timeout: 2000, interval: 5 });
   });
   it('...but not while the hotkey is held again: no second try is made', async () => {
     const calls: unknown[] = [];
@@ -1518,10 +1520,11 @@ describe('a dead microphone is reopened', () => {
     (r.mics[0] as unknown as { onLost?: (w: string) => void }).onLost?.('device unplugged');
     expect(r.lines.filter(l => /Microphone lost \(device unplugged\), retrying\./.test(l))).toHaveLength(1);
     expect(link.thread).toContain('Microphone lost, retrying');
-    await new Promise(res => setTimeout(res, 60));
-    expect(r.mics).toHaveLength(2);                                  // reopened
-    expect(r.lines).toContain('Microphone is back.');
-    expect(link.thread).toContain('Microphone is back');
+    await vi.waitFor(() => {
+      expect(r.mics).toHaveLength(2);                                  // reopened
+      expect(r.lines).toContain('Microphone is back.');
+      expect(link.thread).toContain('Microphone is back');
+    }, { timeout: 2000, interval: 5 });
     expect(r.lines.filter(l => /Cannot open/.test(l))).toEqual([]);
     expect(fail).toBe(0);
   });
@@ -1534,8 +1537,7 @@ describe('a dead microphone is reopened', () => {
     const orig = realNew.newMic;
     realNew.newMic = () => { if (n++ < 2) throw new Error('busy'); return (orig as () => unknown)(); };
     (r.mics[0] as unknown as { onLost?: (w: string) => void }).onLost?.('taken');
-    await new Promise(res => setTimeout(res, 80));
-    expect(r.lines).toContain('Microphone is back.');
+    await vi.waitFor(() => expect(r.lines).toContain('Microphone is back.'), { timeout: 2000, interval: 5 });
     expect(r.lines.filter(l => /Cannot open/.test(l))).toEqual([]);
   });
   it('lost while idle (no hands-free): nothing to retry until the next hold', () => {
@@ -1552,9 +1554,10 @@ describe('an agent turn that never ends', () => {
     const r = rig({ transcripts: ['write a long report', 'draw a cat'], turnMaxMs: 40 } as never);
     r.session.start();
     await r.speak(1);
-    await new Promise(res => setTimeout(res, 120));
-    expect(r.agent.aborted).toBe(1);
-    expect(r.lines.filter(l => l === 'That took too long, so I stopped.')).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(r.agent.aborted).toBe(1);
+      expect(r.lines.filter(l => l === 'That took too long, so I stopped.')).toHaveLength(1);
+    }, { timeout: 2000, interval: 5 });
     expect(r.lines.some(l => /^(Done|Failed) in/.test(l))).toBe(false);
     await r.speak(1);
     expect(r.agent.sent).toEqual(['write a long report', 'draw a cat']);
