@@ -1200,3 +1200,56 @@ describe('after the pill Stop, the next request gives control back first', () =>
     expect(h.link.pills.at(-1)).toBe('dormant');
   });
 });
+
+describe('a card from dormant: answered, then dormant again, nothing addressed', () => {
+  const card: CardInfo = { id: 5, message: 'Send it?', choices: ['Yes, send it', "No, don't"] };
+  it('after the card ends it is dormant, and the next speech is not submitted unasked', async () => {
+    const h = hands({ startDormant: true, transcripts: ['yes', 'and then she told me that she was never coming back to the city'] });
+    h.session.start();
+    h.link.onCard!(card);
+    h.mics[0].onChunk!(quiet(0.1));
+    expect(h.link.pills.at(-1)).toBe('listening');
+    await h.say();
+    expect(h.link.answers).toEqual([[5, { choice: 0 }]]);
+    h.link.onCardEnd!(5);
+    expect(h.link.pills.at(-1)).toBe('dormant');
+    expect(h.lines.filter(l => /^Dormant/.test(l))).toEqual([]);   // a quiet return
+    // not listening any more: the spotter hears the mic, nothing is decoded
+    await h.say();
+    expect(h.agent.sent).toEqual([]);
+  });
+  it('a card while already listening stays listening after', async () => {
+    const h = hands({ transcripts: ['yes'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    h.link.onCard!(card);
+    await h.say();
+    h.link.onCardEnd!(5);
+    expect(h.link.pills.at(-1)).toBe('listening');
+  });
+});
+
+describe('a stop already lifted by someone else does not brick realtime', () => {
+  it('after the pill Stop, if no stop is in force the request just runs; resume is not needed', async () => {
+    const resume = vi.fn(async () => false);                 // the CLI exits 1 when there is nothing to resume
+    const h = hands({ startDormant: true, transcripts: ['write a poem'], resume });
+    (h.session as unknown as { d: { stopInForce?: () => boolean } }).d.stopInForce = () => false;
+    h.session.start();
+    h.session.pillStop();
+    h.session.onKey('down'); h.advance(1000); h.mics[0].onChunk!(loud(1)); h.session.onKey('up');
+    await tick(); await tick(); await tick();
+    expect(resume).not.toHaveBeenCalled();
+    expect(h.agent.sent).toEqual(['write a poem']);
+  });
+  it('a resume that exits 1 while the stop is no longer in force still runs the request', async () => {
+    let inForce = true;
+    const resume = vi.fn(async () => { inForce = false; return false; });
+    const h = hands({ startDormant: true, transcripts: ['write a poem'], resume });
+    (h.session as unknown as { d: { stopInForce?: () => boolean } }).d.stopInForce = () => inForce;
+    h.session.start();
+    h.session.pillStop();
+    h.session.onKey('down'); h.advance(1000); h.mics[0].onChunk!(loud(1)); h.session.onKey('up');
+    await tick(); await tick(); await tick();
+    expect(h.agent.sent).toEqual(['write a poem']);
+  });
+});

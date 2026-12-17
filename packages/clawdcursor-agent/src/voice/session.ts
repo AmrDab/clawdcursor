@@ -78,6 +78,8 @@ export interface SessionDeps {
   hotkeyLabel?: string;
   /** Gives control back (`clawdcursor resume`) after the pill's Stop: asked for at the next deliberate request, not before. */
   resume?: () => Promise<boolean>;
+  /** Whether a stop is in force right now (stopped.json). After the pill's Stop, something else may already have lifted it. */
+  stopInForce?: () => boolean;
   /** The wake model is installed: realtime starts dormant (mic open, wake word only) and returns to dormant after a request. */
   startDormant?: boolean;
   /** Overrides, for tests. */
@@ -119,6 +121,7 @@ export class VoiceSession {
   private pillState: PillState | null = null;
   private thread: Thread | null = null;
   private card: CardInfo | null = null;
+  private cardFromDormant = false;                  // the card woke it from dormant: back to dormant when it ends
   private cardForced = false;                         // hands-free was started only to hear this card's answer
   private cardWrong = false;
   private resumeNeeded = false;                    // the pill's Stop is still in force: the next request gives control back first
@@ -324,9 +327,10 @@ export class VoiceSession {
   }
 
   private submit(text: string): void {
+    if (this.resumeNeeded && this.d.stopInForce && !this.d.stopInForce()) this.resumeNeeded = false;   // lifted by someone else already
     if (!this.resumeNeeded || !this.d.resume) { this.submitNow(text); return; }
     // The stop halts every clawdcursor process, other agents included, so it is lifted only now that the person asks for something.
-    this.resuming ??= this.d.resume().then(ok => ok, () => false).then(ok => { if (ok) this.resumeNeeded = false; this.resuming = null; return ok; });
+    this.resuming ??= this.d.resume().then(ok => ok, () => false).then(ok => ok || !(this.d.stopInForce?.() ?? true)).then(ok => { if (ok) this.resumeNeeded = false; this.resuming = null; return ok; });
     void this.resuming.then(ok => {
       if (this.closed) return;
       if (ok) this.submitNow(text);
@@ -513,7 +517,7 @@ export class VoiceSession {
   }
 
   /** The mic stays open, but only the wake word is listened for. */
-  private goDormant(why: string): void {
+  private goDormant(why: string, quiet = false): void {
     if (this.state === 'idle' || this.closed) return;
     this.state = 'dormant';
     this.addressed = false;
@@ -522,7 +526,7 @@ export class VoiceSession {
     this.ensureWake();
     this.wake?.reset();
     const wakes = !!this.wake || (!!this.d.makeWake && !this.wakeTried);
-    this.d.out(`Dormant (${why}). ${wakes ? "Say 'hey realtime' or tap" : 'Tap'} ${this.key()}${wakes ? '' : ' (wake word off)'}.`);
+    if (!quiet) this.d.out(`Dormant (${why}). ${wakes ? "Say 'hey realtime' or tap" : 'Tap'} ${this.key()}${wakes ? '' : ' (wake word off)'}.`);
     this.showPill();
   }
 
@@ -597,13 +601,18 @@ export class VoiceSession {
     this.d.out(`Question: ${c.message}${c.choices ? `  [${c.choices.join(' / ')}]` : ''}  (say your answer)`);
     // Hands-free is started just for the answer (and ended after it) when it was not on.
     if (this.state === 'idle') { this.cardForced = true; this.startListening(true); }
-    else if (this.state === 'dormant') this.wakeUp();
+    else if (this.state === 'dormant') {
+      // Listening just for the answer: not a wake (nothing said after it is for realtime unasked), and dormant again after it.
+      this.cardFromDormant = true;
+      this.state = 'listening'; this.resetHf(); this.armIdle(); this.showPill();
+    }
   }
 
   private cardDown(id: number): void {
     if (this.card && this.card.id !== id) return;
     this.card = null;
     if (this.cardForced) { this.cardForced = false; this.state = 'idle'; this.closeMic(); }
+    if (this.cardFromDormant) { this.cardFromDormant = false; if (this.state === 'listening') this.goDormant('answered', true); }
     this.armIdle();
     this.showPill();
   }
