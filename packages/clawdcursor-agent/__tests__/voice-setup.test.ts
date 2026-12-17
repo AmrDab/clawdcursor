@@ -3,7 +3,7 @@ import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { PARAKEET, PARAKEET_110M, PARAKEET_DIR, SPEECH_MODELS, downloadAsset, fetchModels, installAsset, installedSpeech, missingModels, modelPaths, modelsDir, speechPaths, unpackFailure, type ModelAsset } from '../src/voice/models';
+import { PARAKEET, PARAKEET_110M, PARAKEET_DIR, SPEECH_MODELS, isEnglishLocale, downloadAsset, fetchModels, installAsset, installedSpeech, missingModels, modelPaths, modelsDir, speechPaths, unpackFailure, type ModelAsset } from '../src/voice/models';
 import { LOCK_DIR, VOICE_PACKAGES, depsDir, ensureVoiceModels, ensureVoicePackages, installArgs, installCommandText, missingPackages, npmOnPath, unsupportedReason, type SetupDeps } from '../src/voice/setup';
 
 let dataDir: string;
@@ -337,4 +337,9 @@ describe('the speech model catalog', () => {
     await expect(installAsset(dataDir, asset, { fetch: async () => new Response(Buffer.from('abcd'), { status: 200 }), extract: async () => { throw new Error('not reached'); } })).rejects.toThrow(/SHA-256/);
     expect(installedSpeech(dataDir)).toEqual([]);
   });
+});
+
+describe('the language the faster model needs', () => {
+  it.each(['en', 'en-US', 'en-GB', 'EN-us', 'en_AU'])('%s is English', l => expect(isEnglishLocale(l)).toBe(true));
+  it.each(['de-DE', 'fr', 'es-ES', 'ja-JP', 'enx', 'fil-PH', ''])('%s is not', l => expect(isEnglishLocale(l)).toBe(false));
 });

@@ -72,7 +72,7 @@ export async function ensureVoicePackages(d: SetupDeps, preApproved: boolean): P
   const missing = missingPackages(d.dataDir);
   if (!missing.length) return 'ready';
   const cmd = installCommandText(d.dataDir);
-  d.out(`\`clawdcursor realtime\` needs these npm packages (speech engine, microphone, keyboard hook; prebuilt, Apache-2.0 / MIT):`);
+  d.out(`\`clawdcursor realtime\` needs these npm packages (speech engine, microphone, keyboard hook; prebuilt, Apache-2.0 / MIT; about 50 MB):`);
   d.out(`  ${missing.join('\n  ')}`);
   d.out(`They are installed from npm into ${depsDir(d.dataDir)} from a lockfile shipped with clawdcursor (every sub-package pinned and hash-checked, install scripts off).`);
   if (!preApproved) {

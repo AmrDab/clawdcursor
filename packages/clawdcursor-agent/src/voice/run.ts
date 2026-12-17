@@ -16,13 +16,14 @@ import { modelLabel, readRealtimeConfig, writeRealtimeConfig } from './config';
 import type { AgentAvail } from './menu';
 import { deferredLink } from './link';
 import { claimLock, realEnv, type Claim } from './lock';
-import { SPEECH_MODELS, installAsset, installedSpeech, speechModel, speechPaths, type ModelAsset, type ModelPaths } from './models';
+import { DEFAULT_MODEL_ID, FASTER_MODEL_ID, SPEECH_MODELS, installAsset, installedSpeech, isEnglishLocale, mb, speechModel, speechPaths, type ModelAsset, type ModelPaths } from './models';
 import { probeWake, writeWakeStatus, type WakeStatus } from './wake';
 import fs from 'fs';
 import { createHandoff, sweepStaleHandoffs } from './handoff';
 import { VoiceSession, type MenuDeps } from './session';
 import { isStoppedNow, resumeControl, watchStop } from './stop-watch';
-import { defaultSetupDeps, ensureVoiceModels, ensureVoicePackages, unsupportedReason, type SetupDeps } from './setup';
+import { defaultSetupDeps, ensureVoiceModels, ensureVoicePackages, missingPackages, unsupportedReason, type SetupDeps } from './setup';
+import { missingModels } from './models';
 
 /** Half a second of silence at the model's 16 kHz. */
 const WARMUP_SAMPLES = 8000;
@@ -31,7 +32,9 @@ export interface VoiceOptions { agent?: string; hotkey?: string; saveAudio?: str
   /** One run's model (--model); the saved choice (doctor) otherwise. */
   model?: string;
   /** false (--no-instant): every request goes to the agent. */
-  instant?: boolean }
+  instant?: boolean;
+  /** The command already said "(Ctrl+C cancels)" for the add-on it installed: not said again for the speech packages and model. */
+  announced?: boolean }
 
 /** The parts `runVoice` reaches outside for, replaceable in tests. */
 export interface VoiceDeps {
@@ -39,6 +42,10 @@ export interface VoiceDeps {
   detect: { claude(): Promise<CliStatus>; codex(): Promise<CliStatus> };
   /** Load the native pieces (after setup). */
   load(dataDir: string, hotkey: string, modelsFor: ModelPaths): { hook: Hook; newMic(device?: number): Mic; mics?(): MicDevice[]; recognizer: Promise<Recognizer>; /** Another speech model, loaded (the menu's Speech model). */ loadRecognizer?(paths: ModelPaths): Promise<Recognizer> };
+  /** How long to wait before probing the default model a second time, before it is given up for the faster one (default 15 s). */
+  autoRetryMs?: number;
+  /** The system language (Intl locale), for the faster English model. */
+  locale?(): string;
   /** Download a speech model into place (hash-checked, models.ts installAsset). */
   downloadSpeech?(dataDir: string, asset: ModelAsset, onProgress: (done: number, total: number) => void): Promise<void>;
   /** The one clawdcursor server both the instant commands and the agent use (bridge.ts); `runId` is its CLAWDCURSOR_RUN_ID. */
@@ -130,14 +137,17 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   // The saved model belongs to the saved agent: another agent given with --agent runs on its own default.
   const model = opts.model ?? (picked.agent === saved.agent ? saved.model : undefined);
 
+  // Installing without asking (the command passes yes in a terminal): said once that it can be cancelled, then each step says what it fetches.
+  if (opts.yes && !opts.announced && (missingPackages(ctx.dataDir).length || missingModels(ctx.dataDir).length)) out('Setting up realtime (Ctrl+C cancels).');
   const pk = await ensureVoicePackages(setup, opts.yes === true);
   if (pk !== 'ready') return { exitCode: pk };
   const md = await ensureVoiceModels(setup, opts.yes === true);
   if (md !== 'ready') return { exitCode: md };
 
-  // The speech model in use: the saved choice if it is in place, else the most accurate one that is.
+  // The speech model in use: the person's choice from the menu if it is in place, else what realtime picked for this PC, else the most accurate one in place.
   const inPlace = installedSpeech(ctx.dataDir);
-  let speechId = saved.speech && inPlace.includes(saved.speech) ? saved.speech : inPlace[0];
+  const wantedId = [saved.speech, saved.speechAuto].find(id => id && inPlace.includes(id));
+  let speechId = wantedId ?? inPlace[0];
   if (!speechId) return fail('No speech model is in place.');
 
   // Starting clawdcursor again is the person giving control back: a stop left from before is cleared, as `clawdcursor resume` does.
@@ -257,7 +267,47 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
 
   // The wake word runs on the speech model: wanted unless this computer decodes too slowly (wake.ts). Known once the model is up.
   const wakeProbeOf = (r: Recognizer): Promise<boolean> => (d.wakeProbe || probeWake)(r).then(st => { writeWakeStatus(ctx.dataDir, st); return st.ok; }, () => false);
-  const wakeCheck = d.wakeProbe === false ? undefined : warmedUp.then(() => modelP).then(wakeProbeOf, () => false);
+  // The default model too slow for the wake word on this PC, an English one: the faster English model is fetched, tried, and used if it passes.
+  // Never over a model the person chose, and never for another language (the 110M is English only).
+  let autoBusy: string | null = null;
+  let speechChanged: (() => void) | undefined;
+  const autoFaster = async (): Promise<boolean> => {
+    const fast = speechModel(FASTER_MODEL_ID)!;
+    const swapped = (): void => speechChanged?.();
+    try {
+      if (!installedSpeech(ctx.dataDir).includes(fast.id)) {
+        out(`This PC is slow with the accurate speech model, so it is getting the faster English one (${mb(fast.asset.size)}).`);
+        let last = -1;
+        autoBusy = 'Downloading speech model 0%'; swapped();
+        await (d.downloadSpeech ?? ((dir: string, a: ModelAsset, p: (done: number, total: number) => void) => installAsset(dir, a, { onProgress: p })))(ctx.dataDir, fast.asset, (done, total) => {
+          const pct = Math.min(100, Math.floor((done / total) * 100));
+          if (pct !== last) { last = pct; autoBusy = `Downloading speech model ${pct}%`; swapped(); }
+        });
+      } else out('This PC is slow with the accurate speech model, so it is trying the faster English one.');
+      autoBusy = 'Loading speech model'; swapped();
+      const paths = speechPaths(ctx.dataDir, fast.id);
+      if (!paths || !native.loadRecognizer) return false;
+      const rec = await native.loadRecognizer(paths);
+      await rec.transcribe(new Float32Array(WARMUP_SAMPLES));
+      if (!(await wakeProbeOf(rec))) { out('The faster model is no quicker on this PC: keeping the accurate one.'); return false; }
+      speechId = fast.id;
+      live = { rec: Promise.resolve(rec), warm: Promise.resolve() };
+      try { writeRealtimeConfig(ctx.dataDir, { ...readRealtimeConfig(ctx.dataDir), speechAuto: fast.id }); } catch { /* it is chosen again next start */ }
+      out(`Speech model: ${fast.label} (faster); the wake word is on.`);
+      return true;
+    } catch (e) {
+      out(`Could not get the faster speech model: ${(e as Error).message}`);
+      return false;
+    } finally { autoBusy = null; swapped(); }
+  };
+  const mayAuto = () => !saved.speech && speechId === DEFAULT_MODEL_ID && isEnglishLocale((d.locale ?? (() => Intl.DateTimeFormat().resolvedOptions().locale))());
+  const wakeCheck = d.wakeProbe === false ? undefined : warmedUp.then(() => modelP).then(wakeProbeOf, () => false).then(async ok => {
+    if (ok || !mayAuto()) return ok;
+    // A busy moment (boot, an update) can fail the probe on a fast PC, and the faster model would then stay for good: probe once more first. Nothing changes meanwhile.
+    await new Promise<void>(res => { const t = setTimeout(res, d.autoRetryMs ?? 15_000); t.unref?.(); });
+    if (await modelP.then(wakeProbeOf, () => false)) return true;
+    return autoFaster();
+  });
   wakeCheck?.catch(() => undefined);
   // The pill's right-click menu: what it may change, and what it reads (menu.ts). The CLIs are asked again, in the background, now and then.
   let statuses = { claude, codex };
@@ -279,7 +329,9 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
     save(patch) { try { writeRealtimeConfig(ctx.dataDir, { ...readRealtimeConfig(ctx.dataDir), ...patch }); } catch (e) { out(`Could not save the setting: ${(e as Error).message}`); } },
     quit: () => stoppedByPerson(),
     speech: {
-      current: speechId,
+      get current() { return speechId; },
+      busy: () => autoBusy,
+      set changed(fn: (() => void) | undefined) { speechChanged = fn; },
       models: SPEECH_MODELS.map(m => ({ id: m.id, label: m.label, hint: m.hint, size: m.asset.size })),
       installed: () => installedSpeech(ctx.dataDir),
       async switchTo(id) {

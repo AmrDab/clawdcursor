@@ -29,7 +29,7 @@ interface AgentAddon {
   runTask(opts: { task: string; with?: string; model?: string; granular?: boolean }, ctx: CoreContext): Promise<TaskResult>;
   runLogs(opts: Record<string, unknown>, ctx: CoreContext): Promise<number>;
   runHotkey(arg: string | undefined, ctx: CoreContext): Promise<number>;
-  runVoice(opts: { agent?: string; model?: string; hotkey?: string; saveAudio?: string; yes?: boolean; instant?: boolean }, ctx: CoreContext): Promise<{ exitCode: number }>;
+  runVoice(opts: { agent?: string; model?: string; hotkey?: string; saveAudio?: string; yes?: boolean; instant?: boolean; announced?: boolean }, ctx: CoreContext): Promise<{ exitCode: number }>;
 }
 interface DoctorAddon { runSetup(ctx: CoreContext & { agent: AgentAddon; hasConsent(): boolean }): Promise<number> }
 
@@ -184,12 +184,27 @@ export async function runLogsCommand(opts: { follow?: boolean; session?: string;
   return load<AgentAddon>(AGENT_ADDON).runLogs(opts, coreContext());
 }
 
-/** `clawdcursor realtime`: push-to-talk, transcribed offline, handed to the person's own agent CLI. The add-on installs its own speech packages and models, asking first. */
+/**
+ * The add-on for `clawdcursor realtime`. In a terminal, the person who started realtime wants it: what it needs is installed with no
+ * question, as if --yes was passed (each step prints what it fetches, and Ctrl+C cancels). With no terminal and no --yes, nothing is
+ * downloaded and the command to run is printed. Only realtime: task, logs, hotkey and doctor still ask.
+ */
+export async function ensureVoiceAddon(opts: { yes?: boolean }, deps: Partial<AddonDeps> = {}): Promise<{ ready: 'ready' | number; yes: boolean; announced: boolean }> {
+  const d: AddonDeps = { ...DEFAULT_DEPS, ...deps };
+  const yes = opts.yes === true || d.isTTY;
+  const need = addonVersion(AGENT_ADDON, d.env, d.dataDir) !== VERSION && !d.env.CLAWDCURSOR_ADDONS_DIR;
+  const announced = yes && need;
+  if (announced) d.out('Setting up realtime (Ctrl+C cancels).');
+  const ready = await ensureAddons([AGENT_ADDON], '`clawdcursor realtime`', { preApproved: yes, deps });
+  return { ready, yes, announced };
+}
+
+/** `clawdcursor realtime`: push-to-talk, transcribed offline, handed to the person's own agent CLI. The add-on installs its own speech packages and models. */
 export async function runVoiceCommand(opts: { agent?: string; model?: string; hotkey?: string; saveAudio?: string; yes?: boolean; instant?: boolean }): Promise<number> {
   if (!hasConsent()) { DEFAULT_DEPS.out(CONSENT_FIRST); return 1; }
-  const ready = await ensureAddons([AGENT_ADDON], '`clawdcursor realtime`', { preApproved: opts.yes });
-  if (ready !== 'ready') return ready;
-  const r = await load<AgentAddon>(AGENT_ADDON).runVoice(opts, coreContext());
+  const a = await ensureVoiceAddon(opts);
+  if (a.ready !== 'ready') return a.ready;
+  const r = await load<AgentAddon>(AGENT_ADDON).runVoice({ ...opts, yes: a.yes, announced: a.announced }, coreContext());
   return r.exitCode;
 }
 

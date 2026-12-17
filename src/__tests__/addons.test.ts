@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { AGENT_ADDON, DOCTOR_ADDON, addonPath, addonVersion, doctorSetupStep, ensureAddons, installArgs, installCommandText, npmCli, type AddonDeps } from '../surface/addons';
+import { AGENT_ADDON, DOCTOR_ADDON, addonPath, addonVersion, doctorSetupStep, ensureAddons, ensureVoiceAddon, installArgs, installCommandText, npmCli, type AddonDeps } from '../surface/addons';
 import { VERSION } from '../version';
 
 let dataDir: string;
@@ -164,5 +164,42 @@ describe('doctor\'s setup step', () => {
     expect(await doctorSetupStep(true, m.d)).toBe(1);
     expect(m.npmCalls).toEqual([]);
     expect(m.text()).toContain(installCommandText([DOCTOR_ADDON, AGENT_ADDON], VERSION, dataDir));
+  });
+});
+
+describe('realtime installs without asking in a terminal', () => {
+  it('a terminal: the add-on is installed with no question, and it says once that Ctrl+C cancels', async () => {
+    const m = deps({ isTTY: true });
+    const r = await ensureVoiceAddon({}, m.d);
+    expect(r).toEqual({ ready: 'ready', yes: true, announced: true });
+    expect(m.asked).toEqual([]);
+    expect(m.npmCalls).toHaveLength(1);
+    expect(m.lines.filter(l => /Ctrl\+C cancels/.test(l))).toHaveLength(1);
+  });
+  it('already installed: nothing said, nothing run, and the speech setup is still told yes in a terminal', async () => {
+    plant(AGENT_ADDON, VERSION);
+    const m = deps({ isTTY: true });
+    expect(await ensureVoiceAddon({}, m.d)).toEqual({ ready: 'ready', yes: true, announced: false });
+    expect(m.lines).toEqual([]);
+    expect(m.npmCalls).toEqual([]);
+  });
+  it('no terminal and no --yes: nothing is downloaded, the command is printed, exit 1 (as before)', async () => {
+    const m = deps({ isTTY: false });
+    const r = await ensureVoiceAddon({}, m.d);
+    expect(r).toMatchObject({ ready: 1, yes: false, announced: false });
+    expect(m.npmCalls).toEqual([]);
+    expect(m.text()).toContain(installCommandText([AGENT_ADDON], VERSION, dataDir));
+    expect(m.text()).not.toMatch(/Ctrl\+C/);
+  });
+  it('no terminal, with --yes: installed, as before', async () => {
+    const m = deps({ isTTY: false });
+    expect(await ensureVoiceAddon({ yes: true }, m.d)).toMatchObject({ ready: 'ready', yes: true });
+    expect(m.npmCalls).toHaveLength(1);
+  });
+  it('the other commands still ask: task in a terminal with no answer installs nothing', async () => {
+    const m = deps({ isTTY: true, answer: false });
+    expect(await ensureAddons([AGENT_ADDON], '`clawdcursor task`', { deps: m.d })).toBe(1);
+    expect(m.asked).toHaveLength(1);
+    expect(m.npmCalls).toEqual([]);
   });
 });
