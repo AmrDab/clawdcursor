@@ -384,7 +384,7 @@ export function __setPointPidReaderForTests(f: PointPid | null): void {
 function ownUiPointerMethods(target: object): void {
   const t = target as Record<string, unknown>;
   for (const m of pointerMethods(target)) {
-    if (m === 'mouseUp' || m === 'mouseMove' || m === 'mouseMoveRelative') continue;
+    if (m === 'mouseUp' || m === 'mouseMove' || m === 'mouseMoveRelative' || m === 'mouseMovePath') continue;
     const f = t[m];
     if (typeof f !== 'function') continue;
     t[m] = async (...args: unknown[]) => {

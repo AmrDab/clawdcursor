@@ -457,6 +457,11 @@ export interface PlatformAdapter {
    * graceful-degradation warning.
    */
   mouseMoveRelative(dx: number, dy: number): Promise<void>;
+  /**
+   * Optional: move through every point in order in one call (Windows: one bridge round trip), `sleepMs` between points.
+   * A press made before it stays down. Callers without it move point by point with `mouseMove`.
+   */
+  mouseMovePath?(points: Array<{ x: number; y: number }>, sleepMs?: number): Promise<void>;
   mouseDrag(x1: number, y1: number, x2: number, y2: number): Promise<void>;
   mouseScroll(x: number, y: number, direction: ScrollDirection, amount?: number): Promise<void>;
 

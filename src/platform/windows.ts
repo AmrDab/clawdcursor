@@ -15,6 +15,7 @@
 
 import { withHostedApp, withHostedApps, processNamesOf, isFrameHost } from './frame-host';
 import { beforePointerPress, isOwnUiPid } from './pointer-guard';
+import { dragPoints, DRAG_POINT_SLEEP_MS } from './drag-path';
 import { resolveInstalledWindowsApp } from './win-app-resolve';
 import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
@@ -1226,6 +1227,17 @@ export class WindowsAdapter implements PlatformAdapter {
     await this.placeCursor(x, y);
   }
 
+  /** Through every PHYSICAL point in order as ONE bridge call; a failed call falls back to one move per point. */
+  async mouseMovePath(points: Array<{ x: number; y: number }>, sleepMs: number = DRAG_POINT_SLEEP_MS): Promise<void> {
+    if (!points.length) return;
+    const pts = points.map(p => [Math.round(p.x), Math.round(p.y)]);
+    try {
+      const r = await psRunner.run({ cmd: 'move-cursor-path', points: pts, sleepMs }) as { success?: boolean };
+      if (r?.success) { const l = pts[pts.length - 1]; this.lastCursor = { x: l[0], y: l[1] }; setWorkingPoint(l[0], l[1]); return; }
+    } catch { /* bridge unavailable — one move per point */ }
+    for (const [x, y] of pts) { await this.placeCursor(x, y); await this.delay(sleepMs); }
+  }
+
   async mouseMoveRelative(rawDx: number, rawDy: number): Promise<void> {
     // dx/dy arrive in PHYSICAL px like absolute coords (the MCP surface scales
     // image deltas by the mouse factor), but getPosition()/setPosition() live
@@ -1264,12 +1276,7 @@ export class WindowsAdapter implements PlatformAdapter {
     await this.delay(50);
     await mouse.pressButton(Button.LEFT);
     await this.delay(80);
-    const steps = Math.max(8, Math.floor(Math.hypot(b.x - a.x, b.y - a.y) / 18));
-    for (let i = 1; i <= steps; i++) {
-      const t = i / steps;
-      await this.placeCursor(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
-      await this.delay(10);
-    }
+    await this.mouseMovePath(dragPoints(a.x, a.y, b.x, b.y));
     await mouse.releaseButton(Button.LEFT);
   }
 

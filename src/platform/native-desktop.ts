@@ -11,6 +11,7 @@
 
 import { setFenceCursorReader } from '../core/fence';
 import { unguarded } from './pointer-guard';
+import { dragPoints, DRAG_POINT_SLEEP_MS } from './drag-path';
 import { beforePointerPress, guardInputMethods } from './pointer-guard';
 import os from 'os';
 import sharp from 'sharp';
@@ -449,6 +450,23 @@ export class NativeDesktop {
     setWorkingPoint(x, y);
   }
 
+  /**
+   * Move the pointer through SCREEN-space points in order, `sleepMs` between them. On Windows the whole list is ONE
+   * bridge call (move-cursor-path); if the bridge fails, or elsewhere, each point is placed on its own.
+   */
+  async mouseMovePath(points: Array<{ x: number; y: number }>, sleepMs: number = DRAG_POINT_SLEEP_MS): Promise<void> {
+    if (!this.connected) throw new Error('Not connected');
+    if (!points.length) return;
+    if (process.platform === 'win32') {
+      try {
+        const { psRunner } = await import('./ps-runner');
+        const r = await psRunner.run({ cmd: 'move-cursor-path', points: points.map(p => [Math.round(p.x), Math.round(p.y)]), sleepMs }) as { success?: boolean };
+        if (r?.success) { const l = points[points.length - 1]; setWorkingPoint(l.x, l.y); return; }
+      } catch { /* fall back to one move per point */ }
+    }
+    for (const p of points) { await this.placePointer(p.x, p.y); await this.delay(sleepMs); }
+  }
+
   physicalToMouse(x: number, y: number): { x: number; y: number } {
     // macOS: callers already pass LOGICAL coords. The tools map image→logical
     // via the mouse scale factor (surface/tool-context.ts mouseScaleFor, the #154 fix) and nut-js on macOS consumes logical
@@ -802,13 +820,17 @@ export class NativeDesktop {
     await this.placePointer(sx, sy);
     await this.delay(50);
     await mouse.pressButton(Button.LEFT);
-    await this.delay(100);
+    await this.delay(process.platform === 'win32' ? 60 : 100);   // Windows: 100 -> 60 ms; the press registers well inside that
 
-    const steps = Math.max(5, Math.floor(Math.hypot(ex - sx, ey - sy) / 20));
-    for (let i = 1; i <= steps; i++) {
-      const t = i / steps;
-      await this.placePointer(sx + (ex - sx) * t, sy + (ey - sy) * t);
-      await this.delay(15);
+    if (process.platform === 'win32') {
+      await this.mouseMovePath(dragPoints(sx, sy, ex, ey));   // one bridge round trip for the whole line
+    } else {
+      const steps = Math.max(5, Math.floor(Math.hypot(ex - sx, ey - sy) / 20));   // macOS/Linux move in-process: unchanged
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        await this.placePointer(sx + (ex - sx) * t, sy + (ey - sy) * t);
+        await this.delay(15);
+      }
     }
 
     await mouse.releaseButton(Button.LEFT);

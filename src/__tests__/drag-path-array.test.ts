@@ -29,4 +29,13 @@ describe('mouse_drag_stepped path', () => {
     expect(r.isError).toBe(true);
     expect(platform.mouseDown).not.toHaveBeenCalled();
   });
+
+  it('a platform with mouseMovePath gets the rest of the path in one call', async () => {
+    const { platform, ctx: c } = ctx();
+    const mouseMovePath = vi.fn(async () => {});
+    (platform as any).mouseMovePath = mouseMovePath;
+    await tool().handler({ path: [{ x: 1, y: 1 }, { x: 5, y: 5 }, { x: 9, y: 2 }], space: 'screen' }, c);
+    expect(mouseMovePath).toHaveBeenCalledWith([{ x: 5, y: 5 }, { x: 9, y: 2 }]);
+    expect(platform.mouseMove).toHaveBeenCalledTimes(1);   // only the press point
+  });
 });

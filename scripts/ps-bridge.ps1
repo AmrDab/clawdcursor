@@ -866,6 +866,24 @@ function Cmd-MoveCursor {
     } finally { [ScreenPM]::Restore($prev) }
 }
 
+# Every point of a drag (or a stepped path) in ONE call: the cursor goes through the list in order, $cmd.sleepMs between
+# points, under the same per-monitor awareness as move-cursor. Points are [x, y] pairs in physical px.
+function Cmd-MoveCursorPath {
+    param($cmd)
+    $prev = [ScreenPM]::Aware()
+    try {
+        $sleep = [int]$cmd.sleepMs
+        $n = 0
+        foreach ($pt in @($cmd.points)) {
+            [void][ScreenPM]::SetCursorPos([int]$pt[0], [int]$pt[1])
+            $n++
+            if ($sleep -gt 0) { [System.Threading.Thread]::Sleep($sleep) }
+        }
+        $p = New-Object ScreenPM+PT; [void][ScreenPM]::GetCursorPos([ref]$p)
+        return @{ success = $true; moved = $n; x = $p.X; y = $p.Y }
+    } finally { [ScreenPM]::Restore($prev) }
+}
+
 function Cmd-GetCursor {
     $prev = [ScreenPM]::Aware()
     try { $p = New-Object ScreenPM+PT; [void][ScreenPM]::GetCursorPos([ref]$p); return @{ success = $true; x = $p.X; y = $p.Y } }
@@ -2846,6 +2864,7 @@ while ($true) {
             "pid-at-point"          { Cmd-PidAtPoint $cmd }
             "list-displays"         { Cmd-ListDisplays }
             "move-cursor"           { Cmd-MoveCursor $cmd }
+            "move-cursor-path"      { Cmd-MoveCursorPath $cmd }
             "get-cursor"            { Cmd-GetCursor }
             "capture-rect"          { Cmd-CaptureRect $cmd }
             "capture-window"        { Cmd-CaptureWindow $cmd }
