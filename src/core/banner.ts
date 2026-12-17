@@ -489,6 +489,7 @@ class ControlBanner {
     this.userHold = e === 'resumed' ? null : e;
     this.refreshTurn();
     const isHeldNow = this.userHold === 'held';
+    if (wasHeld !== isHeldNow) this.onHeld?.(isHeldNow);
     if (wasHeld !== isHeldNow && !this.paused) send(this.child, isHeldNow ? 'HELD ON' : 'HELD OFF');
     // Held, the pill stays up (its Resume is the way back, touch); back to the agent, the idle hide counts again.
     if (wasHeld && !isHeldNow && this.child && !this.pinned && !this.paused) this.touch();
@@ -583,6 +584,32 @@ class ControlBanner {
     this.rtLines = JSON.stringify(lines.slice(-3).map(l => ({ t: String(l.t).replace(/[\r\n]+/g, ' ').slice(0, 300), d: !!l.d })));
     if (!this.paused) send(this.child, `LINES ${this.rtLines}`);
   }
+
+  private rtMenu = '';                 // the right-click menu, as one JSON line
+  private rtMenuIds = new Set<string>();  // the ids the pill may answer with: those of the last menu sent
+  private onChoose: ((id: string) => void) | undefined;
+  /** Told the id of the menu row the person chose on the pill (realtime-link.ts sends it to realtime). Returns the unsubscribe. */
+  onMenuChoice(fn: (id: string) => void): () => void { this.onChoose = fn; return () => { if (this.onChoose === fn) this.onChoose = undefined; }; }
+  /** The pill's right-click menu, from realtime. Anything that is not a well-formed menu is dropped. */
+  realtimeMenu(menu: unknown): boolean {
+    if (process.platform !== 'win32' || !this.rtMic) return false;
+    const m = sanitizeMenu(menu);
+    if (!m) return false;
+    this.rtMenu = JSON.stringify(m.menu); this.rtMenuIds = m.ids;
+    if (!this.paused) send(this.child, `MENU ${this.rtMenu}`);
+    return true;
+  }
+  /** A row chosen on the pill: only an id of the menu last sent counts. */
+  private menuChoice(id: string): void {
+    if (!MENU_ID.test(id) || !this.rtMenuIds.has(id)) return;
+    if (id === 'stop') this.onStopRequested?.();       // the same as the pill's own Stop, Pause and Resume buttons
+    else if (id === 'pause') holdControl('pill');
+    else if (id === 'resume') releaseHold('pill');
+    else this.onChoose?.(id);
+  }
+  private onHeld: ((on: boolean) => void) | undefined;
+  /** Told when the user's hold (the pill's Pause) goes on or off, so realtime's menu offers the other one (realtime-link.ts). */
+  onHeldChange(fn: (on: boolean) => void): void { this.onHeld = fn; }
 
   /** Wire the double-click → stop callback (the `clawdcursor stop` flow). */
   configure(opts: { onStopRequested?: () => void }): void {
@@ -791,7 +818,7 @@ class ControlBanner {
     this.publish();
     if (!this.paused && this.userHold === 'held') send(child, 'HELD ON');   // a pill shown again while held offers Resume
     if (!this.paused && this.turnLabel) send(child, 'ORB paused');            // ...and its orb is stopped
-    if (!this.paused && this.rtMic) { send(child, `MIC ${this.rtMic}`); if (this.rtLines) send(child, `LINES ${this.rtLines}`); }   // realtime's state, for a pill drawn again
+    if (!this.paused && this.rtMic) { send(child, `MIC ${this.rtMic}`); if (this.rtLines) send(child, `LINES ${this.rtLines}`); if (this.rtMenu) send(child, `MENU ${this.rtMenu}`); }   // realtime's state, for a pill drawn again
     const started = Date.now();
     let spoke = false;
     // A write to a pill that already exited is EPIPE on this stream — never an uncaught error.
@@ -807,6 +834,7 @@ class ControlBanner {
           if (forPause === undefined) {
             if (msg === 'BANNER_PAUSE') holdControl('pill');
             else if (msg === 'BANNER_RESUME') releaseHold('pill');
+            else if (msg.startsWith('CHOOSE ')) this.menuChoice(msg.slice(7));
             return;
           }
           if (this.paused?.id !== forPause) return;
@@ -976,8 +1004,48 @@ class ControlBanner {
     this.userHold = null;
     this.turnLabel = null;
     this.hostPillOff = false;
-    this.rtMic = ''; this.rtLines = '';
+    this.rtMic = ''; this.rtLines = ''; this.rtMenu = ''; this.rtMenuIds = new Set(); this.onChoose = undefined; this.onHeld = undefined;
   }
+}
+
+/** A menu row's id: what the pill sends back, and what realtime sends it. */
+const MENU_ID = /^[a-z0-9:._-]{1,80}$/;
+const text = (v: unknown, max: number): string | null => typeof v === 'string' ? v.replace(/[\r\n]+/g, ' ').trim().slice(0, max) : null;
+type MenuItem = { line: true } | { id: string; label: string; hint?: string; checked?: boolean; disabled?: boolean; fix?: boolean; children?: MenuItem[] };
+
+function menuItems(raw: unknown, ids: Set<string>, max: number, nested: boolean): MenuItem[] | null {
+  if (!Array.isArray(raw) || raw.length > max) return null;
+  const out: MenuItem[] = [];
+  for (const r of raw) {
+    const it = (r ?? {}) as Record<string, unknown>;
+    if (it.line === true) { out.push({ line: true }); continue; }
+    const label = text(it.label, 60);
+    if (typeof it.id !== 'string' || !MENU_ID.test(it.id) || !label) return null;
+    const row: MenuItem = { id: it.id, label };
+    const hint = text(it.hint, 30);
+    if (hint) row.hint = hint;
+    if (it.checked === true) row.checked = true;
+    if (it.disabled === true) row.disabled = true;
+    if (it.fix === true) row.fix = true;
+    if (it.children !== undefined) {
+      if (nested) return null;   // one level only
+      const kids = menuItems(it.children, ids, 20, true);
+      if (!kids) return null;
+      row.children = kids;
+    } else ids.add(it.id);       // a row with children opens in the pill and is never sent back
+    out.push(row);
+  }
+  return out;
+}
+
+/** A menu from realtime, cut to what the pill draws; null when it is not one. `ids` are the rows the pill may answer with. */
+export function sanitizeMenu(menu: unknown): { menu: { title: string; state: string; kind: 'ok' | 'busy' | 'warn'; items: MenuItem[] }; ids: Set<string> } | null {
+  const m = (menu ?? {}) as Record<string, unknown>;
+  const title = text(m.title, 60), state = text(m.state, 60);
+  if (!title || !state || (m.kind !== 'ok' && m.kind !== 'busy' && m.kind !== 'warn')) return null;
+  const ids = new Set<string>();
+  const items = menuItems(m.items, ids, 30, false);
+  return items ? { menu: { title, state, kind: m.kind, items }, ids } : null;
 }
 
 /** Singleton — one banner per process (daemon or stdio MCP server). */

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createLink, type Wire } from '../src/voice/link';
+import { createLink, deferredLink, type Link, type Wire } from '../src/voice/link';
+import type { Menu } from '../src/voice/menu';
 
 const TOKEN = 'k'.repeat(64);
 function wire() {
@@ -38,5 +39,46 @@ describe('the realtime link', () => {
     expect(link.onStep).toHaveBeenCalledWith('Typing in Edge');
     expect(link.onStep).toHaveBeenCalledTimes(1);
     expect(link.onCardEnd).toHaveBeenCalledWith(2);
+  });
+});
+
+describe('the pill menu on the link', () => {
+  const menu: Menu = { title: 'clawdcursor realtime', state: 'Ready', kind: 'ok', items: [{ id: 'stop', label: 'Stop' }] };
+  it('the menu goes out with the token, and again when the server was restarted', () => {
+    const x = wire();
+    const link = createLink(x.w, TOKEN);
+    link.pill('idle'); link.menu(menu);
+    x.sent.length = 0;
+    link.resend!();
+    expect(x.sent).toEqual([['realtime/pill', { token: TOKEN, state: 'idle' }], ['realtime/menu', { token: TOKEN, menu }]]);
+  });
+  it('a chosen row and the hold going on or off come in with the token only', () => {
+    const x = wire();
+    const link = createLink(x.w, TOKEN);
+    link.onChoose = vi.fn(); link.onHeld = vi.fn();
+    x.push('realtime/choose', { token: TOKEN, id: 'quit' });
+    x.push('realtime/choose', { token: 'z'.repeat(64), id: 'forged' });
+    x.push('realtime/choose', { id: 'forged' });
+    x.push('realtime/choose', { token: TOKEN, id: 5 });
+    x.push('realtime/held', { token: TOKEN, on: true });
+    x.push('realtime/held', { token: TOKEN, on: 'yes' });
+    expect(link.onChoose).toHaveBeenCalledTimes(1);
+    expect(link.onChoose).toHaveBeenCalledWith('quit');
+    expect(link.onHeld).toHaveBeenCalledTimes(1);
+    expect(link.onHeld).toHaveBeenCalledWith(true);
+  });
+  it('before the server is up the last menu is kept and sent when it is; the handlers follow', async () => {
+    const x = wire();
+    let up!: (l: Link) => void;
+    const link = deferredLink(new Promise(r => { up = r; }));
+    link.menu(menu); link.menu({ ...menu, state: 'Listening' });
+    const onChoose = vi.fn();
+    link.onChoose = onChoose;
+    const real = createLink(x.w, TOKEN);
+    up(real);
+    await new Promise(r => setImmediate(r));
+    expect(x.sent).toEqual([['realtime/menu', { token: TOKEN, menu: { ...menu, state: 'Listening' } }]]);
+    x.push('realtime/choose', { token: TOKEN, id: 'stop' });
+    expect(onChoose).toHaveBeenCalledWith('stop');
   });
 });

@@ -6,7 +6,7 @@
 import { createRequire } from 'module';
 import * as os from 'os';
 import * as path from 'path';
-import { HotkeyTracker, parseHotkey, type HotkeyEvent, type KeyMap } from './hotkey';
+import { ChordCapture, HotkeyTracker, parseHotkey, type HotkeyEvent, type KeyMap } from './hotkey';
 import type { ModelPaths } from './models';
 import { depsDir } from './setup';
 
@@ -19,12 +19,20 @@ export interface Mic {
   /** Set by the caller: the stream died (an error, or it ended) without stop() being called: unplugged, or taken by another app. */
   onLost?: (why: string) => void;
 }
-export interface Hook { start(onEvent: (ev: HotkeyEvent) => void): void; stop(): void }
+export interface Hook {
+  start(onEvent: (ev: HotkeyEvent) => void): void; stop(): void;
+  /** Use another chord from now on (throws, and keeps the old one, when it is not one). */
+  rebind?(spec: string): void;
+  /** The next chord pressed is reported (as the keys read by parseHotkey), or null for Escape; nothing else is reported meanwhile. Returns the way to give up. */
+  capture?(done: (spec: string | null) => void): () => void;
+}
+/** An input device, as decibri lists them. */
+export interface MicDevice { index: number; name: string; isDefault: boolean }
 /** 16 kHz mono samples -> the text spoken in them; '' when the voice detector finds no speech. */
 export interface Recognizer { transcribe(samples: Float32Array): Promise<string> }
 
 /** What is loaded from the packages (only what is used). */
-interface DecibriModule { Microphone: new (o: Record<string, unknown>) => MicStream }
+interface DecibriModule { Microphone: (new (o: Record<string, unknown>) => MicStream) & { devices?(): MicDevice[] } }
 interface MicStream { on(ev: string, fn: (...a: any[]) => void): unknown; stop(): void }
 interface UiohookModule { uIOhook: { on(ev: string, fn: (e: any) => void): unknown; removeAllListeners(ev?: string): unknown; start(): void; stop(): void; keyTap(key: number, modifiers?: number[]): void }; UiohookKey: KeyMap }
 interface SherpaModule {
@@ -48,14 +56,20 @@ export function floatsOf(chunk: Buffer | Uint8Array): Float32Array {
   return out;
 }
 
-export function createMicFactory(req: Requirer): () => Mic {
+/** The input devices, empty when they cannot be listed. */
+export function createMicList(req: Requirer): () => MicDevice[] {
   const { Microphone } = req('decibri') as DecibriModule;
-  return () => {
+  return () => { try { return (Microphone.devices?.() ?? []).map(d => ({ index: d.index, name: String(d.name), isDefault: d.isDefault === true })); } catch { return []; } };
+}
+
+export function createMicFactory(req: Requirer): (device?: number) => Mic {
+  const { Microphone } = req('decibri') as DecibriModule;
+  return (device?: number) => {
     let stream: MicStream | null = null;
     let stopped = false;
     const mic: Mic = {
       start(onChunk) {
-        stream = new Microphone({ sampleRate: SAMPLE_RATE, channels: 1, dtype: 'float32' });
+        stream = new Microphone({ sampleRate: SAMPLE_RATE, channels: 1, dtype: 'float32', ...(device !== undefined ? { device } : {}) });
         const mine = stream;
         const lost = (why: string) => { if (stopped || stream !== mine) return; stream = null; mic.onLost?.(why); };
         stream.on('data', (b: Buffer) => onChunk(floatsOf(b)));
@@ -72,14 +86,27 @@ export function createMicFactory(req: Requirer): () => Mic {
 export function createHook(req: Requirer, hotkeySpec: string, platform: string = process.platform): Hook {
   const { uIOhook, UiohookKey } = req('uiohook-napi') as UiohookModule;
   const hotkey = parseHotkey(hotkeySpec);
-  const tracker = new HotkeyTracker(hotkey, UiohookKey);
+  let tracker = new HotkeyTracker(hotkey, UiohookKey);
+  let capturing: { chord: ChordCapture; done: (spec: string | null) => void } | null = null;
+  const finish = (spec: string | null) => { const c = capturing; capturing = null; c?.done(spec); };
   // Nothing is injected while the chord is held: Ctrl+Win+F24 is Windows 11's touchpad on/off shortcut, so a masking tap
   // of F24 turned the touchpad off and on with every press.
   return {
     start(onEvent) {
-      uIOhook.on('keydown', e => { const r = tracker.keydown(e); if (r) onEvent(r); });
-      uIOhook.on('keyup', e => { const r = tracker.keyup(e); if (r) onEvent(r); });
+      uIOhook.on('keydown', e => {
+        if (capturing) { if (capturing.chord.keydown(e) === 'cancel') finish(null); return; }
+        const r = tracker.keydown(e); if (r) onEvent(r);
+      });
+      uIOhook.on('keyup', e => {
+        if (capturing) { const spec = capturing.chord.keyup(); if (spec !== null) finish(spec); return; }
+        const r = tracker.keyup(e); if (r) onEvent(r);
+      });
       uIOhook.start();
+    },
+    rebind(spec) { tracker = new HotkeyTracker(parseHotkey(spec), UiohookKey); },
+    capture(done) {
+      capturing = { chord: new ChordCapture(UiohookKey), done };
+      return () => { capturing = null; };
     },
     stop() { try { uIOhook.stop(); } catch { /* not started */ } uIOhook.removeAllListeners(); },
   };

@@ -10,16 +10,17 @@ import type { CoreContext } from '../task';
 import { createAgent, pickAgent, type VoiceAgent } from './agent';
 import { randomBytes } from 'crypto';
 import { connectUpstream, startBridge, type Bridge } from './bridge';
-import { createHook, createMicFactory, createRecognizer, depsRequire, type Hook, type Mic, type Recognizer } from './engine';
+import { createHook, createMicFactory, createMicList, createRecognizer, depsRequire, type Hook, type Mic, type MicDevice, type Recognizer } from './engine';
 import { defaultHotkey, describeHotkey, hotkeyClash, parseHotkey } from './hotkey';
-import { modelLabel, readRealtimeConfig } from './config';
+import { modelLabel, readRealtimeConfig, writeRealtimeConfig } from './config';
+import type { AgentAvail } from './menu';
 import { deferredLink } from './link';
 import { claimLock, realEnv, type Claim } from './lock';
 import { modelPaths } from './models';
 import { probeWake, writeWakeStatus, type WakeStatus } from './wake';
 import fs from 'fs';
 import { createHandoff, sweepStaleHandoffs } from './handoff';
-import { VoiceSession } from './session';
+import { VoiceSession, type MenuDeps } from './session';
 import { isStoppedNow, resumeControl, watchStop } from './stop-watch';
 import { defaultSetupDeps, ensureVoiceModels, ensureVoicePackages, unsupportedReason, type SetupDeps } from './setup';
 
@@ -37,7 +38,7 @@ export interface VoiceDeps {
   setup: SetupDeps;
   detect: { claude(): Promise<CliStatus>; codex(): Promise<CliStatus> };
   /** Load the native pieces (after setup). */
-  load(dataDir: string, hotkey: string, modelsFor: ReturnType<typeof modelPaths>): { hook: Hook; newMic(): Mic; recognizer: Promise<Recognizer> };
+  load(dataDir: string, hotkey: string, modelsFor: ReturnType<typeof modelPaths>): { hook: Hook; newMic(device?: number): Mic; mics?(): MicDevice[]; recognizer: Promise<Recognizer> };
   /** The one clawdcursor server both the instant commands and the agent use (bridge.ts); `runId` is its CLAWDCURSOR_RUN_ID. */
   startServer(ctx: CoreContext, runId: string): Promise<Bridge>;
   /** Times a decode to decide whether the wake word is affordable (wake.ts); false: no wake word. */
@@ -65,7 +66,7 @@ const REAL: Omit<VoiceDeps, 'setup'> = {
   detect: { claude: detectClaude, codex: detectCodex },
   load(dataDir, hotkey, models) {
     const req = depsRequire(dataDir);
-    return { hook: createHook(req, hotkey), newMic: createMicFactory(req), recognizer: createRecognizer(req, models) };
+    return { hook: createHook(req, hotkey), newMic: createMicFactory(req), mics: createMicList(req), recognizer: createRecognizer(req, models) };
   },
   startServer: async (ctx, runId) => {
     const rtToken = randomBytes(32).toString('hex');
@@ -165,15 +166,20 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   // One decode of half a second of silence, so the first real request runs at full speed (the first decode is slower). It does
   // not delay Ready; a real recording waits for it only if it is already running.
   const warmedUp = modelP.then(r => r.transcribe(new Float32Array(WARMUP_SAMPLES))).then(() => undefined, () => undefined);
-  const agentP = serverP.then(async s => {
-    const a = d.newAgent(picked.agent, picked.cli, ctx, { url: s.url, token: s.token, runId }, model);
+  // The agent and model in use. The menu may change them (switchAgent): the next request then starts a fresh conversation on the new
+  // ones, never the one running.
+  let wanted: { agent: 'claude' | 'codex'; cli: CliStatus & { exe: string }; model?: string } = { agent: picked.agent, cli: picked.cli, model };
+  const startAgent = (w: typeof wanted): Promise<VoiceAgent> => serverP.then(async s => {
+    const a = d.newAgent(w.agent, w.cli, ctx, { url: s.url, token: s.token, runId }, w.model);
     agent = a;
-    const w = await (a.warm?.() ?? Promise.resolve({ ok: true } as { ok: boolean; note?: string }));
-    if (!w.ok) throw new Error(`Could not start ${picked.agent}: ${w.note ?? 'it exited'}`);
+    const r = await (a.warm?.() ?? Promise.resolve({ ok: true } as { ok: boolean; note?: string }));
+    if (!r.ok) throw new Error(`Could not start ${w.agent}: ${r.note ?? 'it exited'}`);
     agentUp = true;
-    if (w.note) out(`(${w.note})`);
+    if (r.note) out(`(${r.note})`);
     return a;
   }, (e: Error) => { throw new Error(`clawdcursor did not start: ${e.message}`); });
+  let current = { key: `${wanted.agent}:${wanted.model ?? ''}`, p: startAgent(wanted) };
+  const agentP = current.p;
 
   let finish: (code: number) => void = () => {};
   const failed = new Promise<number>(r => { finish = r; });
@@ -209,11 +215,17 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
     },
   };
   const lazyAgent: VoiceAgent = {
-    followUps: picked.agent === 'claude',
+    get followUps() { return wanted.agent === 'claude'; },
     runId,
     async send(text) {
       if (!agentUp) once('server', 'Still starting clawdcursor ...');
-      try { return await (await agentP).send(text); } catch (e) { return { ok: false, text: (e as Error).message }; }
+      const key = `${wanted.agent}:${wanted.model ?? ''}`;
+      if (key !== current.key) {   // the menu chose another model: this request starts a fresh conversation on it
+        const old = current.p;
+        current = { key, p: startAgent(wanted) };
+        void old.then(a => a.close(), () => undefined);
+      }
+      try { return await (await current.p).send(text); } catch (e) { return { ok: false, text: (e as Error).message }; }
     },
     abort() { agent?.abort(); },
     close() { agent?.close(); },
@@ -235,10 +247,30 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   // The wake word runs on the speech model: wanted unless this computer decodes too slowly (wake.ts). Known once the model is up.
   const wakeCheck = d.wakeProbe === false ? undefined : warmedUp.then(() => modelP).then(r => (d.wakeProbe || probeWake)(r)).then(st => { writeWakeStatus(ctx.dataDir, st); return st.ok; }, () => false);
   wakeCheck?.catch(() => undefined);
+  // The pill's right-click menu: what it may change, and what it reads (menu.ts). The CLIs are asked again, in the background, now and then.
+  let statuses = { claude, codex };
+  const availOf = (c: CliStatus): AgentAvail => (!c.exe ? 'missing' : c.signedIn === false ? 'signin' : 'ok');
+  const wakeWanted = saved.wake !== false;
+  const menu: MenuDeps = {
+    agent: picked.agent, model, avail: { claude: availOf(claude), codex: availOf(codex) }, wake: wakeWanted, mic: saved.mic,
+    detect: async () => {
+      const [c, x] = await Promise.all([d.detect.claude(), d.detect.codex()]);
+      statuses = { claude: c, codex: x };
+      return { claude: availOf(c), codex: availOf(x) };
+    },
+    switchAgent(which, m) {
+      const cli = statuses[which];
+      if (!cli.exe || cli.signedIn === false) return false;
+      wanted = { agent: which, cli: cli as CliStatus & { exe: string }, model: m };
+      return true;
+    },
+    save(patch) { try { writeRealtimeConfig(ctx.dataDir, { ...readRealtimeConfig(ctx.dataDir), ...patch }); } catch (e) { out(`Could not save the setting: ${(e as Error).message}`); } },
+    quit: () => stoppedByPerson(),
+  };
   try {
     sweepStaleHandoffs(ctx.dataDir);
-    session = new VoiceSession({ hook: native.hook, newMic: native.newMic, recognizer, agent: lazyAgent, out, saveAudio: opts.saveAudio,
-      instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId), link: deferredLink(serverP.then(b => b.link)), wakeCheck, startDormant: !!wakeCheck, wakeTrace: wakeTraceWriter(ctx.dataDir, process.env), resume: () => d.resume(ctx), stopInForce: () => d.stopped(ctx.dataDir), hotkeyLabel: describeHotkey(hotkey, setup.platform) });
+    session = new VoiceSession({ hook: native.hook, newMic: native.newMic, mics: native.mics, menu, platform: setup.platform, recognizer, agent: lazyAgent, out, saveAudio: opts.saveAudio,
+      instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId), link: deferredLink(serverP.then(b => b.link)), wakeCheck, startDormant: !!wakeCheck && wakeWanted, wakeTrace: wakeTraceWriter(ctx.dataDir, process.env), resume: () => d.resume(ctx), stopInForce: () => d.stopped(ctx.dataDir), hotkeyLabel: describeHotkey(hotkey, setup.platform) });
     session.start();
   } catch (e) {
     stopping = true;
@@ -247,7 +279,7 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   }
 
   const label = describeHotkey(hotkey, setup.platform);
-  out(`Ready (${picked.agent}${model ? `, ${modelLabel(model)}` : ''}${lazyAgent.followUps ? '' : ', one run per request'}): tap ${label} to talk hands-free, or hold it to talk and release to send${wakeCheck ? ", or say 'hey realtime'" : ''}. "stop" cancels. Ctrl+C to quit.`);
+  out(`Ready (${picked.agent}${model ? `, ${modelLabel(model)}` : ''}${lazyAgent.followUps ? '' : ', one run per request'}): tap ${label} to talk hands-free, or hold it to talk and release to send${wakeCheck && wakeWanted ? ", or say 'hey realtime'" : ''}. "stop" cancels. Ctrl+C to quit.`);
   const sess = session;
   // The pill's Stop only stops the work (realtime stays, dormant, control stays stopped until the next request); any other stop ends realtime.
   cancelWatch = d.watchStop(ctx.dataDir, by => {

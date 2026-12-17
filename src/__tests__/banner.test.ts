@@ -747,6 +747,24 @@ describe('the pill\'s Pause and Resume', () => {
     expect(spawned[0].killed).toBe(true);             // back to the agent: the idle hide counts again
   });
 
+  it.runIf(process.platform === 'win32')('the right-click menu goes to the pill as MENU, again for a pill drawn again, and CHOOSE answers only with an id of the last menu', async () => {
+    controlBanner.pin();
+    controlBanner.realtimeMic('idle');
+    const chosen: string[] = [];
+    controlBanner.onMenuChoice(id => chosen.push(id));
+    expect(controlBanner.realtimeMenu({ title: 'clawdcursor realtime', state: 'Ready', kind: 'ok', items: [{ id: 'stop', label: 'Stop' }, { id: 'quit', label: 'Quit realtime' }] })).toBe(true);
+    expect(spawned[0].written.at(-1)).toBe('MENU {"title":"clawdcursor realtime","state":"Ready","kind":"ok","items":[{"id":"stop","label":"Stop"},{"id":"quit","label":"Quit realtime"}]}');
+    const stops: number[] = [];
+    controlBanner.configure({ onStopRequested: () => stops.push(1) });
+    expect(controlBanner.realtimeMenu({ nope: 1 })).toBe(false);
+    await fromPill(spawned[0], 'CHOOSE stop');          // Stop is the pill's own Stop: done here, not sent on
+    await fromPill(spawned[0], 'CHOOSE quit');
+    await fromPill(spawned[0], 'CHOOSE pause');         // not in this menu
+    await fromPill(spawned[0], 'CHOOSE stop now');      // not an id
+    expect(stops).toEqual([1]);
+    expect(chosen).toEqual(['quit']);
+  });
+
   it('both pills have it: Pause prints BANNER_PAUSE, HELD ON makes it Resume (BANNER_RESUME), and a click never closes the pill', () => {
     const read = (...p: string[]) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', ...p), 'utf8');
     const ps = read('banner.ps1');

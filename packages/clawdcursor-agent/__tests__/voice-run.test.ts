@@ -8,6 +8,8 @@ import { realtimeEntry, runVoice, wakeTraceWriter, type VoiceDeps } from '../src
 import { VOICE_PACKAGES, depsDir, type SetupDeps } from '../src/voice/setup';
 import { TAP_MS } from '../src/voice/session';
 import { readWakeStatus } from '../src/voice/wake';
+import { readRealtimeConfig } from '../src/voice/config';
+import type { Link } from '../src/voice/link';
 import { modelPaths } from '../src/voice/models';
 
 const ctx = (dataDir: string) => ({ coreVersion: '2.5.0', coreEntry: '/c/cli.js', node: 'node', dataDir });
@@ -474,5 +476,79 @@ describe('CLAWD_WAKE_TRACE', () => {
     w('2026-12-16T00:00:00.000Z kws-hit'); w('2026-12-16T00:00:01.000Z rejected text="hello"');
     expect(fs.readFileSync(path.join(dir, 'logs', 'realtime-wake.log'), 'utf8')).toBe('2026-12-16T00:00:00.000Z kws-hit\n2026-12-16T00:00:01.000Z rejected text="hello"\n');
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('the pill menu, as run.ts wires it', () => {
+  const menuLink = () => {
+    const l = { menus: [] as { items: { id?: string; hint?: string; disabled?: boolean; children?: { id?: string; hint?: string; disabled?: boolean }[] }[] }[], pill() {}, level() {}, lines() {}, answer() {}, menu(m: never) { this.menus.push(m); } } as unknown as Link & { menus: { items: { id?: string; hint?: string; disabled?: boolean; children?: { id?: string; hint?: string; disabled?: boolean }[] }[] }[] };
+    return l;
+  };
+  const speakOnce = async (r: ReturnType<typeof rig>) => {
+    r.keys.onKey('down'); r.keys.onChunk!(new Float32Array(16000).fill(0.1)); await new Promise(res => setTimeout(res, TAP_MS + 20)); r.keys.onKey('up');
+    await new Promise(res => setTimeout(res, 400));
+  };
+  it('a model chosen on the menu is saved, and the next request runs on it in a fresh conversation', async () => {
+    const r = rig({ hold: true, codex: true, model: Promise.resolve({ transcribe: async () => 'draw a clock' }) });
+    const link = menuLink(); (r.bridge as unknown as { link: Link }).link = link;
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await new Promise(res => setTimeout(res, 30));
+    expect(r.newAgent).toHaveBeenCalledTimes(1);
+    link.onChoose!('model:codex:default');
+    expect(readRealtimeConfig(r.dataDir)).toEqual({ agent: 'codex' });
+    expect(r.lines).toContain('Model: Codex default.');
+    expect(r.newAgent).toHaveBeenCalledTimes(1);           // nothing restarts until a request comes
+    await speakOnce(r);
+    expect(r.newAgent).toHaveBeenCalledTimes(2);
+    expect(r.newAgent.mock.calls[1][0]).toBe('codex');
+    expect(r.newAgent.mock.calls[1][4]).toBeUndefined();
+    expect(r.events).toContain('agent closed');           // the first conversation is let go
+    expect(r.sent).toEqual(['draw a clock']);
+    link.onChoose!('model:claude:opus');
+    expect(readRealtimeConfig(r.dataDir)).toEqual({ agent: 'claude', model: 'opus' });
+    r.quit(); await done; r.cleanup();
+  });
+  it('an agent that is not installed shows disabled and cannot be chosen', async () => {
+    const r = rig({ hold: true });   // codex is not installed in this rig
+    const link = menuLink(); (r.bridge as unknown as { link: Link }).link = link;
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await new Promise(res => setTimeout(res, 30));
+    const model = link.menus.at(-1)!.items.find(i => i.id === 'model')!;
+    expect(model.children!.find(c => c.id === 'model:codex:default')).toMatchObject({ disabled: true, hint: 'not installed' });
+    link.onChoose!('model:codex:default');
+    expect(readRealtimeConfig(r.dataDir)).toEqual({});
+    r.quit(); await done; r.cleanup();
+  });
+  it('the wake word, the microphone and the hotkey choices are saved next to the rest of realtime.json', async () => {
+    const r = rig({ hold: true });
+    r.deps.wakeProbe = async () => ({ ok: true, ms: 100, at: '' });
+    fs.writeFileSync(path.join(r.dataDir, 'realtime.json'), JSON.stringify({ agent: 'claude', model: 'sonnet' }));
+    const link = menuLink(); (r.bridge as unknown as { link: Link }).link = link;
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await new Promise(res => setTimeout(res, 30));
+    link.onChoose!('wake:toggle');
+    expect(readRealtimeConfig(r.dataDir)).toEqual({ agent: 'claude', model: 'sonnet', wake: false });
+    link.onChoose!('wake:toggle');
+    expect(readRealtimeConfig(r.dataDir)).toEqual({ agent: 'claude', model: 'sonnet' });
+    r.quit(); await done; r.cleanup();
+  });
+  it('a saved "wake word off": no dormant start, and Ready does not mention it', async () => {
+    const r = rig({});
+    r.deps.wakeProbe = async () => ({ ok: true, ms: 100, at: '' });
+    fs.writeFileSync(path.join(r.dataDir, 'realtime.json'), JSON.stringify({ wake: false }));
+    const link = menuLink(); (r.bridge as unknown as { link: Link }).link = link;
+    await runVoice({}, ctx(r.dataDir), r.deps);
+    expect(r.lines.find(l => l.startsWith('Ready'))).not.toMatch(/hey realtime/);
+    r.cleanup();
+  });
+  it('Quit on the menu ends realtime as Ctrl+C does: exit 0, the server closed', async () => {
+    const r = rig({ hold: true });
+    const link = menuLink(); (r.bridge as unknown as { link: Link }).link = link;
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await new Promise(res => setTimeout(res, 30));
+    link.onChoose!('quit');
+    expect((await done).exitCode).toBe(0);
+    expect(r.closed.bridge).toBe(1);
+    r.cleanup();
   });
 });
