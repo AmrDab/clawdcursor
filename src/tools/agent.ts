@@ -6,8 +6,8 @@
 import { fenceImage } from '../core/fence';
 import type { ToolDefinition } from './types';
 import { setLastFrame, pixelsPerPoint } from '../platform/coord-scale';
-import { pauseGate, parsePauseCard, pauseCallSignal, MIN_CHOICES, MAX_CHOICES, MAX_CHOICE_LEN, MAX_PLACEHOLDER_LEN } from '../core/pause-gate';
-import { PAUSE_WAIT_DEFAULT_S, PAUSE_WAIT_MIN_S, PAUSE_WAIT_MAX_S } from '../core/stated-limits';
+import { pauseGate, parsePauseCard, pauseCallSignal } from '../core/pause-gate';
+import { PAUSE_WAIT_DEFAULT_S, PAUSE_WAIT_MIN_S, PAUSE_WAIT_MAX_S, MIN_CHOICES, MAX_CHOICES, MAX_CHOICE_LEN, MAX_PLACEHOLDER_LEN } from '../core/stated-limits';
 import { timeWait } from '../core/observability/steps';
 import { promptSatisfies } from '../core/pause-text';
 import { parseAssertions, checkAssertions, renderReport } from '../core/verify/assertions';

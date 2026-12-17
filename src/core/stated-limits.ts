@@ -8,6 +8,11 @@ export const BATCH_MAX_STEPS = 40;
 export const PAUSE_WAIT_DEFAULT_S = 45;   // under common 60 s MCP client timeouts
 export const PAUSE_WAIT_MIN_S = 1;
 export const PAUSE_WAIT_MAX_S = 50;
+/** The pause card: options per question, one option's length, a text box's placeholder. */
+export const MIN_CHOICES = 2;
+export const MAX_CHOICES = 6;
+export const MAX_CHOICE_LEN = 40;
+export const MAX_PLACEHOLDER_LEN = 80;
 export const CLICK_PATH_MAX_POINTS = 100;
 export const CLICK_PATH_MAX_MS = 30_000;
 export const CLICK_INTERVAL_DEFAULT_MS = 100;
