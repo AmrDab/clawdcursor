@@ -514,9 +514,13 @@ public class Orb : Control {
             if (value != "working" && value != "searching" && value != "listening" && value != "breathing") value = "working";
             if (value == mode && !frozen) return;
             mode = value; frozen = false;
+            Pace();
             Invalidate();
         }
     }
+    // About 30 frames a second while it listens, transcribes or works; idle and dormant (most of a realtime session) breathe at
+    // about 4, which still visibly moves and costs next to nothing.
+    void Pace() { if (tick != null) tick.Interval = mode == "breathing" ? 250 : 33; }
     double Now() { return tick == null ? 0.6 : clock.Elapsed.TotalSeconds * OrbEngine.Speed(mode); }
     public Orb() {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true);
