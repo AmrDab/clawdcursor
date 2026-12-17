@@ -69,6 +69,10 @@ Holding the hotkey is push-to-talk, as above. A **tap** (a press shorter than a 
 
 Low token use: the steps shown on the pill come from clawdcursor itself and "On it." is local, so the agent only writes the final reply and any question.
 
+## It learns
+
+When a run goes badly (a tool call failed, it took over 60 s, or your next request within 20 s says it was wrong), realtime makes one short review call to your own Claude Code or Codex, with no tools and no clawdcursor server, and shows one sentence that owns the problem and the change for next time. A request you make meanwhile goes first and drops the review. The sentence is saved to `~/.clawdcursor/realtime/lessons.md`, plain markdown you can edit (delete a line to make it forget; the pill menu's **Lessons (N)** row opens it). URLs, addresses and file paths are stripped, at most 50 are kept, and up to 5 that share a word with a request go with it as notes that never authorize an action. Every troubled run is also recorded (no event dump) in `~/.clawdcursor/realtime/runs.jsonl`, the last 200, to attach to a bug report. Nothing leaves the computer except that review call to your own agent.
+
 ## Instant commands
 
 A few plain spoken commands run straight through clawdcursor's tools with no model, in well under a second. Anything else goes to your agent as before. Leading "please" or "can you" and a trailing "please" are fine.
