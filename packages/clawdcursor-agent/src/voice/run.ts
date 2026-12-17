@@ -42,6 +42,8 @@ export interface VoiceDeps {
   detect: { claude(): Promise<CliStatus>; codex(): Promise<CliStatus> };
   /** Load the native pieces (after setup). */
   load(dataDir: string, hotkey: string, modelsFor: ModelPaths): { hook: Hook; newMic(device?: number): Mic; mics?(): MicDevice[]; recognizer: Promise<Recognizer>; /** Another speech model, loaded (the menu's Speech model). */ loadRecognizer?(paths: ModelPaths): Promise<Recognizer> };
+  /** How long to wait before probing the default model a second time, before it is given up for the faster one (default 15 s). */
+  autoRetryMs?: number;
   /** The system language (Intl locale), for the faster English model. */
   locale?(): string;
   /** Download a speech model into place (hash-checked, models.ts installAsset). */
@@ -299,7 +301,13 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
     } finally { autoBusy = null; swapped(); }
   };
   const mayAuto = () => !saved.speech && speechId === DEFAULT_MODEL_ID && isEnglishLocale((d.locale ?? (() => Intl.DateTimeFormat().resolvedOptions().locale))());
-  const wakeCheck = d.wakeProbe === false ? undefined : warmedUp.then(() => modelP).then(wakeProbeOf, () => false).then(ok => ok || !mayAuto() ? ok : autoFaster());
+  const wakeCheck = d.wakeProbe === false ? undefined : warmedUp.then(() => modelP).then(wakeProbeOf, () => false).then(async ok => {
+    if (ok || !mayAuto()) return ok;
+    // A busy moment (boot, an update) can fail the probe on a fast PC, and the faster model would then stay for good: probe once more first. Nothing changes meanwhile.
+    await new Promise<void>(res => { const t = setTimeout(res, d.autoRetryMs ?? 15_000); t.unref?.(); });
+    if (await modelP.then(wakeProbeOf, () => false)) return true;
+    return autoFaster();
+  });
   wakeCheck?.catch(() => undefined);
   // The pill's right-click menu: what it may change, and what it reads (menu.ts). The CLIs are asked again, in the background, now and then.
   let statuses = { claude, codex };

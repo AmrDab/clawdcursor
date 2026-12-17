@@ -662,6 +662,7 @@ describe('the faster English model, when the default is too slow', () => {
   const setup = (o: { locale?: string; fast?: boolean; saved?: Record<string, unknown>; downloadFails?: boolean; have110?: boolean } = {}) => {
     const r = rig({ hold: true });
     r.deps.locale = () => o.locale ?? 'en-US';
+    r.deps.autoRetryMs = 5;
     const probed: unknown[] = [];
     const slow = { transcribe: async () => '' };
     r.deps.wakeProbe = async rec => { probed.push(rec); return rec === slow ? { ok: false, ms: 1500, at: 'x' } : { ok: o.fast !== false, ms: o.fast === false ? 1200 : 150, at: 'y' }; };
@@ -689,11 +690,25 @@ describe('the faster English model, when the default is too slow', () => {
     await run(t);
     expect(t.got).toEqual([NAME]);
     expect(t.made).toHaveLength(1);
-    expect(t.probed).toHaveLength(2);
+    expect(t.probed).toHaveLength(3);
     expect(readWakeStatus(t.r.dataDir)).toMatchObject({ ok: true, ms: 150 });
     expect(readRealtimeConfig(t.r.dataDir)).toEqual({ speechAuto: 'parakeet-110m' });
     expect(t.r.lines.filter(l => /slow with the accurate speech model/.test(l))).toHaveLength(1);
     expect(t.r.lines.some(l => /^Wake word off/.test(l))).toBe(false);
+  });
+  it('a PC that was only busy at the first probe: the default is probed again first, and nothing is downloaded, switched or saved', async () => {
+    const r = rig({ hold: true });
+    r.deps.locale = () => 'en-US'; r.deps.autoRetryMs = 5;
+    let n = 0;
+    r.deps.wakeProbe = async () => (n++ === 0 ? { ok: false, ms: 1500, at: 'x' } : { ok: true, ms: 200, at: 'y' });
+    r.deps.downloadSpeech = async () => { throw new Error('must not download'); };
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await new Promise(res => setTimeout(res, 80));
+    expect(n).toBe(2);
+    r.quit(); await done;
+    expect(r.lines.some(l => /slow with the accurate/.test(l) || /^Wake word off/.test(l))).toBe(false);
+    expect(readRealtimeConfig(r.dataDir)).toEqual({});
+    expect(readWakeStatus(r.dataDir)).toMatchObject({ ok: true });
   });
   it('the next start uses the one it picked, and the default is probed first no more', async () => {
     const t = setup({ saved: { speechAuto: 'parakeet-110m' }, have110: true });
