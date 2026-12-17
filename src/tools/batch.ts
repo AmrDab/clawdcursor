@@ -20,6 +20,7 @@
  * This is the "batched planning" middle path: most of Code Mode's efficiency,
  * none of the sandbox's hard problems (see the architecture review).
  */
+import { BATCH_MAX_STEPS } from '../core/stated-limits';
 import { getTool, getCompactTools } from './registry';
 import { windowTextIncludes } from '../platform/window-text';
 import type { ToolContext, ToolResult, ToolDefinition } from './types';
@@ -89,7 +90,7 @@ export interface BatchResult {
   imageStep?: number;
 }
 
-const DEFAULT_MAX_STEPS = 40;
+export const DEFAULT_MAX_STEPS = BATCH_MAX_STEPS;
 
 /** A halting step's text whole, ending with the `[failed · CODE · hint · next]` line the same call made directly would have. */
 function withResultLine(text: string, isError: boolean, acting: boolean): string {

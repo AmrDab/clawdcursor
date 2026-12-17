@@ -39,6 +39,7 @@
 
 import { AsyncLocalStorage } from 'async_hooks';
 import { controlBanner } from './banner';
+import { MIN_CHOICES, MAX_CHOICES, MAX_CHOICE_LEN, MAX_PLACEHOLDER_LEN } from './stated-limits';
 import { foreignOverlayState, untilNoForeignPause } from './overlay-state';
 import { isStopped, releaseHold, resumeControl } from './control';
 import { unguarded } from '../platform/pointer-guard';
@@ -150,10 +151,7 @@ const RECENT_TTL_MS = 5 * 60_000;
 /** A kept outcome still wanted: one for the owner's next call lasts until delivered; the rest for RECENT_TTL_MS. */
 const live = (s: Settled, now = Date.now()): boolean => s.deliver || now - s.at < RECENT_TTL_MS;
 
-export const MIN_CHOICES = 2;
-export const MAX_CHOICES = 6;
-export const MAX_CHOICE_LEN = 40;
-export const MAX_PLACEHOLDER_LEN = 80;
+export { MIN_CHOICES, MAX_CHOICES, MAX_CHOICE_LEN, MAX_PLACEHOLDER_LEN };   // core/stated-limits.ts: the descriptions are built from the same ones
 /**
  * Would this choice pose as one of the card's own buttons? Compared case-insensitively with punctuation and emoji
  * dropped ("Resume!", "End-task", "✅ Resume now"): "resume" as the first word, "send" as the whole label (a longer

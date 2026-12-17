@@ -38,6 +38,7 @@ import { classifyResult, renderResultLine, isJsonText, isActingAction, isUnverif
 import { quoteScreenText } from '../core/untrusted-screen-content';
 import { refusalBefore, afterCall, forgetScreenIfActed, guardedCall } from '../tools/call-guards';
 import { OPAQUE_MARK } from '../tools/blind-hints';
+import { BATCH_MAX_STEPS } from '../core/stated-limits';
 import { bareStepName } from '../tools/batch';
 
 // ── Typed SDK boundary (#115) ────────────────────────────────────────────────
@@ -186,7 +187,7 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
       // The OS is read once, here, when the server starts: the agent knows from its first message which keys to send.
       osKeysGuide() +
       'A surface with no names and no text (a drawing canvas, whiteboard, CAD viewport or map; read_tree says "Opaque area") ' +
-      'is where a screenshot is the right tool, inside that area only: plan every stroke from one screenshot, send them in ONE batch ' +
+      'is where a screenshot is the right tool, inside that area only: plan every stroke from one screenshot, send them in ONE batch (at most ' + BATCH_MAX_STEPS + ' steps; a bigger drawing, one batch per part) ' +
       '(click with path, drag_path), then check with ONE screenshot_region of only the changed area, max_edge 512. ' +
       'A shape just drawn may stay selected with handles at its ends, and a drag that starts on one moves it instead of drawing: start each new stroke away from the last shape\'s ends (for clock hands, draw from the tip to the center). ' +
       'The toolbars, fields and dialogs around it are still pressed by name (invoke) or by visible label (smart_click), not by pixel. ' +
