@@ -33,6 +33,8 @@ export interface Link {
   onHeld?: (on: boolean) => void;
   /** The pill's play button: listen now, as for a tap of the hotkey. */
   onListen?: () => void;
+  /** Put up a card of realtime's own (core's pause card, answered by click or voice): the choice picked, or null when it was ended. */
+  ask?(message: string, choices: string[]): Promise<string | null>;
   /** Say the last pill state and lines again (the server was restarted and has forgotten them). */
   resend?(): void;
 }
@@ -48,7 +50,10 @@ export function createLink(wire: Wire, token: string): Link {
   let lastPill: PillState | null = null;
   let lastLines: PillLine[] | null = null;
   let lastMenu: Menu | null = null;
+  let refs = 0;
+  const asks = new Map<number, (choice: string | null) => void>();
   const link: Link = {
+    ask: (message, choices) => new Promise(res => { const ref = ++refs; asks.set(ref, res); send('ask', { ref, message, choices }); }),
     pill: state => { lastPill = state; send('pill', { state }); },
     level: v => send('level', { v }),
     lines: lines => { lastLines = lines; send('lines', { lines }); },
@@ -66,6 +71,7 @@ export function createLink(wire: Wire, token: string): Link {
     else if (kind === 'choose' && typeof p.id === 'string') link.onChoose?.(p.id);
     else if (kind === 'listen') link.onListen?.();
     else if (kind === 'held' && typeof p.on === 'boolean') link.onHeld?.(p.on);
+    else if (kind === 'asked' && Number.isInteger(p.ref)) { const r = asks.get(p.ref as number); asks.delete(p.ref as number); r?.(typeof p.choice === 'string' ? p.choice : null); }
   });
   return link;
 }
@@ -87,6 +93,7 @@ export function deferredLink(ready: Promise<Link | undefined>): Link {
     lines: l => { linesLast = l; real?.lines(l); },
     answer: (id, a) => real?.answer(id, a),
     menu: m => { menuLast = m; real?.menu(m); },
+    ask: (m, c) => (real?.ask ? real.ask(m, c) : Promise.resolve(null)),
     set onChoose(fn) { handlers.onChoose = fn; if (real) real.onChoose = fn; },
     get onChoose() { return handlers.onChoose; },
     set onListen(fn) { handlers.onListen = fn; if (real) real.onListen = fn; },

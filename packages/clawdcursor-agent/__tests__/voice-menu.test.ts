@@ -147,12 +147,15 @@ class Link1 implements Link {
   onCard?: (c: CardInfo) => void; onCardEnd?: (id: number) => void; onStep?: (t: string) => void; onChoose?: (id: string) => void; onHeld?: (on: boolean) => void;
   pill(s: PillState) { this.pills.push(s); } level() { /* */ } lines(l: PillLine[]) { this.lines_.push(l); } answer() { /* */ }
   menu(m: Menu) { this.menus.push(m); }
+  asked: [string, string[]][] = [];
+  pick: string | null = 'Send';
+  async ask(message: string, choices: string[]) { this.asked.push([message, choices]); return this.pick; }
   get last() { return this.menus.at(-1)!; }
   get said() { return (this.lines_.at(-1) ?? []).map(l => l.t); }
 }
 const agentFake: VoiceAgent = { followUps: true, runId: 'r', send: () => new Promise(() => undefined), abort() { /* */ }, close() { /* */ } };
 
-function setup(over: { menu?: Partial<MenuDeps>; mics?: MicDevice[]; hook?: Partial<Hook>; wakeCheck?: Promise<boolean> | null; startDormant?: boolean; learn?: ConstructorParameters<typeof VoiceSession>[0]['learn'] } = {}) {
+function setup(over: { menu?: Partial<MenuDeps>; mics?: MicDevice[]; hook?: Partial<Hook>; wakeCheck?: Promise<boolean> | null; startDormant?: boolean; learn?: ConstructorParameters<typeof VoiceSession>[0]['learn']; report?: () => Promise<string> } = {}) {
   const link = new Link1();
   const lines: string[] = [];
   const mics: Mic1[] = [];
@@ -164,7 +167,7 @@ function setup(over: { menu?: Partial<MenuDeps>; mics?: MicDevice[]; hook?: Part
     switchAgent: (a, m) => { switched.push([a, m]); return true; }, save: p => saved.push(p), quit, ...over.menu };
   const hook: Hook = { start() { /* */ }, stop() { /* */ }, ...over.hook };
   const session = new VoiceSession({ hook, newMic: device => { const m = new Mic1(); m.device = device; mics.push(m); return m; }, mics: () => devices,
-    recognizer: { transcribe: async () => '' }, agent: agentFake, link, menu, learn: over.learn, out: l => lines.push(l), hotkeyLabel: 'Ctrl+Win', platform: 'win32',
+    recognizer: { transcribe: async () => '' }, agent: agentFake, link, menu, learn: over.learn, report: over.report, out: l => lines.push(l), hotkeyLabel: 'Ctrl+Win', platform: 'win32',
     wakeCheck: over.wakeCheck === null ? undefined : over.wakeCheck ?? Promise.resolve(true), startDormant: over.startDormant ?? true, postRollMs: 0 });
   return { session, link, lines, mics, saved, switched, quit, devices, choose: (id: string) => link.onChoose!(id) };
 }
@@ -223,6 +226,41 @@ describe('the Lessons row', () => {
     const none = setup();
     none.session.start();
     expect(rows(none.link.last.items).map(r => r.id)).not.toContain('lessons:open');
+  });
+});
+
+describe('the Send report row', () => {
+  const card = 'Send a report to the clawdcursor team? It has what you asked realtime, each step\'s name, time and error code, and its lessons. No screenshots or screen text.';
+  it('is there when reports can be sent; choosing it asks first and sends only on Send; the line is shown', async () => {
+    const report = vi.fn(async () => 'Report sent, thank you (id abcdef12)');
+    const t = setup({ report });
+    t.session.start();
+    expect(find(t.link.last, 'report:send').label).toBe('Send report…');
+    t.choose('report:send');
+    await new Promise(r => setTimeout(r, 5));
+    expect(t.link.asked).toEqual([[card, ['Send', 'Cancel']]]);
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(t.lines).toContain('Report sent, thank you (id abcdef12)');
+  });
+  it('Cancel, or a card that was ended, sends nothing', async () => {
+    const report = vi.fn(async () => 'x');
+    const t = setup({ report });
+    t.session.start();
+    t.link.pick = 'Cancel'; t.choose('report:send'); await new Promise(r => setTimeout(r, 5));
+    t.link.pick = null; t.choose('report:send'); await new Promise(r => setTimeout(r, 5));
+    expect(report).not.toHaveBeenCalled();
+  });
+  it('no row without the feature; a second press while the card is up does nothing', async () => {
+    const none = setup(); none.session.start();
+    expect(rows(none.link.last.items).map(r => r.id)).not.toContain('report:send');
+    let open: (c: string | null) => void = () => undefined;
+    const t = setup({ report: async () => 'sent' });
+    t.link.ask = (m: string, c: string[]) => { t.link.asked.push([m, c]); return new Promise(res => { open = res; }); };
+    t.session.start();
+    t.choose('report:send'); t.choose('report:send');
+    expect(t.link.asked).toHaveLength(1);
+    open('Send'); await new Promise(r => setTimeout(r, 5));
+    expect(t.lines).toContain('sent');
   });
 });
 

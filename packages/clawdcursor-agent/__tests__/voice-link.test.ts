@@ -91,3 +91,21 @@ describe('the pill menu on the link', () => {
     expect(onChoose).toHaveBeenCalledWith('stop');
   });
 });
+
+describe('asking a card of realtime\'s own', () => {
+  it('ask sends realtime/ask with a ref; the matching asked (with the token) resolves it, a forged one does not', async () => {
+    const x = wire();
+    const link = createLink(x.w, TOKEN);
+    const p = link.ask!('Send a report?', ['Send', 'Cancel']);
+    expect(x.sent).toEqual([['realtime/ask', { token: TOKEN, ref: 1, message: 'Send a report?', choices: ['Send', 'Cancel'] }]]);
+    x.push('realtime/asked', { token: 'z'.repeat(64), ref: 1, choice: 'Send' });
+    x.push('realtime/asked', { token: TOKEN, ref: 1, choice: 'Cancel' });
+    expect(await p).toBe('Cancel');
+    const q = link.ask!('Again?', ['A', 'B']);
+    x.push('realtime/asked', { token: TOKEN, ref: 2, choice: null });
+    expect(await q).toBeNull();
+  });
+  it('the deferred link has no card to show until the server is up: null', async () => {
+    expect(await deferredLink(new Promise(() => undefined)).ask!('Q?', ['A', 'B'])).toBeNull();
+  });
+});
