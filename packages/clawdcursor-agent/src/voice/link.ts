@@ -25,16 +25,25 @@ export interface Link {
   onCard?: (card: CardInfo) => void;
   onCardEnd?: (id: number) => void;
   onStep?: (text: string) => void;
+  /** Say the last pill state and lines again (the server was restarted and has forgotten them). */
+  resend?(): void;
 }
 
-const same = (a: unknown, b: string): boolean => typeof a === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const same = (a: unknown, b: string): boolean => {
+  if (typeof a !== 'string') return false;
+  const x = Buffer.from(a), y = Buffer.from(b);   // bytes: a non-ASCII string of the same length would make timingSafeEqual throw
+  return x.length === y.length && timingSafeEqual(x, y);
+};
 
 export function createLink(wire: Wire, token: string): Link {
   const send = (method: string, params: Record<string, unknown>) => wire.notify(`realtime/${method}`, { token, ...params });
+  let lastPill: PillState | null = null;
+  let lastLines: PillLine[] | null = null;
   const link: Link = {
-    pill: state => send('pill', { state }),
+    pill: state => { lastPill = state; send('pill', { state }); },
     level: v => send('level', { v }),
-    lines: lines => send('lines', { lines }),
+    lines: lines => { lastLines = lines; send('lines', { lines }); },
+    resend: () => { if (lastPill) send('pill', { state: lastPill }); if (lastLines) send('lines', { lines: lastLines }); },
     answer: (id, a) => send('answer', { id, ...a }),
   };
   wire.onNotification((method, p) => {

@@ -31,6 +31,10 @@ export interface Upstream {
   /** Realtime's own channel to the server (link.ts): custom notifications each way. Not reachable from the agent's side of the bridge. */
   notify?(method: string, params: Record<string, unknown>): void;
   onNotification?(fn: (method: string, params: Record<string, unknown>) => void): void;
+  /** The server process was restarted after it died (its pill state is gone). */
+  onRestart?(fn: () => void): void;
+  /** The server died again within a minute of its restart, or could not be restarted: it is not coming back. */
+  onDeath?(fn: (e: Error) => void): void;
 }
 
 export interface Bridge {
@@ -44,6 +48,8 @@ export interface Bridge {
   certainty: Certainty;
   /** The pill and voice-card channel to this server (link.ts); absent when the upstream has none. */
   link?: Link;
+  /** Called once if the server died and could not be kept running (see connectUpstream). */
+  onDeath(fn: (e: Error) => void): void;
   close(): Promise<void>;
 }
 
@@ -51,20 +57,47 @@ export interface Bridge {
  * Start clawdcursor's stdio MCP server and connect to it (the same client calls as api.ts). The SDK is imported up front, so
  * the process is spawned during this call, not after a module load: the caller can start the speech model right after it.
  */
+export const RESTART_WITHIN_MS = 60_000;
+
 export async function connectUpstream(entry: McpEntry): Promise<Upstream> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (typeof v === 'string') env[k] = v;
-  const transport = new StdioClientTransport({ command: entry.command, args: entry.args, env: { ...env, ...entry.env }, stderr: 'ignore' });
-  const client = new Client({ name: 'clawdcursor-realtime', version: '1' });
-  await client.connect(transport);
+  const open = async (): Promise<Client> => {
+    const transport = new StdioClientTransport({ command: entry.command, args: entry.args, env: { ...env, ...entry.env }, stderr: 'ignore' });
+    const client = new Client({ name: 'clawdcursor-realtime', version: '1' });
+    await client.connect(transport);
+    client.onclose = () => { void died(client); };
+    if (noteFn) client.fallbackNotificationHandler = async n => { noteFn!(n.method, (n.params ?? {}) as Record<string, unknown>); };
+    return client;
+  };
+  let noteFn: ((method: string, params: Record<string, unknown>) => void) | null = null;
+  let current = await open();
+  let live: Promise<Client> = Promise.resolve(current);
+  let closing = false;
+  let restartedAt = 0;
+  let deathFn: ((e: Error) => void) | null = null;
+  const restartFns: (() => void)[] = [];
+
+  /** The server process ended on its own: restart it once; if it dies again within a minute, it is not coming back. */
+  async function died(c: Client): Promise<void> {
+    if (closing || c !== current) return;
+    if (restartedAt && Date.now() - restartedAt < RESTART_WITHIN_MS) { deathFn?.(new Error('clawdcursor stopped twice within a minute and cannot be kept running. Start realtime again.')); return; }
+    restartedAt = Date.now();
+    live = open().then(n => { current = n; return n; });
+    try { await live; } catch (e) { deathFn?.(new Error(`clawdcursor stopped and could not be restarted: ${(e as Error).message}`)); return; }
+    for (const fn of restartFns) fn();
+  }
+
   return {
-    instructions: client.getInstructions(),
-    listTools: async () => ({ tools: (await client.listTools()).tools }),
+    get instructions() { return current.getInstructions(); },
+    listTools: async () => ({ tools: (await (await live).listTools()).tools }),
     // pause_for_user waits for the person at the screen
-    callTool: async (name, args, signal) => await client.callTool({ name, arguments: args }, undefined, { timeout: 900_000, ...(signal ? { signal } : {}) }) as ToolResult,
-    close: () => client.close(),
-    notify: (method, params) => { void client.notification({ method, params } as never).catch(() => { /* the server is gone */ }); },
-    onNotification: fn => { client.fallbackNotificationHandler = async n => { fn(n.method, (n.params ?? {}) as Record<string, unknown>); }; },
+    callTool: async (name, args, signal) => await (await live).callTool({ name, arguments: args }, undefined, { timeout: 900_000, ...(signal ? { signal } : {}) }) as ToolResult,
+    close: () => { closing = true; return current.close(); },
+    notify: (method, params) => { void live.then(c => c.notification({ method, params } as never)).catch(() => { /* the server is gone */ }); },
+    onNotification: fn => { noteFn = fn; current.fallbackNotificationHandler = async n => { fn(n.method, (n.params ?? {}) as Record<string, unknown>); }; },
+    onRestart: fn => { restartFns.push(fn); },
+    onDeath: fn => { deathFn = fn; },
   };
 }
 
@@ -150,13 +183,18 @@ export async function startBridge(upstream: Upstream, o: { token?: string; rtTok
   }
 
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', () => resolve()); });
+  let deathFn: ((e: Error) => void) | null = null;
+  upstream.onDeath?.(e => deathFn?.(e));
+  const link = o.rtToken && upstream.notify && upstream.onNotification ? createLink({ notify: upstream.notify.bind(upstream), onNotification: upstream.onNotification.bind(upstream) }, o.rtToken) : undefined;
+  upstream.onRestart?.(() => link?.resend?.());   // a restarted server has no pill state
   port = (server.address() as { port: number }).port;
 
   return {
     url: `http://127.0.0.1:${port}/mcp`,
     token,
     certainty,
-    ...(o.rtToken && upstream.notify && upstream.onNotification ? { link: createLink({ notify: upstream.notify.bind(upstream), onNotification: upstream.onNotification.bind(upstream) }, o.rtToken) } : {}),
+    onDeath: fn => { deathFn = fn; },
+    ...(link ? { link } : {}),
     direct: {
       async call(tool, args) {
         const r = await upstream.callTool(tool, args);

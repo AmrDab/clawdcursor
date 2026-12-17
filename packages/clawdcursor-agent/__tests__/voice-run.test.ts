@@ -45,7 +45,8 @@ function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: bo
       newMic: () => ({ start(cb: (s: Float32Array) => void) { keys.onChunk = cb; }, stop() {} }), recognizer: o.model ?? Promise.resolve({ transcribe: async () => '' }) };
   });
   const closed = { bridge: 0 };
-  const bridge = { url: 'http://127.0.0.1:1/mcp', token: 't', caller: { call: async () => ({ ok: true, text: '' }) }, certainty: { reset() {}, describe: () => '' }, close: async () => { closed.bridge++; events.push('bridge closed'); } };
+  let death: (e: Error) => void = () => {};
+  const bridge = { url: 'http://127.0.0.1:1/mcp', token: 't', caller: { call: async () => ({ ok: true, text: '' }) }, certainty: { reset() {}, describe: () => '' }, onDeath: (fn: (e: Error) => void) => { death = fn; }, close: async () => { closed.bridge++; events.push('bridge closed'); } };
   const callsMade: [string, unknown][] = [];
   bridge.caller.call = async (t: string, a: unknown) => { callsMade.push([t, a]); return { ok: true, text: 'x' }; };
   const startServer = vi.fn(async (_c: unknown, _runId: string) => { events.push('server'); await o.server; return bridge; });
@@ -57,7 +58,7 @@ function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: bo
     stopped: () => false, resume: async () => true, watchStop: () => () => {},
     untilQuit: shutdown => new Promise(resolve => { quit = () => { shutdown(); resolve(); }; if (!o.hold) setImmediate(() => quit()); }),
   };
-  return { dataDir, lines, events, deps, load, newAgent, startServer, bridge, closed, sent, keys, callsMade, quit: () => quit(), cleanup: () => fs.rmSync(dataDir, { recursive: true, force: true }) };
+  return { die: (e: Error) => death(e), dataDir, lines, events, deps, load, newAgent, startServer, bridge, closed, sent, keys, callsMade, quit: () => quit(), cleanup: () => fs.rmSync(dataDir, { recursive: true, force: true }) };
 }
 
 describe('clawdcursor realtime', () => {
@@ -303,6 +304,17 @@ describe('clawdcursor realtime', () => {
       const res = await done;
       expect(res.exitCode).toBe(0);
       expect(r.lines.filter(l => l === 'Stopped. Goodbye.')).toHaveLength(1);
+      expect(r.closed.bridge).toBe(1);
+      r.cleanup();
+    });
+    it('the clawdcursor server dying for good ends realtime with a message and a non-zero exit', async () => {
+      const r = rig({ hold: true });
+      const done = runVoice({}, ctx(r.dataDir), r.deps);
+      await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true));
+      r.die(new Error('clawdcursor stopped twice within a minute and cannot be kept running. Start realtime again.'));
+      const res = await done;
+      expect(res.exitCode).toBe(1);
+      expect(r.lines.some(l => /stopped twice within a minute/.test(l))).toBe(true);
       expect(r.closed.bridge).toBe(1);
       r.cleanup();
     });

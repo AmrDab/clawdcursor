@@ -115,7 +115,8 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
   const runId = `voice-${Date.now()}`;
   const serverP = d.startServer(ctx, runId);
   let server: Bridge | null = null;
-  serverP.then(b => { server = b; }, () => { /* reported by fatal() */ });
+  serverP.then(b => { server = b; b.onDeath?.(e => fatalFn(e)); }, () => { /* reported by fatal() */ });
+  let fatalFn: (e: Error) => void = () => {};
   // The server is closed once, whichever path ends first.
   let closing: Promise<void> | null = null;
   const closeServer = (): Promise<void> => (closing ??= serverP.then(b => b.close(), () => undefined));
@@ -167,6 +168,7 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
     session?.shutdown();
     void closeServer().then(() => finish(0));
   };
+  fatalFn = fatal;
   modelP.catch(fatal);
   agentP.catch(fatal);
 
