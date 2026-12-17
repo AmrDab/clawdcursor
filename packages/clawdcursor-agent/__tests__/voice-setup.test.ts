@@ -3,7 +3,7 @@ import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { PARAKEET, PARAKEET_DIR, downloadAsset, fetchModels, missingModels, modelPaths, modelsDir, unpackFailure, type ModelAsset } from '../src/voice/models';
+import { PARAKEET, PARAKEET_110M, PARAKEET_DIR, SPEECH_MODELS, downloadAsset, fetchModels, installAsset, installedSpeech, missingModels, modelPaths, modelsDir, speechPaths, unpackFailure, type ModelAsset } from '../src/voice/models';
 import { LOCK_DIR, VOICE_PACKAGES, depsDir, ensureVoiceModels, ensureVoicePackages, installArgs, installCommandText, missingPackages, npmOnPath, unsupportedReason, type SetupDeps } from '../src/voice/setup';
 
 let dataDir: string;
@@ -280,5 +280,61 @@ describe('unpackFailure: a missing bzip2 is said in words', () => {
   it('any other failure keeps the tar message', () => {
     expect(unpackFailure('m.tar.bz2', '/a', 'Command failed: tar\nunexpected EOF', 'linux')).toMatch(/with tar \(Command failed: tar\)/);
     expect(unpackFailure('m.tar.bz2', '/a', 'bzip2 something', 'win32')).toMatch(/with tar/);
+  });
+});
+
+describe('the speech model catalog', () => {
+  const put = (dir: string, files: string[]) => { const d = path.join(modelsDir(dataDir), dir); fs.mkdirSync(d, { recursive: true }); for (const n of files) fs.writeFileSync(path.join(d, n), 'x'); return d; };
+  it('is ranked most accurate first and pinned: the 0.6B v3, then the 110M with its published size, hash and URL', () => {
+    expect(SPEECH_MODELS.map(m => m.id)).toEqual(['parakeet-0.6b', 'parakeet-110m']);
+    expect(SPEECH_MODELS[0].asset).toBe(PARAKEET);
+    expect(PARAKEET_110M).toMatchObject({
+      name: 'sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2', size: 108035095,
+      sha256: 'f628312e9fdf8686374cb01a69425c41732529d540860311f16f37cbc32cfe9b',
+      url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2',
+    });
+    expect(SPEECH_MODELS.map(m => m.hint)).toEqual(['25 languages, most accurate', 'English only, smaller, faster']);
+    for (const m of SPEECH_MODELS) { expect(m.hint.length).toBeLessThanOrEqual(30); expect(m.id).toMatch(/^[a-z0-9._-]+$/); }
+  });
+  it('finds the files of an installed model by pattern, preferring int8', () => {
+    put(PARAKEET_110M.dir, ['encoder.onnx', 'encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt', 'README.md']);
+    const p = speechPaths(dataDir, 'parakeet-110m')!;
+    expect(path.basename(p.encoder)).toBe('encoder.int8.onnx');
+    expect(path.basename(p.decoder)).toBe('decoder.int8.onnx');
+    expect(path.basename(p.tokens)).toBe('tokens.txt');
+    expect(speechPaths(dataDir, 'parakeet-0.6b')).toBeNull();
+    expect(speechPaths(dataDir, 'nope')).toBeNull();
+  });
+  it('the 0.6B resolves to the files modelPaths names', () => {
+    plantModels();
+    expect(speechPaths(dataDir, 'parakeet-0.6b')).toEqual(modelPaths(dataDir));
+  });
+  it('a folder missing one of the four files is not installed', () => {
+    put(PARAKEET_110M.dir, ['encoder.int8.onnx', 'decoder.int8.onnx', 'tokens.txt']);
+    expect(installedSpeech(dataDir)).toEqual([]);
+  });
+  it('lists what is installed most accurate first; with any one in place nothing is missing, with none the 0.6B is', () => {
+    expect(missingModels(dataDir)).toEqual([PARAKEET]);
+    put(PARAKEET_110M.dir, ['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt']);
+    expect(installedSpeech(dataDir)).toEqual(['parakeet-110m']);
+    expect(missingModels(dataDir)).toEqual([]);
+    plantModels();
+    expect(installedSpeech(dataDir)).toEqual(['parakeet-0.6b', 'parakeet-110m']);
+  });
+  it('installAsset: a folder that has another name than expected is used when it is the only one; progress is reported', async () => {
+    const arch = Buffer.from('fake 110m');
+    const asset: ModelAsset = { ...PARAKEET_110M, size: arch.length, sha256: createHash('sha256').update(arch).digest('hex') };
+    const progress: number[] = [];
+    await installAsset(dataDir, asset, {
+      fetch: async () => new Response(arch, { status: 200 }), onProgress: (d, t) => progress.push(Math.round((d / t) * 100)),
+      extract: async (_a, into) => { const d = path.join(into, 'some-other-name'); fs.mkdirSync(d); for (const n of ['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt']) fs.writeFileSync(path.join(d, n), 'x'); },
+    });
+    expect(progress.at(-1)).toBe(100);
+    expect(installedSpeech(dataDir)).toEqual(['parakeet-110m']);
+  });
+  it('installAsset: a wrong hash installs nothing', async () => {
+    const asset: ModelAsset = { ...PARAKEET_110M, size: 4, sha256: 'a'.repeat(64) };
+    await expect(installAsset(dataDir, asset, { fetch: async () => new Response(Buffer.from('abcd'), { status: 200 }), extract: async () => { throw new Error('not reached'); } })).rejects.toThrow(/SHA-256/);
+    expect(installedSpeech(dataDir)).toEqual([]);
   });
 });

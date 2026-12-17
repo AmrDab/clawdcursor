@@ -38,7 +38,7 @@ class FakeAgent implements VoiceAgent {
   close() { this.closed = true; }
 }
 
-function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; media?: ToolCaller; link?: Link; wakeCheck?: Promise<boolean>; startDormant?: boolean; resume?: () => Promise<boolean>; idleMs?: number; followMs?: number; clock?: () => number; certainty?: { reset(): void; describe(): string } } = {}) {
+function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; media?: ToolCaller; link?: Link; wakeCheck?: Promise<boolean>; startDormant?: boolean; resume?: () => Promise<boolean>; idleMs?: number; followMs?: number; clock?: () => number; certainty?: { reset(): void; describe(): string }; instantRetryMs?: number } = {}) {
   const lines: string[] = [];
   const mics: FakeMic[] = [];
   const agent = new FakeAgent();
@@ -46,7 +46,7 @@ function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolC
   const hook: Hook & { stopped: boolean } = { stopped: false, start() { /* the test calls onKey */ }, stop() { this.stopped = true; } };
   const recognizer = { transcribe: vi.fn(async () => heard.shift() ?? '') };
   const session = new VoiceSession({ postRollMs: 0,
-    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, wakeCheck: opts.wakeCheck, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, micRetryMs: opts.micRetryMs, turnMaxMs: opts.turnMaxMs, followMs: opts.followMs, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
+    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, wakeCheck: opts.wakeCheck, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, micRetryMs: opts.micRetryMs, turnMaxMs: opts.turnMaxMs, instantRetryMs: opts.instantRetryMs ?? 5, followMs: opts.followMs, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
     saveAudio: opts.saveAudio, now: () => new Date('2026-12-15T12:00:00Z'),
   });
   /** hold, speak `s` seconds, release */
@@ -496,6 +496,42 @@ describe('instant commands', () => {
     expect(r.lines.some(l => /^Done in \d+\.\d s \(instant\): Opened Paint\.$/.test(l))).toBe(true);
   });
 
+  it('refused because the person is using the computer: tried once more a moment later, and done if it goes through', async () => {
+    const calls: unknown[] = [];
+    const c = { call: async (t: string, a: Record<string, unknown>) => { calls.push([t, a]); return calls.length === 1 ? { ok: false, text: 'the user is using the computer, nothing was sent (USER_ACTIVE)' } : { ok: true, text: 'ok' }; } };
+    const r = rig({ transcripts: ['Open Paint.'], instant: c });
+    await r.speak(1);
+    await new Promise(res => setTimeout(res, 30));
+    expect(calls).toHaveLength(2);
+    expect(r.agent.sent).toEqual([]);
+    expect(r.lines.some(l => /^Done in \d+\.\d s \(instant\): Opened Paint\.$/.test(l))).toBe(true);
+  });
+  it('...and still refused the second time: handed to the agent, after exactly two tries', async () => {
+    const calls: unknown[] = [];
+    const c = { call: async () => { calls.push(1); return { ok: false, text: 'the user is using the computer (USER_ACTIVE)' }; } };
+    const r = rig({ transcripts: ['Open Paint.'], instant: c });
+    await r.speak(1);
+    await new Promise(res => setTimeout(res, 30));
+    expect(calls).toHaveLength(2);
+    expect(r.agent.sent).toHaveLength(1);
+  });
+  it('...but not while the hotkey is held again: no second try is made', async () => {
+    const calls: unknown[] = [];
+    const c = { call: async () => { calls.push(1); return { ok: false, text: 'the user is using the computer (USER_ACTIVE)' }; } };
+    const r = rig({ transcripts: ['Open Paint.'], instant: c, instantRetryMs: 20 });
+    await r.speak(1);
+    r.session.onKey('down');            // the next chord is already down
+    await new Promise(res => setTimeout(res, 50));
+    expect(calls).toHaveLength(1);
+  });
+  it('another refusal is not retried', async () => {
+    const calls: unknown[] = [];
+    const c = { call: async () => { calls.push(1); return { ok: false, text: 'No matching window found.' }; } };
+    const r = rig({ transcripts: ['close notepad'], instant: c });
+    await r.speak(1);
+    await new Promise(res => setTimeout(res, 30));
+    expect(calls).toHaveLength(1);
+  });
   it('a refusal says so and passes the request to the agent once, with the refusal text', async () => {
     const { c, calls } = caller({ ok: false, text: 'No matching window found.' });
     const r = rig({ transcripts: ['close notepad'], instant: c });
@@ -744,7 +780,8 @@ describe('the Done line carries the whole final reply', () => {
 
 class FakeLink implements Link {
   pills: PillState[] = []; levels: number[] = []; threads: PillLine[][] = []; answers: [number, CardAnswer][] = [];
-  onCard?: (c: CardInfo) => void; onCardEnd?: (id: number) => void; onStep?: (t: string) => void;
+  onCard?: (c: CardInfo) => void; onCardEnd?: (id: number) => void; onStep?: (t: string) => void; onListen?: () => void;
+  menu() { /* not under test here */ }
   pill(s: PillState) { this.pills.push(s); }
   level(v: number) { this.levels.push(v); }
   lines(l: PillLine[]) { this.threads.push(l); }
@@ -765,6 +802,30 @@ function hands(opts: { transcripts?: string[]; wake?: boolean; wakeCheck?: Promi
   const say = async () => { await tick(); const m = r.mics.at(-1)!; m.onChunk!(loud(0.6)); m.onChunk!(quiet(1)); await tick(); await tick(); await tick(); };
   return { ...r, link, tap, say, advance };
 }
+
+describe('the pill\'s play button', () => {
+  it('listens as a tap does: hands-free, addressed, the mic open', async () => {
+    const h = hands({ transcripts: ['open paint'] });
+    h.session.start();
+    h.link.onListen!();
+    expect(h.mics).toHaveLength(1);
+    h.mics[0].onChunk!(quiet(0.1));
+    expect(h.link.pills.at(-1)).toBe('listening');
+    await h.say();
+    expect(h.agent.sent).toEqual(['open paint']);   // addressed: no gate
+  });
+  it('does nothing while it already listens or records', async () => {
+    const h = hands();
+    h.session.start();
+    h.link.onListen!(); h.mics[0].onChunk!(quiet(0.1));
+    h.link.onListen!();
+    expect(h.mics).toHaveLength(1);
+    expect(h.link.pills.at(-1)).toBe('listening');   // not paused like a second tap would
+    h.session.onKey('down');
+    h.link.onListen!();
+    expect(h.mics).toHaveLength(1);
+  });
+});
 
 describe('tap: hands-free starts and pauses', () => {
   it('one tap opens the mic and keeps it open; the pill says Listening only once audio arrives', async () => {

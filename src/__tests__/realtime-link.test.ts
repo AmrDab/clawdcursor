@@ -100,6 +100,15 @@ describe('the pill menu', () => {
     expect(sent.filter(n => n.method === 'realtime/choose').map(n => n.params)).toEqual([{ token: TOKEN, id: 'quit' }, { token: TOKEN, id: 'model:claude:opus' }]);
     controlBanner.__resetForTests();
   });
+  it('the play button is told to realtime as realtime/listen', async () => {
+    const sent: { method: string; params: Record<string, unknown> }[] = [];
+    const s = { server: { fallbackNotificationHandler: undefined as undefined | ((n: { method: string; params?: unknown }) => Promise<void>), notification: async (n: { method: string; params?: Record<string, unknown> }) => { sent.push({ method: n.method, params: n.params ?? {} }); } } };
+    attachRealtimeLink(s, { CLAWDCURSOR_RUN_ID: 'r1', CLAWDCURSOR_RT_TOKEN: TOKEN }, target());
+    (controlBanner as unknown as { onListen: () => void }).onListen();
+    await new Promise(r => setTimeout(r, 5));
+    expect(sent).toEqual([{ method: 'realtime/listen', params: { token: TOKEN } }]);
+    controlBanner.__resetForTests();
+  });
   it('the hold going on or off (the pill\'s Pause) is told to realtime', async () => {
     const sent: { method: string; params: Record<string, unknown> }[] = [];
     const s = { server: { fallbackNotificationHandler: undefined as undefined | ((n: { method: string; params?: unknown }) => Promise<void>), notification: async (n: { method: string; params?: Record<string, unknown> }) => { sent.push({ method: n.method, params: n.params ?? {} }); } } };

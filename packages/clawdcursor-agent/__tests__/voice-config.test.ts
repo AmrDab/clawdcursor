@@ -38,3 +38,12 @@ describe('the wake word and microphone choices', () => {
     expect(readRealtimeConfig(dir)).toEqual({});
   });
 });
+
+describe('the speech model choice', () => {
+  it('is read back by id, and blank is nothing', () => {
+    writeRealtimeConfig(dir, { speech: ' parakeet-110m ' });
+    expect(readRealtimeConfig(dir)).toEqual({ speech: 'parakeet-110m' });
+    writeRealtimeConfig(dir, { speech: '' });
+    expect(readRealtimeConfig(dir)).toEqual({});
+  });
+});

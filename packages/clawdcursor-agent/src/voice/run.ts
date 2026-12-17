@@ -16,7 +16,7 @@ import { modelLabel, readRealtimeConfig, writeRealtimeConfig } from './config';
 import type { AgentAvail } from './menu';
 import { deferredLink } from './link';
 import { claimLock, realEnv, type Claim } from './lock';
-import { modelPaths } from './models';
+import { SPEECH_MODELS, installAsset, installedSpeech, speechModel, speechPaths, type ModelAsset, type ModelPaths } from './models';
 import { probeWake, writeWakeStatus, type WakeStatus } from './wake';
 import fs from 'fs';
 import { createHandoff, sweepStaleHandoffs } from './handoff';
@@ -38,7 +38,9 @@ export interface VoiceDeps {
   setup: SetupDeps;
   detect: { claude(): Promise<CliStatus>; codex(): Promise<CliStatus> };
   /** Load the native pieces (after setup). */
-  load(dataDir: string, hotkey: string, modelsFor: ReturnType<typeof modelPaths>): { hook: Hook; newMic(device?: number): Mic; mics?(): MicDevice[]; recognizer: Promise<Recognizer> };
+  load(dataDir: string, hotkey: string, modelsFor: ModelPaths): { hook: Hook; newMic(device?: number): Mic; mics?(): MicDevice[]; recognizer: Promise<Recognizer>; /** Another speech model, loaded (the menu's Speech model). */ loadRecognizer?(paths: ModelPaths): Promise<Recognizer> };
+  /** Download a speech model into place (hash-checked, models.ts installAsset). */
+  downloadSpeech?(dataDir: string, asset: ModelAsset, onProgress: (done: number, total: number) => void): Promise<void>;
   /** The one clawdcursor server both the instant commands and the agent use (bridge.ts); `runId` is its CLAWDCURSOR_RUN_ID. */
   startServer(ctx: CoreContext, runId: string): Promise<Bridge>;
   /** Times a decode to decide whether the wake word is affordable (wake.ts); false: no wake word. */
@@ -66,8 +68,9 @@ const REAL: Omit<VoiceDeps, 'setup'> = {
   detect: { claude: detectClaude, codex: detectCodex },
   load(dataDir, hotkey, models) {
     const req = depsRequire(dataDir);
-    return { hook: createHook(req, hotkey), newMic: createMicFactory(req), mics: createMicList(req), recognizer: createRecognizer(req, models) };
+    return { hook: createHook(req, hotkey), newMic: createMicFactory(req), mics: createMicList(req), recognizer: createRecognizer(req, models), loadRecognizer: p => createRecognizer(req, p) };
   },
+  downloadSpeech: (dataDir, asset, onProgress) => installAsset(dataDir, asset, { onProgress }),
   startServer: async (ctx, runId) => {
     const rtToken = randomBytes(32).toString('hex');
     return startBridge(await connectUpstream(realtimeEntry(ctx, runId, rtToken)), { rtToken });
@@ -132,6 +135,11 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   const md = await ensureVoiceModels(setup, opts.yes === true);
   if (md !== 'ready') return { exitCode: md };
 
+  // The speech model in use: the saved choice if it is in place, else the most accurate one that is.
+  const inPlace = installedSpeech(ctx.dataDir);
+  let speechId = saved.speech && inPlace.includes(saved.speech) ? saved.speech : inPlace[0];
+  if (!speechId) return fail('No speech model is in place.');
+
   // Starting clawdcursor again is the person giving control back: a stop left from before is cleared, as `clawdcursor resume` does.
   if (d.stopped(ctx.dataDir)) {
     await d.resume(ctx);
@@ -150,7 +158,7 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   const closeServer = (): Promise<void> => (closing ??= serverP.then(b => b.close(), () => undefined));
   let native: ReturnType<VoiceDeps['load']>;
   try {
-    native = d.load(ctx.dataDir, describeSpec(hotkey), modelPaths(ctx.dataDir));
+    native = d.load(ctx.dataDir, describeSpec(hotkey), speechPaths(ctx.dataDir, speechId)!);
   } catch (e) {
     await closeServer();
     return fail(`Could not start voice: ${(e as Error).message}${setup.platform === 'darwin' ? ' (macOS: allow the Microphone and Input Monitoring for your terminal; see docs/realtime.md.)' : ''}`);
@@ -166,6 +174,8 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   // One decode of half a second of silence, so the first real request runs at full speed (the first decode is slower). It does
   // not delay Ready; a real recording waits for it only if it is already running.
   const warmedUp = modelP.then(r => r.transcribe(new Float32Array(WARMUP_SAMPLES))).then(() => undefined, () => undefined);
+  // The recognizer in use. The menu may swap it for another model: decodes already running finish on the old one, the next uses the new.
+  let live: { rec: Promise<Recognizer>; warm: Promise<void> } = { rec: modelP, warm: warmedUp };
   // The agent and model in use. The menu may change them (switchAgent): the next request then starts a fresh conversation on the new
   // ones, never the one running.
   let wanted: { agent: 'claude' | 'codex'; cli: CliStatus & { exe: string }; model?: string } = { agent: picked.agent, cli: picked.cli, model };
@@ -209,8 +219,9 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   const recognizer: Recognizer = {
     async transcribe(samples) {
       if (!modelUp) once('model', 'Still loading the speech model ...');
-      const r = await modelP;
-      await warmedUp;
+      const { rec, warm } = live;
+      const r = await rec;
+      await warm;
       return r.transcribe(samples);
     },
   };
@@ -245,7 +256,8 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   const certainty = { reset: () => (server as Bridge | null)?.certainty.reset(), describe: () => (server as Bridge | null)?.certainty.describe() ?? '' };
 
   // The wake word runs on the speech model: wanted unless this computer decodes too slowly (wake.ts). Known once the model is up.
-  const wakeCheck = d.wakeProbe === false ? undefined : warmedUp.then(() => modelP).then(r => (d.wakeProbe || probeWake)(r)).then(st => { writeWakeStatus(ctx.dataDir, st); return st.ok; }, () => false);
+  const wakeProbeOf = (r: Recognizer): Promise<boolean> => (d.wakeProbe || probeWake)(r).then(st => { writeWakeStatus(ctx.dataDir, st); return st.ok; }, () => false);
+  const wakeCheck = d.wakeProbe === false ? undefined : warmedUp.then(() => modelP).then(wakeProbeOf, () => false);
   wakeCheck?.catch(() => undefined);
   // The pill's right-click menu: what it may change, and what it reads (menu.ts). The CLIs are asked again, in the background, now and then.
   let statuses = { claude, codex };
@@ -266,6 +278,26 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
     },
     save(patch) { try { writeRealtimeConfig(ctx.dataDir, { ...readRealtimeConfig(ctx.dataDir), ...patch }); } catch (e) { out(`Could not save the setting: ${(e as Error).message}`); } },
     quit: () => stoppedByPerson(),
+    speech: {
+      current: speechId,
+      models: SPEECH_MODELS.map(m => ({ id: m.id, label: m.label, hint: m.hint, size: m.asset.size })),
+      installed: () => installedSpeech(ctx.dataDir),
+      async switchTo(id) {
+        const paths = speechPaths(ctx.dataDir, id);
+        if (!paths || !native.loadRecognizer) throw new Error('it is not in place.');
+        const rec = await native.loadRecognizer(paths);
+        await rec.transcribe(new Float32Array(WARMUP_SAMPLES));   // the first decode is slower: not on the person's first request
+        speechId = id;
+        live = { rec: Promise.resolve(rec), warm: Promise.resolve() };   // the old one is dropped once its last decode is done
+        return { wake: d.wakeProbe === false ? undefined : wakeProbeOf(rec) };
+      },
+      async download(id, onProgress) {
+        const m = speechModel(id);
+        if (!m) throw new Error('unknown model.');
+        const get = d.downloadSpeech ?? ((dir: string, a: ModelAsset, p: (done: number, total: number) => void) => installAsset(dir, a, { onProgress: p }));
+        await get(ctx.dataDir, m.asset, (done, total) => onProgress(Math.min(100, Math.floor((done / total) * 100))));
+      },
+    },
   };
   try {
     sweepStaleHandoffs(ctx.dataDir);

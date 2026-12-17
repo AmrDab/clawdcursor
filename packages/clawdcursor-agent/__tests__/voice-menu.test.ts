@@ -11,6 +11,10 @@ const base: MenuState = {
   mode: 'idle', working: null, card: false, held: false, micLost: false, keyCapture: false,
   agent: 'claude', model: 'opus', avail: { claude: 'ok', codex: 'ok' },
   wakeOn: true, wakeCan: true, wakeTooSlow: false, hotkey: 'Ctrl+Win',
+  speech: [
+    { id: 'parakeet-0.6b', label: 'Parakeet 0.6B v3', hint: '25 languages, most accurate', installed: true, size: 488_251_891 },
+    { id: 'parakeet-110m', label: 'Parakeet 110M', hint: 'English only, smaller, faster', installed: false, size: 108_035_095 },
+  ], speechCurrent: 'parakeet-0.6b', speechBusy: null,
   mics: [{ index: 0, name: 'Headset', isDefault: true }, { index: 1, name: 'Webcam', isDefault: false }],
 };
 const rows = (items: Item[]) => items.filter((i): i is Exclude<Item, { line: true }> => 'id' in i);
@@ -28,6 +32,8 @@ describe('the header says what realtime is doing', () => {
     ['a card is open', { card: true, working: 'x' }, ['Waiting for you', 'busy']],
     ['paused', { held: true }, ['Paused', 'busy']],
     ['pressing the new hotkey', { keyCapture: true }, ['Press the new hotkey (Esc cancels)', 'busy']],
+    ['downloading a speech model', { speechBusy: 'Downloading speech model 45%' }, ['Downloading speech model 45%', 'busy']],
+    ['working outranks the download', { speechBusy: 'Downloading speech model 45%', working: 'Typing' }, ['Working: Typing', 'busy']],
     ['the microphone is lost', { micLost: true, card: true }, ['Microphone lost', 'warn']],
   ] as [string, Partial<MenuState>, string[]][])('%s', (_n, over, want) => { expect(head(over)).toEqual(want); });
   it('a long step is cut to the pill\'s width', () => { expect(buildMenu({ ...base, working: 'x'.repeat(100) }).state).toHaveLength(60); });
@@ -37,7 +43,7 @@ describe('the menu', () => {
   it('has Model, the voice rows, Pause, Stop and Quit, in that order', () => {
     const m = buildMenu(base);
     expect(m.title).toBe('clawdcursor realtime');
-    expect(rows(m.items).map(r => r.id)).toEqual(['model', 'wake:toggle', 'mic', 'hotkey:change', 'pause', 'stop', 'quit']);
+    expect(rows(m.items).map(r => r.id)).toEqual(['model', 'speech', 'wake:toggle', 'mic', 'hotkey:change', 'pause', 'stop', 'quit']);
     expect(m.items.filter(i => 'line' in i)).toHaveLength(3);
   });
   it('offers Resume instead of Pause while paused', () => {
@@ -85,6 +91,28 @@ describe('the Model row', () => {
       { id: 'model:claude:default', label: 'Claude Code', hint: 'not installed', disabled: true },
       { id: 'model:codex:default', label: 'Codex', hint: 'sign in first', disabled: true },
     ]);
+  });
+});
+
+describe('the Speech model row', () => {
+  const kids = (st: MenuState) => rows(find(buildMenu(st), 'speech').children!);
+  it('shows the model in use as its hint, and lists the models most accurate first', () => {
+    expect(find(buildMenu(base), 'speech').hint).toBe('Parakeet 0.6B v3');
+    expect(kids(base)[0]).toEqual({ id: 'speech:parakeet-0.6b', label: 'Parakeet 0.6B v3', hint: '25 languages, most accurate', checked: true });
+  });
+  it('one that is not installed carries its size in the label, with a Download row under it', () => {
+    expect(kids(base).slice(1)).toEqual([
+      { id: 'speech-info:parakeet-110m', label: 'Parakeet 110M · 108 MB', hint: 'English only, smaller, faster', disabled: true },
+      { id: 'speech-get:parakeet-110m', label: 'Download 108 MB' },
+    ]);
+  });
+  it('an installed second model is a row to choose, checked when it is the one in use', () => {
+    const both = { ...base, speech: base.speech.map(m => ({ ...m, installed: true })), speechCurrent: 'parakeet-110m' };
+    expect(kids(both).map(r => [r.id, !!r.checked])).toEqual([['speech:parakeet-0.6b', false], ['speech:parakeet-110m', true]]);
+    expect(find(buildMenu(both), 'speech').hint).toBe('Parakeet 110M');
+  });
+  it('is left out when the session has no models to offer', () => {
+    expect(rows(buildMenu({ ...base, speech: [] }).items).map(r => r.id)).not.toContain('speech');
   });
 });
 
@@ -328,7 +356,7 @@ describe('the hotkey row', () => {
     expect(t.saved).toEqual([]);
     expect(t.lines).toContain('Hotkey unchanged.');
   });
-  it('the refusals of `clawdcursor hotkey` apply: a bare key, one modifier, Ctrl+Alt+Space, a letter with one modifier', () => {
+  it('the refusals of `clawdcursor hotkey` apply: a bare key, one modifier, Ctrl+Alt+Space, a letter with one modifier; it keeps listening for the next chord', () => {
     for (const spec of ['A', 'Ctrl', 'Ctrl+Alt+Space', 'Ctrl+C', '']) {
       const { t, rebind, press } = withCapture();
       t.choose('hotkey:change'); press(spec);
@@ -336,15 +364,37 @@ describe('the hotkey row', () => {
       expect(t.saved).toEqual([]);
       expect(t.lines.some(l => l.startsWith('That cannot be the hotkey:'))).toBe(true);
       expect(find(t.link.last, 'hotkey:change').hint).toBe('Ctrl+Win');
+      expect(t.link.last.state).toBe('Press the new hotkey (Esc cancels)');   // still waiting
+      press('Ctrl+Alt+F9');                                                   // the next chord is taken
+      expect(rebind).toHaveBeenCalledWith('Ctrl+Alt+F9');
+      expect(t.saved).toEqual([{ hotkey: 'Ctrl+Alt+F9' }]);
     }
   });
+  it('after a refusal Escape still cancels, and the 15 s start over', () => {
+    vi.useFakeTimers();
+    try {
+      const { t, cancelled, press } = withCapture();
+      t.choose('hotkey:change');
+      vi.advanceTimersByTime(HOTKEY_CAPTURE_MS - 1000);
+      press('A');
+      vi.advanceTimersByTime(HOTKEY_CAPTURE_MS - 1000);   // 29 s after the start, 14 s after the refusal
+      expect(t.lines).not.toContain('Hotkey unchanged.');
+      press(null);
+      expect(t.lines).toContain('Hotkey unchanged.');
+      expect(t.link.last.state).toBe('Ready');
+      vi.advanceTimersByTime(HOTKEY_CAPTURE_MS * 2);
+      expect(t.lines.filter(l => l === 'Hotkey unchanged.')).toHaveLength(1);
+      void cancelled;
+    } finally { vi.useRealTimers(); }
+  });
   it('a chord the hook has no key for is refused and the old one stays', () => {
-    const t = setup({ hook: { capture: d => { setTimeout(() => d('Ctrl+Alt+F9')); return () => undefined; }, rebind() { throw new Error('This keyboard hook has no key named F9.'); } }, startDormant: false });
+    let asked = 0;
+    const t = setup({ hook: { capture: d => { if (!asked++) setTimeout(() => d('Ctrl+Alt+F9')); return () => undefined; }, rebind() { throw new Error('This keyboard hook has no key named F9.'); } }, startDormant: false });
     t.session.start();
     t.choose('hotkey:change');
     return new Promise<void>(res => setTimeout(() => {
       expect(t.saved).toEqual([]);
-      expect(t.lines.at(-1)).toBe('That cannot be the hotkey: This keyboard hook has no key named F9.');
+      expect(t.lines.at(-1)).toBe('That cannot be the hotkey: This keyboard hook has no key named F9. Press another.');
       res();
     }, 5));
   });
@@ -387,3 +437,119 @@ describe('Quit', () => {
   });
 });
 void SAMPLE_RATE;
+
+describe('the speech model row, in the session', () => {
+  type Speech = NonNullable<MenuDeps['speech']>;
+  const models = [
+    { id: 'parakeet-0.6b', label: 'Parakeet 0.6B v3', hint: '25 languages, most accurate', size: 488_251_891 },
+    { id: 'parakeet-110m', label: 'Parakeet 110M', hint: 'English only, smaller, faster', size: 108_035_095 },
+  ];
+  const mk = (o: Partial<Speech> & { have?: string[] } = {}) => {
+    const have = o.have ?? ['parakeet-0.6b'];
+    const calls: string[] = [];
+    const speech: Speech = {
+      current: 'parakeet-0.6b', models, installed: () => have,
+      switchTo: async id => { calls.push(`switch ${id}`); return {}; },
+      download: async id => { calls.push(`download ${id}`); have.push(id); },
+      ...o,
+    };
+    return { speech, calls, have };
+  };
+  const kids = (t: ReturnType<typeof setup>) => rows(find(t.link.last, 'speech').children!);
+
+  it('the menu has the section: the current model, and the download row for the one that is not in place', () => {
+    const t = setup({ menu: { speech: mk().speech } });
+    t.session.start();
+    expect(find(t.link.last, 'speech').hint).toBe('Parakeet 0.6B v3');
+    expect(kids(t).map(r => r.id)).toEqual(['speech:parakeet-0.6b', 'speech-info:parakeet-110m', 'speech-get:parakeet-110m']);
+  });
+  it('choosing an installed model loads it, saves it, says so, and re-runs the wake check with it', async () => {
+    const m = mk({ have: ['parakeet-0.6b', 'parakeet-110m'], switchTo: async () => ({ wake: Promise.resolve(false) }) });
+    const t = setup({ menu: { speech: m.speech }, wakeCheck: Promise.resolve(true) });
+    t.session.start(); await tick();
+    expect(t.link.last.state).toBe("Dormant · say 'hey realtime'");
+    t.choose('speech:parakeet-110m');
+    expect(t.link.last.state).toBe('Loading speech model');
+    await tick(); await tick();
+    expect(t.saved).toEqual([{ speech: 'parakeet-110m' }]);
+    expect(t.lines).toContain('Speech model: Parakeet 110M.');
+    expect(find(t.link.last, 'speech').hint).toBe('Parakeet 110M');
+    // the new model was too slow for the wake word: off, with the usual line, and the mic that only listened for it closes
+    expect(t.lines).toContain('Wake word off: this PC is too slow for it; tap Ctrl+Win.');
+    expect(find(t.link.last, 'wake:toggle')).toMatchObject({ disabled: true, hint: 'PC too slow' });
+    expect(t.mics[0].stopped).toBe(true);
+  });
+  it('a faster model brings the wake word back after a slow one switched it off', async () => {
+    const wakes = [Promise.resolve(false), Promise.resolve(true)];
+    let n = 0;
+    const m = mk({ have: ['parakeet-0.6b', 'parakeet-110m'], switchTo: async () => ({ wake: wakes[n++] }) });
+    const t = setup({ menu: { speech: m.speech } });
+    t.session.start(); await tick();
+    t.choose('speech:parakeet-110m'); await tick(); await tick();
+    expect(find(t.link.last, 'wake:toggle').disabled).toBe(true);
+    t.choose('speech:parakeet-0.6b'); await tick(); await tick();
+    expect(find(t.link.last, 'wake:toggle').disabled).toBeUndefined();
+    expect(t.mics.at(-1)!.stopped).toBe(false);          // listening for the wake word again
+    expect(t.link.last.state).toBe("Dormant · say 'hey realtime'");
+  });
+  it('the one in use, one that is not installed, and an unknown id do nothing', async () => {
+    const m = mk();
+    const t = setup({ menu: { speech: m.speech } });
+    t.session.start();
+    t.choose('speech:parakeet-0.6b'); t.choose('speech:parakeet-110m'); t.choose('speech:nope'); t.choose('speech');
+    await tick();
+    expect(m.calls).toEqual([]);
+    expect(t.saved).toEqual([]);
+    expect(t.lines).toEqual(['That speech model is not downloaded yet.']);
+  });
+  it('a model that cannot be loaded is said plainly, and the old one stays', async () => {
+    const m = mk({ have: ['parakeet-0.6b', 'parakeet-110m'], switchTo: async () => { throw new Error('out of memory'); } });
+    const t = setup({ menu: { speech: m.speech } });
+    t.session.start();
+    t.choose('speech:parakeet-110m'); await tick(); await tick();
+    expect(t.lines).toContain('Could not load Parakeet 110M: out of memory');
+    expect(t.saved).toEqual([]);
+    expect(find(t.link.last, 'speech').hint).toBe('Parakeet 0.6B v3');
+    expect(t.link.last.state).not.toBe('Loading speech model');
+  });
+  it('the confirmed download shows its percent in the header, then switches to the model when done', async () => {
+    let release!: () => void;
+    const have = ['parakeet-0.6b'];
+    let progress!: (p: number) => void;
+    const m = mk({ have, download: (id, p) => { progress = p; return new Promise<void>(res => { release = () => { have.push(id); res(); }; }); } });
+    const t = setup({ menu: { speech: m.speech } });
+    t.session.start();
+    t.choose('speech-get:parakeet-110m');
+    expect(t.link.last.state).toBe('Downloading speech model 0%');
+    progress(45);
+    expect(t.link.last).toMatchObject({ state: 'Downloading speech model 45%', kind: 'busy' });
+    t.choose('speech-get:parakeet-110m');   // one at a time
+    expect(t.lines).toContain('A speech model is already downloading.');
+    release(); await tick(); await tick(); await tick();
+    expect(t.lines).toContain('Downloaded Parakeet 110M.');
+    expect(m.calls).toEqual(['switch parakeet-110m']);
+    expect(t.saved).toEqual([{ speech: 'parakeet-110m' }]);
+    expect(t.link.last.state).not.toMatch(/speech model/);
+    expect(find(t.link.last, 'speech').hint).toBe('Parakeet 110M');
+  });
+  it('a failed download says why, nothing is switched or saved, and another may start', async () => {
+    let fail = true;
+    const m = mk({ download: async () => { if (fail) throw new Error('HTTP 503 from github.com.'); } });
+    const t = setup({ menu: { speech: m.speech } });
+    t.session.start();
+    t.choose('speech-get:parakeet-110m'); await tick(); await tick();
+    expect(t.lines).toContain('Could not download Parakeet 110M: HTTP 503 from github.com.');
+    expect(t.saved).toEqual([]);
+    expect(t.link.last.state).not.toMatch(/speech model/);
+    fail = false;
+    t.choose('speech-get:parakeet-110m'); await tick(); await tick(); await tick();
+    expect(t.lines).toContain('Downloaded Parakeet 110M.');
+  });
+  it('download of one already in place just switches to it; an unknown id does nothing', async () => {
+    const m = mk({ have: ['parakeet-0.6b', 'parakeet-110m'] });
+    const t = setup({ menu: { speech: m.speech } });
+    t.session.start();
+    t.choose('speech-get:parakeet-110m'); t.choose('speech-get:nope'); await tick(); await tick();
+    expect(m.calls).toEqual(['switch parakeet-110m']);
+  });
+});

@@ -31,6 +31,8 @@ export interface Link {
   /** A row chosen on the pill's menu (its id), and the person's Pause going on or off. */
   onChoose?: (id: string) => void;
   onHeld?: (on: boolean) => void;
+  /** The pill's play button: listen now, as for a tap of the hotkey. */
+  onListen?: () => void;
   /** Say the last pill state and lines again (the server was restarted and has forgotten them). */
   resend?(): void;
 }
@@ -62,6 +64,7 @@ export function createLink(wire: Wire, token: string): Link {
     } else if (kind === 'cardEnd' && Number.isInteger(p.id)) link.onCardEnd?.(p.id as number);
     else if (kind === 'step' && typeof p.text === 'string') link.onStep?.(p.text);
     else if (kind === 'choose' && typeof p.id === 'string') link.onChoose?.(p.id);
+    else if (kind === 'listen') link.onListen?.();
     else if (kind === 'held' && typeof p.on === 'boolean') link.onHeld?.(p.on);
   });
   return link;
@@ -77,7 +80,7 @@ export function deferredLink(ready: Promise<Link | undefined>): Link {
   let pillLast: PillState | undefined;
   let linesLast: PillLine[] | undefined;
   let menuLast: Menu | undefined;
-  const handlers: Pick<Link, 'onCard' | 'onCardEnd' | 'onStep' | 'onChoose' | 'onHeld'> = {};
+  const handlers: Pick<Link, 'onCard' | 'onCardEnd' | 'onStep' | 'onChoose' | 'onHeld' | 'onListen'> = {};
   const link: Link = {
     pill: s => { pillLast = s; real?.pill(s); },
     level: v => real?.level(v),
@@ -86,6 +89,8 @@ export function deferredLink(ready: Promise<Link | undefined>): Link {
     menu: m => { menuLast = m; real?.menu(m); },
     set onChoose(fn) { handlers.onChoose = fn; if (real) real.onChoose = fn; },
     get onChoose() { return handlers.onChoose; },
+    set onListen(fn) { handlers.onListen = fn; if (real) real.onListen = fn; },
+    get onListen() { return handlers.onListen; },
     set onHeld(fn) { handlers.onHeld = fn; if (real) real.onHeld = fn; },
     get onHeld() { return handlers.onHeld; },
     set onCard(fn) { handlers.onCard = fn; if (real) real.onCard = fn; },
@@ -99,7 +104,7 @@ export function deferredLink(ready: Promise<Link | undefined>): Link {
     if (!r) return;
     real = r;
     real.onCard = handlers.onCard; real.onCardEnd = handlers.onCardEnd; real.onStep = handlers.onStep;
-    real.onChoose = handlers.onChoose; real.onHeld = handlers.onHeld;
+    real.onChoose = handlers.onChoose; real.onHeld = handlers.onHeld; real.onListen = handlers.onListen;
     if (pillLast) r.pill(pillLast);
     if (linesLast) r.lines(linesLast);
     if (menuLast) r.menu(menuLast);

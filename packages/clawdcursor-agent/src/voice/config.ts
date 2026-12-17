@@ -7,7 +7,8 @@ import * as path from 'path';
 
 export interface RealtimeConfig { agent?: 'claude' | 'codex'; model?: string; /** The keys held to talk, e.g. "Ctrl+Win" */ hotkey?: string;
   /** false: the wake word is off (tap or hold only); on when unset. */ wake?: boolean;
-  /** The microphone's name; the system default when unset. */ mic?: string }
+  /** The microphone's name; the system default when unset. */ mic?: string;
+  /** The speech model's id (models.ts); the most accurate one installed when unset. */ speech?: string }
 
 /** What Claude Code is offered in the doctor step: the alias `claude --model` takes, and how the Ready line names it. */
 export const CLAUDE_MODELS: { alias: string; label: string }[] = [
@@ -27,6 +28,7 @@ export function readRealtimeConfig(dataDir: string): RealtimeConfig {
     if (typeof c.hotkey === 'string' && c.hotkey.trim()) out.hotkey = c.hotkey.trim();
     if (c.wake === false) out.wake = false;
     if (typeof c.mic === 'string' && c.mic.trim()) out.mic = c.mic.trim();
+    if (typeof c.speech === 'string' && c.speech.trim()) out.speech = c.speech.trim();
     return out;
   } catch { return {}; }
 }

@@ -552,3 +552,101 @@ describe('the pill menu, as run.ts wires it', () => {
     r.cleanup();
   });
 });
+
+describe('the speech model, as run.ts wires it', () => {
+  const menuLink = () => ({ menus: [] as unknown[], pill() {}, level() {}, lines() {}, answer() {}, menu(m: unknown) { this.menus.push(m); } }) as unknown as Link;
+  const plant110 = (dataDir: string) => {
+    const dir = path.join(dataDir, 'voice', 'models', 'sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8');
+    fs.mkdirSync(dir, { recursive: true });
+    for (const n of ['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt']) fs.writeFileSync(path.join(dir, n), 'x');
+  };
+  const speakOnce = async (r: ReturnType<typeof rig>) => {
+    r.keys.onKey('down'); r.keys.onChunk!(new Float32Array(16000).fill(0.1)); await new Promise(res => setTimeout(res, TAP_MS + 20)); r.keys.onKey('up');
+    await new Promise(res => setTimeout(res, 400));
+  };
+  const withLoader = (r: ReturnType<typeof rig>, made: { paths: string[]; heard: string }) => {
+    const orig = r.deps.load!;
+    r.deps.load = ((...a: Parameters<typeof orig>) => ({ ...orig(...a), loadRecognizer: async (p: { encoder: string }) => { made.paths.push(p.encoder); return { transcribe: async (s: Float32Array) => (s.length === 8000 ? '' : made.heard) }; } })) as never;
+  };
+
+  it('starts on the saved model when it is in place, else on the most accurate one that is', async () => {
+    const a = rig({});
+    plant110(a.dataDir);
+    fs.writeFileSync(path.join(a.dataDir, 'realtime.json'), JSON.stringify({ speech: 'parakeet-110m' }));
+    await runVoice({}, ctx(a.dataDir), a.deps);
+    expect(a.load.mock.calls[0][2]).toMatchObject({ encoder: expect.stringContaining('110m') });
+    a.cleanup();
+    const b = rig({});
+    fs.writeFileSync(path.join(b.dataDir, 'realtime.json'), JSON.stringify({ speech: 'parakeet-110m' }));   // saved, but not in place
+    await runVoice({}, ctx(b.dataDir), b.deps);
+    expect(b.load.mock.calls[0][2]).toMatchObject({ encoder: expect.stringContaining('0.6b') });
+    b.cleanup();
+  });
+  it('only the 110M in place (no 0.6B): realtime starts on it without asking for a download', async () => {
+    const r = rig({ ready: false });
+    for (const [p, v] of Object.entries(VOICE_PACKAGES)) {
+      const dir = path.join(depsDir(r.dataDir), 'node_modules', p);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: p, version: v }));
+    }
+    plant110(r.dataDir);
+    expect((await runVoice({}, ctx(r.dataDir), r.deps)).exitCode).toBe(0);
+    expect(r.load.mock.calls[0][2]).toMatchObject({ encoder: expect.stringContaining('110m') });
+    r.cleanup();
+  });
+  it('choosing an installed model on the menu loads it, uses it for the next request and saves it', async () => {
+    const r = rig({ hold: true, model: Promise.resolve({ transcribe: async () => 'old model heard this' }) });
+    plant110(r.dataDir);
+    const made = { paths: [] as string[], heard: 'new model heard this' };
+    withLoader(r, made);
+    const link = menuLink(); (r.bridge as unknown as { link: Link }).link = link;
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await new Promise(res => setTimeout(res, 30));
+    await speakOnce(r);
+    expect(r.sent).toEqual(['old model heard this']);
+    link.onChoose!('speech:parakeet-110m');
+    await new Promise(res => setTimeout(res, 30));
+    expect(made.paths).toHaveLength(1);
+    expect(made.paths[0]).toContain('110m');
+    expect(readRealtimeConfig(r.dataDir)).toEqual({ speech: 'parakeet-110m' });
+    expect(r.lines).toContain('Speech model: Parakeet 110M.');
+    await speakOnce(r);
+    expect(r.sent).toEqual(['old model heard this', 'new model heard this']);
+    r.quit(); await done; r.cleanup();
+  });
+  it('a confirmed download runs in the background, then the model is used; nothing is downloaded without that choice', async () => {
+    const r = rig({ hold: true });
+    const got: string[] = [];
+    r.deps.downloadSpeech = async (dataDir, asset, onProgress) => { got.push(asset.name); onProgress(50, 100); plant110(dataDir); onProgress(100, 100); };
+    const made = { paths: [] as string[], heard: 'x' };
+    withLoader(r, made);
+    const link = menuLink(); (r.bridge as unknown as { link: Link }).link = link;
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await new Promise(res => setTimeout(res, 30));
+    expect(got).toEqual([]);
+    link.onChoose!('speech:parakeet-110m');   // not in place: no download from this
+    expect(got).toEqual([]);
+    link.onChoose!('speech-get:parakeet-110m');
+    await new Promise(res => setTimeout(res, 50));
+    expect(got).toEqual(['sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2']);
+    expect(made.paths).toHaveLength(1);
+    expect(readRealtimeConfig(r.dataDir)).toEqual({ speech: 'parakeet-110m' });
+    r.quit(); await done; r.cleanup();
+  });
+  it('the wake check is run again for the new model (and its result written for doctor)', async () => {
+    const r = rig({ hold: true });
+    const probed: unknown[] = [];
+    r.deps.wakeProbe = async rec => { probed.push(rec); return { ok: true, ms: 100, at: 'x' }; };
+    plant110(r.dataDir);
+    const made = { paths: [] as string[], heard: 'x' };
+    withLoader(r, made);
+    const link = menuLink(); (r.bridge as unknown as { link: Link }).link = link;
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await new Promise(res => setTimeout(res, 30));
+    expect(probed).toHaveLength(1);
+    link.onChoose!('speech:parakeet-110m');
+    await new Promise(res => setTimeout(res, 50));
+    expect(probed).toHaveLength(2);
+    r.quit(); await done; r.cleanup();
+  });
+});

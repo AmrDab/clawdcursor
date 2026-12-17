@@ -12,6 +12,9 @@ export interface Menu { title: string; state: string; kind: 'ok' | 'busy' | 'war
 export type AgentAvail = 'ok' | 'signin' | 'missing';
 export interface MicInfo { index: number; name: string; isDefault: boolean }
 
+/** A speech model in the menu: its words, whether it is in place, and what it weighs to download. */
+export interface SpeechOption { id: string; label: string; hint: string; installed: boolean; size: number }
+
 export interface MenuState {
   mode: 'idle' | 'listening' | 'dormant';
   /** The last step while a request runs ("Typing in Edge"), '' when none. */
@@ -30,6 +33,11 @@ export interface MenuState {
   wakeCan: boolean;
   wakeTooSlow: boolean;
   hotkey: string;
+  /** The speech models, most accurate first, and the one in use. */
+  speech: SpeechOption[];
+  speechCurrent: string;
+  /** What is happening to the speech model, as the header says it ("Downloading speech model 45%"); null when nothing. */
+  speechBusy: string | null;
   mics: MicInfo[];
   /** The microphone chosen by name; the system default when unset. */
   mic?: string;
@@ -64,6 +72,18 @@ function modelRows(s: MenuState): Item[] {
   return rows;
 }
 
+const megabytes = (bytes: number) => `${Math.round(bytes / 1_000_000)} MB`;
+
+/** An installed model is a row to choose; one that is not is its name and size, and under it the row that confirms the download. */
+function speechRows(s: MenuState): Item[] {
+  const rows: Item[] = [];
+  for (const m of s.speech) {
+    if (m.installed) rows.push({ id: `speech:${m.id}`, label: m.label, hint: m.hint, ...(m.id === s.speechCurrent ? { checked: true } : {}) });
+    else rows.push({ id: `speech-info:${m.id}`, label: `${m.label} · ${megabytes(m.size)}`, hint: m.hint, disabled: true }, { id: `speech-get:${m.id}`, label: `Download ${megabytes(m.size)}` });
+  }
+  return rows;
+}
+
 function micRows(s: MenuState): Item[] {
   if (!s.mics.length) return [{ id: 'mic:none', label: 'No microphone found', disabled: true }];
   const chosen = s.mic !== undefined && s.mics.some(m => m.name === s.mic) ? s.mic : s.mics.find(m => m.isDefault)?.name;
@@ -77,6 +97,7 @@ function header(s: MenuState): Pick<Menu, 'state' | 'kind'> {
   if (s.card) return { state: 'Waiting for you', kind: 'busy' };
   if (s.held) return { state: 'Paused', kind: 'busy' };
   if (s.working !== null) return { state: cut(s.working ? `Working: ${s.working}` : 'Working', 60), kind: 'busy' };
+  if (s.speechBusy) return { state: s.speechBusy, kind: 'busy' };
   if (s.mode === 'listening') return { state: 'Listening', kind: 'ok' };
   if (s.mode === 'dormant') return { state: s.wakeOn ? "Dormant · say 'hey realtime'" : `Dormant · tap ${s.hotkey}`, kind: 'ok' };
   return { state: 'Ready', kind: 'ok' };
@@ -87,6 +108,7 @@ export function buildMenu(s: MenuState): Menu {
   if (s.micLost) items.push({ id: 'fix:mic', label: 'Retry the microphone', fix: true }, { line: true });
   items.push(
     { id: 'model', label: 'Model', hint: cut(modelText(s.agent, s.model), 30), children: modelRows(s) },
+    ...(s.speech.length ? [{ id: 'speech', label: 'Speech model', hint: cut(s.speech.find(m => m.id === s.speechCurrent)?.label ?? '', 30), children: speechRows(s) }] : []),
     { line: true },
     { id: 'wake:toggle', label: 'Wake word "hey realtime"', ...(s.wakeOn ? { checked: true } : {}), ...(!s.wakeCan ? { disabled: true, ...(s.wakeTooSlow ? { hint: 'PC too slow' } : {}) } : {}) },
     { id: 'mic', label: 'Microphone', children: micRows(s) },
