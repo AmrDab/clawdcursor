@@ -318,6 +318,26 @@ describe('clawdcursor realtime', () => {
       expect(r.closed.bridge).toBe(1);
       r.cleanup();
     });
+    it('a second realtime says so and exits 1, without touching the microphone, the hook or the server', async () => {
+      const r = rig();
+      r.deps.claimLock = () => ({ ok: false, pid: 4242 });
+      const res = await runVoice({}, ctx(r.dataDir), r.deps);
+      expect(res.exitCode).toBe(1);
+      expect(r.lines).toContain('Realtime is already running (pid 4242).');
+      expect(r.events).toEqual([]);
+      r.cleanup();
+    });
+    it('the lock is let go when realtime ends', async () => {
+      const r = rig();
+      let released = 0;
+      r.deps.claimLock = () => ({ ok: true, release: () => { released++; } });
+      const done = runVoice({}, ctx(r.dataDir), r.deps);
+      await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true));
+      r.quit();
+      await done;
+      expect(released).toBe(1);
+      r.cleanup();
+    });
     it('starting again clears a stop from before, and says so in one line', async () => {
       const r = rig();
       const resume = vi.fn(async () => true);

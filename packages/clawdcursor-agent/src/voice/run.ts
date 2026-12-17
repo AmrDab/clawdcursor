@@ -13,6 +13,7 @@ import { createHook, createMicFactory, createRecognizer, depsRequire, type Hook,
 import { defaultHotkey, describeHotkey, hotkeyClash, parseHotkey } from './hotkey';
 import { modelLabel, readRealtimeConfig } from './config';
 import { deferredLink } from './link';
+import { claimLock, realEnv, type Claim } from './lock';
 import { modelPaths, wakePaths } from './models';
 import { createWake, type WakeWord } from './wake';
 import fs from 'fs';
@@ -38,6 +39,8 @@ export interface VoiceDeps {
   load(dataDir: string, hotkey: string, modelsFor: ReturnType<typeof modelPaths>): { hook: Hook; newMic(): Mic; recognizer: Promise<Recognizer>; makeWake?: () => WakeWord };
   /** The one clawdcursor server both the instant commands and the agent use (bridge.ts); `runId` is its CLAWDCURSOR_RUN_ID. */
   startServer(ctx: CoreContext, runId: string): Promise<Bridge>;
+  /** Test hook: the single-instance lock (lock.ts). */
+  claimLock?(ctx: CoreContext): Claim;
   newAgent(which: 'claude' | 'codex', cli: CliStatus & { exe: string }, ctx: CoreContext, server: { url: string; token: string; runId: string }, model?: string): VoiceAgent;
   /** Resolves when the person quits (Ctrl+C). */
   untilQuit(shutdown: () => void): Promise<void>;
@@ -79,7 +82,18 @@ const REAL: Omit<VoiceDeps, 'setup'> = {
   resume: ctx => resumeControl(ctx.node, ctx.coreEntry),
 };
 
+/** One realtime at a time (lock.ts); the lock is let go however this ends. */
 export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Partial<VoiceDeps> = {}): Promise<{ exitCode: number }> {
+  const setup0 = deps.setup ?? defaultSetupDeps(ctx.dataDir);
+  const claim = (deps.claimLock ?? ((c: CoreContext) => claimLock(c.dataDir, realEnv(c))))(ctx);
+  if (!claim.ok) {
+    setup0.out(`Realtime is already running${claim.pid ? ` (pid ${claim.pid})` : ''}.`);
+    return { exitCode: 1 };
+  }
+  try { return await runVoiceLocked(opts, ctx, { ...deps, setup: setup0 }); } finally { claim.release(); }
+}
+
+async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partial<VoiceDeps>): Promise<{ exitCode: number }> {
   const setup = deps.setup ?? defaultSetupDeps(ctx.dataDir);
   const d = { ...REAL, ...deps, setup };
   const out = setup.out;

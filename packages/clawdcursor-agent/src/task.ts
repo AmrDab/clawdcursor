@@ -23,6 +23,8 @@ export interface CoreContext {
   node: string;
   /** ~/.clawdcursor */
   dataDir: string;
+  /** Core's process-start-time lookup (a reused pid has another start time). Absent in older cores. */
+  startTimeOf?(pid: number): number | null;
 }
 
 export interface TaskOptions { task: string; with?: string; model?: string; granular?: boolean }
