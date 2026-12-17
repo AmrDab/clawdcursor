@@ -177,6 +177,126 @@ public class NoActivateBannerForm : Form {
     }
 }
 
+// The orb's geometry: a port of Thinking Orbs by Jakub Antalik (libraries.dev, github.com/Jakubantalik/Libraries.dev,
+// packages/thinking-orbs, MIT License, Copyright (c) 2026 Jakub Antalik; notice in scripts/THIRD_PARTY_NOTICES.md and at
+// the top of this file). Only what the pill shows, at the library's 20 px preset: working (orbits.ts), searching (globe,
+// lattice.ts), listening (wave, lattice.ts) and breathing (ring, ribbon.ts with faceOn). The numbers are the
+// library's resolved presets (spec/orbs-golden.json "resolved"); Frame() returns the library's frame (core.ts finalizeFrame):
+// x, y, z, radius, ink, alpha for each dot, far to near, and src/__tests__/banner-orb.system.test.ts checks it against that
+// golden data. Ink is the library's: on a dark ground a dot is (1 - ink) grey.
+public static class OrbEngine {
+    struct Dot { public double x, y, z, r, w, a; }
+    public static double Speed(string state) {
+        switch (state) { case "searching": return 2.665; case "listening": return 3.998; case "breathing": return 3.78; default: return 3.9; }
+    }
+    static double Hash(double a, double b) { double h = Math.Sin(a * 12.9898 + b * 78.233) * 43758.5453; return h - Math.Floor(h); }
+    static double Round(double v) { return Math.Floor(v + 0.5); }   // JavaScript's Math.round: halves go up
+    static double AngleDelta(double a, double b) { return Math.Atan2(Math.Sin(a - b), Math.Cos(a - b)); }
+    // The shared spin + tilt + orthographic projection (core.ts makeProj).
+    static void Proj(double yaw, double tilt, double cx, double cy, double scale, double x, double y, double z, out double px, out double py, out double pz) {
+        double st = Math.Sin(tilt), ct = Math.Cos(tilt), sy = Math.Sin(yaw), cyw = Math.Cos(yaw);
+        double x1 = x * cyw + z * sy, z1 = -x * sy + z * cyw, y1 = y * ct - z1 * st, z2 = y * st + z1 * ct;
+        px = cx + x1 * scale; py = cy - y1 * scale; pz = z2;
+    }
+    static void Add(System.Collections.Generic.List<Dot> l, double x, double y, double z, double r, double w, double a) {
+        Dot d; d.x = x; d.y = y; d.z = z; d.r = r; d.w = w; d.a = a; l.Add(d);
+    }
+    // One frame: [x, y, z, r, ink, alpha] per dot, z ascending (draw order). `size` is the library's px size (20), t its clock
+    // (the seconds times Speed(state)).
+    public static double[] Frame(string state, double size, double t) {
+        var dots = new System.Collections.Generic.List<Dot>();
+        double rs = Math.Pow(size / 300.0, 0.6);   // radiusScale, rsPow .6
+        double cx = size / 2, cy = size / 2;
+        double px, py, pz;
+        if (state == "searching") {
+            // globe: latRings 6, lonDensity 14, rBase 1.05, rDepth 2.975, rBoost 1, ink .62 - .54 depth, scanMul 4.335, dimBase .45
+            double spin = 0.5, radius = (size / 2) * 0.82, tilt = 0.4 + 0.06 * Math.Sin(t * 0.35);
+            double scan = t * (spin + (1.7 - spin) * 4.335);
+            for (int li = 0; li <= 6; li++) {
+                double lat = -Math.PI / 2 + (li / 6.0) * Math.PI, cl = Math.Cos(lat), sl = Math.Sin(lat);
+                int lons = (int)Math.Max(1, Round(Math.Abs(cl) * 14));
+                for (int lj = 0; lj < lons; lj++) {
+                    double lon = ((double)lj / lons) * 2 * Math.PI;
+                    Proj(t * spin, tilt, cx, cy, radius, cl * Math.Cos(lon), sl, cl * Math.Sin(lon), out px, out py, out pz);
+                    double depth = (pz + 1) / 2, d = AngleDelta(lon + t * spin, scan), boost = Math.Exp(-(d * d) / 0.18) * Math.Max(0, pz);
+                    Add(dots, px, py, pz, (1.05 + 2.975 * depth + 1.0 * boost) * rs, 0.62 - 0.54 * depth, 0.45 + (1 - 0.45) * Math.Min(1, boost));
+                }
+            }
+        } else if (state == "listening") {
+            // wave: rings 5, lonDensity 13, rBase .96, rDepth 2.72
+            double R = (size / 2) * 0.874;
+            for (int ri = 0; ri <= 5; ri++) {
+                double lat = -Math.PI / 2 + (ri / 5.0) * Math.PI, cl = Math.Cos(lat), sl = Math.Sin(lat);
+                double w = 0.62 * Math.Sin(t * 2.1 - ri * 0.52) + 0.38 * Math.Sin(t * 1.27 + ri * 0.83);
+                double rr = R * (0.88 + 0.105 * w), crest = Math.Max(0, w);
+                int lons = (int)Math.Max(1, Round(Math.Abs(cl) * 13));
+                for (int lj = 0; lj < lons; lj++) {
+                    double lon = ((double)lj / lons) * 2 * Math.PI;
+                    Proj(t * 0.18, 0.38, cx, cy, 1, cl * Math.Cos(lon) * rr, sl * rr, cl * Math.Sin(lon) * rr, out px, out py, out pz);
+                    double depth = (pz / R + 1) / 2;
+                    Add(dots, px, py, pz, (0.96 + 2.72 * depth) * (1 + 0.4 * crest) * rs, 0.66 - 0.56 * depth - 0.1 * crest, 1);
+                }
+            }
+        } else if (state == "breathing") {
+            // ring (ribbon.ts faceOn): lanes 2 x bandMul 3.968, segs 15, rBase 1.7842, rDepth 2.7574, wobMul .565, no spin, no ghost sphere
+            double R = (size / 2) * 0.78, camTilt = 0.3, wobMul = 0.565;
+            double ya = 0, ta = -camTilt;
+            double ux = Math.Cos(ya), uy = 0, uz = Math.Sin(ya);
+            double vx = -uz * Math.Sin(ta), vy = Math.Cos(ta), vz = ux * Math.Sin(ta);
+            double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+            double baseR = R / (1 + 0.85 * (0.23 * wobMul));
+            int lanes = (int)Math.Max(1, Round(2 * 3.968)), segs = 15;
+            for (int w = 0; w < lanes; w++) {
+                double laneOff = (w - (lanes - 1) / 2.0) * 0.075, edge = Math.Abs(w - (lanes - 1) / 2.0) / Math.Max(1, (lanes - 1) / 2.0);
+                for (int k = 0; k < segs; k++) {
+                    double a = ((double)k / segs) * 2 * Math.PI;
+                    double wob = (0.16 * Math.Sin(a * 3 - t * 1.7 + w * 0.22) + 0.07 * Math.Sin(a * 5 + t * 1.1)) * wobMul;
+                    double x = ux * Math.Cos(a) + vx * Math.Sin(a) + nx * laneOff, y = uy * Math.Cos(a) + vy * Math.Sin(a) + ny * laneOff, z = uz * Math.Cos(a) + vz * Math.Sin(a) + nz * laneOff;
+                    double l = Math.Sqrt(x * x + y * y + z * z), rr = baseR * (1 + wob);
+                    Proj(0, camTilt, cx, cy, 1, x / l * rr, y / l * rr, z / l * rr, out px, out py, out pz);
+                    double depth = (pz / R + 1) / 2;
+                    Add(dots, px, py, pz, (1.7842 + 2.7574 * depth) * (1 - 0.25 * edge) * rs, 0.52 - 0.44 * depth + 0.18 * edge, 0.4 + 0.6 * depth);
+                }
+            }
+        } else {
+            // orbits (working): orbitN 3, ghostN 10, ghostR 2.16, ghostA .5, particles 3, partR 2.88, partRDepth 3.84
+            double R = (size / 2) * 0.82;
+            for (int orbit = 0; orbit < 3; orbit++) {
+                double h1 = Hash(orbit, 1.7), h2 = Hash(orbit, 5.2), h3 = Hash(orbit, 8.9);
+                double ro = R * (0.45 + 0.52 * h1), th = h1 * 2 * Math.PI, phi = Math.Acos(2 * h2 - 1);
+                double nx = Math.Sin(phi) * Math.Cos(th), ny = Math.Cos(phi), nz = Math.Sin(phi) * Math.Sin(th);
+                double ux = -ny, uy = nx, uz = 0, ul = Math.Max(1e-6, Math.Sqrt(ux * ux + uy * uy));
+                ux /= ul; uy /= ul;
+                double vx = ny * uz - nz * uy, vy = nz * ux - nx * uz, vz = nx * uy - ny * ux;
+                double speed = (0.25 + 0.55 * h3) * (h3 > 0.5 ? 1 : -1);
+                for (int k = 0; k < 10; k++) {   // the ghost path
+                    double a = (k / 10.0) * 2 * Math.PI, ca = Math.Cos(a), sa = Math.Sin(a);
+                    Proj(t * 0.12, 0.3, cx, cy, 1, (ux * ca + vx * sa) * ro, (uy * ca + vy * sa) * ro, (uz * ca + vz * sa) * ro, out px, out py, out pz);
+                    double depth = (pz / ro + 1) / 2;
+                    Add(dots, px, py, pz, 2.16 * rs, 0.72, 0.5 * (0.4 + 0.6 * depth));
+                }
+                for (int m = 0; m < 3; m++) {   // the particles doing the work
+                    double a = t * speed + (m / 3.0) * 2 * Math.PI + h2 * 6, ca = Math.Cos(a), sa = Math.Sin(a);
+                    Proj(t * 0.12, 0.3, cx, cy, 1, (ux * ca + vx * sa) * ro, (uy * ca + vy * sa) * ro, (uz * ca + vz * sa) * ro, out px, out py, out pz);
+                    double depth = (pz / ro + 1) / 2;
+                    Add(dots, px, py, pz, (2.88 + 3.84 * depth) * rs, 0.3 - 0.22 * depth, 1);
+                }
+            }
+        }
+        // finalizeFrame: nothing invisible, no radius under .3, far to near (a stable sort)
+        var keep = new System.Collections.Generic.List<Dot>();
+        foreach (Dot d0 in dots) { if (d0.a < 0.02) continue; Dot d = d0; d.r = Math.Max(0.3, d.r); keep.Add(d); }
+        for (int i = 1; i < keep.Count; i++) {
+            Dot cur = keep[i]; int j = i - 1;
+            while (j >= 0 && keep[j].z > cur.z) { keep[j + 1] = keep[j]; j--; }
+            keep[j + 1] = cur;
+        }
+        var res = new double[keep.Count * 6];
+        for (int i = 0; i < keep.Count; i++) { Dot d = keep[i]; res[6 * i] = d.x; res[6 * i + 1] = d.y; res[6 * i + 2] = d.z; res[6 * i + 3] = d.r; res[6 * i + 4] = d.w; res[6 * i + 5] = d.a; }
+        return res;
+    }
+}
+
 // The running pill's orb (#392), in place of the blinking dot. A PORT of Thinking Orbs by Jakub Antalik
 // (libraries.dev, github.com/Jakubantalik/Libraries.dev, packages/thinking-orbs, MIT License, Copyright (c) 2026 Jakub
 // Antalik; the notice is in full at the top of this file): its default state, "working", at its
