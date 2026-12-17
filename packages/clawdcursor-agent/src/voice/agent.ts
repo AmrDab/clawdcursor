@@ -126,9 +126,10 @@ export class ClaudeVoiceAgent implements VoiceAgent {
     p?.(reply);
   }
 
+  /** The process is gone already: its folder goes now. */
   private dispose(): void {
     this.child = null;
-    if (this.workDir) { fs.rmSync(this.workDir, { recursive: true, force: true, maxRetries: 2 }); this.workDir = null; }
+    if (this.workDir) { removeDir(this.workDir); this.workDir = null; }
   }
 
   private warmed(r: { ok: boolean; note?: string }): void {
@@ -159,13 +160,34 @@ export class ClaudeVoiceAgent implements VoiceAgent {
   abort(): void {
     const child = this.child;
     if (!child) return;
-    this.dispose();
+    // Kill first, then remove the folder once the process has let go of it (on Windows a folder in use cannot be removed).
+    const dir = this.workDir;
+    this.child = null; this.workDir = null;
     killTree(child.pid);
+    if (dir) removeAfterExit(child, dir);
     const p = this.pending; this.pending = null;
     p?.({ ok: false, text: 'stopped', stopped: true });
   }
 
   close(): void { this.abort(); }
+}
+
+/**
+ * Remove a folder, and never throw: a failed cleanup (EPERM while a process still holds a file) must not crash realtime or
+ * skip what comes after it. Retries a few times; a leftover temp folder is harmless.
+ */
+export function removeDir(dir: string): void {
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* left for the OS temp cleanup */ }
+}
+
+/** Remove the folder once the killed process has exited, or after 2 s, whichever comes first. */
+export function removeAfterExit(child: ChildProcess, dir: string, waitMs = 2000): void {
+  let done = false;
+  const go = () => { if (done) return; done = true; clearTimeout(timer); removeDir(dir); };
+  const timer = setTimeout(go, waitMs);
+  timer.unref?.();
+  child.once?.('exit', go);
+  child.once?.('close', go);
 }
 
 /** codex exec per request: no follow-up memory between requests (Codex takes one prompt per process). */
@@ -189,7 +211,7 @@ export class CodexVoiceAgent implements VoiceAgent {
       let rest = '', lastText = '', lastError = '', stderr = '';
       const done = (r: AgentReply) => {
         this.child = null;
-        fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 2 });
+        removeDir(workDir);
         resolve(this.stopped ? { ok: false, text: 'stopped', stopped: true } : r);
       };
       const onLine = (line: string) => {

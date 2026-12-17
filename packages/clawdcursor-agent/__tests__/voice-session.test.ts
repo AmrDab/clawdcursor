@@ -39,7 +39,7 @@ class FakeAgent implements VoiceAgent {
   close() { this.closed = true; }
 }
 
-function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; media?: ToolCaller; link?: Link; makeWake?: () => WakeWord; startDormant?: boolean; idleMs?: number; followMs?: number; clock?: () => number; certainty?: { reset(): void; describe(): string } } = {}) {
+function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; media?: ToolCaller; link?: Link; makeWake?: () => WakeWord; startDormant?: boolean; resume?: () => Promise<boolean>; idleMs?: number; followMs?: number; clock?: () => number; certainty?: { reset(): void; describe(): string } } = {}) {
   const lines: string[] = [];
   const mics: FakeMic[] = [];
   const agent = new FakeAgent();
@@ -47,7 +47,7 @@ function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolC
   const hook: Hook & { stopped: boolean } = { stopped: false, start() { /* the test calls onKey */ }, stop() { this.stopped = true; } };
   const recognizer = { transcribe: vi.fn(async () => heard.shift() ?? '') };
   const session = new VoiceSession({ postRollMs: 0,
-    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, makeWake: opts.makeWake, startDormant: opts.startDormant, idleMs: opts.idleMs, followMs: opts.followMs, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
+    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, makeWake: opts.makeWake, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, followMs: opts.followMs, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
     saveAudio: opts.saveAudio, now: () => new Date('2026-12-15T12:00:00Z'),
   });
   /** hold, speak `s` seconds, release */
@@ -755,11 +755,11 @@ class FakeLink implements Link {
 const loud = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE)).fill(0.1);
 const quiet = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE));
 
-function hands(opts: { transcripts?: string[]; wake?: boolean; idleMs?: number; instant?: ToolCaller; media?: ToolCaller; followMs?: number; startDormant?: boolean; certainty?: { reset(): void; describe(): string } } = {}) {
+function hands(opts: { transcripts?: string[]; wake?: boolean; idleMs?: number; instant?: ToolCaller; media?: ToolCaller; followMs?: number; startDormant?: boolean; resume?: () => Promise<boolean>; certainty?: { reset(): void; describe(): string } } = {}) {
   const link = new FakeLink();
   const wake = { fed: 0, hit: false, resets: 0, accept() { this.fed++; if (this.hit) { this.hit = false; return true; } return false; }, reset() { this.resets++; } };
   let t = 1_000_000;
-  const r = rig({ transcripts: opts.transcripts, link, makeWake: opts.wake === false ? undefined : () => wake as unknown as WakeWord, startDormant: opts.startDormant, idleMs: opts.idleMs, followMs: opts.followMs, instant: opts.instant, media: opts.media, certainty: opts.certainty, clock: () => t });
+  const r = rig({ transcripts: opts.transcripts, link, makeWake: opts.wake === false ? undefined : () => wake as unknown as WakeWord, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, followMs: opts.followMs, instant: opts.instant, media: opts.media, certainty: opts.certainty, clock: () => t });
   const advance = (ms: number) => { t += ms; };
   /** a quick tap of the hotkey */
   const tap = async () => { r.session.onKey('down'); advance(100); r.session.onKey('up'); await tick(); };
@@ -842,11 +842,15 @@ describe('hands-free: what it acts on', () => {
     expect(h.link.thread).toEqual(['You: open the invoice folder', 'On it.']);
   });
   it('talk that is not for realtime (a call, a song) goes dormant and is never sent', async () => {
-    const h = hands({ transcripts: ['and then she told me that she was never coming back to the city'] });
+    const h = hands({ transcripts: ['open the invoice folder', 'and then she told me that she was never coming back to the city'] });
     h.session.start();
     await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();                                   // the first utterance after the tap is for us
+    h.agent.settle({ ok: true, text: 'Opened it.' });
+    await tick(); await tick();
+    h.advance(60_000);
     await h.say();
-    expect(h.agent.sent).toEqual([]);
+    expect(h.agent.sent).toEqual(['open the invoice folder']);
     expect(h.link.pills.at(-1)).toBe('dormant');
     expect(h.lines.some(l => /Dormant \(that was not for me\)/.test(l))).toBe(true);
   });
@@ -1075,5 +1079,124 @@ describe('starts dormant when the wake word is on', () => {
     await tick(); await tick();
     expect(h.agent.sent).toEqual(['Open uh paint and draw a clock.']);
     expect(h.link.pills.at(-1)).toBe('working');
+  });
+});
+
+describe('shutdown never fails halfway', () => {
+  it('an agent whose close throws (a folder that cannot be removed) does not stop the rest of shutdown, and nothing is thrown', () => {
+    const r = rig({});
+    r.session.start();
+    (r.agent as unknown as { close: () => void }).close = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };
+    expect(() => r.session.shutdown()).not.toThrow();
+    expect(r.hook.stopped).toBe(true);
+  });
+});
+
+describe('a tap or a wake addresses the next utterance', () => {
+  const chatter = 'Hey Ritan, uh can you open uh paint and draw a stick figure?';
+  it('tap, then anything: submitted without the gate, once', async () => {
+    const h = hands({ transcripts: [chatter, 'and then she told me that she was never coming back to the city'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    expect(h.agent.sent).toEqual([chatter]);
+    h.agent.settle({ ok: true, text: 'Drew it.' });
+    await tick(); await tick();
+    // the mark is spent: the next background speech is gated again (outside the follow-up window)
+    h.advance(60_000);
+    await h.say();
+    expect(h.agent.sent).toEqual([chatter]);
+    expect(h.link.pills.at(-1)).toBe('dormant');
+  });
+  it('a wake (the wake word), then an utterance: submitted', async () => {
+    const h = hands({ transcripts: [chatter] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1)); await h.tap();
+    h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    expect(h.agent.sent).toEqual([chatter]);
+  });
+  it('a follow-up after Done that is not an instruction still goes dormant', async () => {
+    const h = hands({ transcripts: ['open paint', 'and then she told me that she was never coming back to the city'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    h.agent.settle({ ok: true, text: 'Opened Paint.' });
+    await tick(); await tick();
+    await h.say();
+    expect(h.agent.sent).toEqual(['open paint']);
+    expect(h.link.pills.at(-1)).toBe('dormant');
+  });
+});
+
+describe("the pill's Stop (pillStop)", () => {
+  it('kills the running request, drops the queue, closes an open card, goes dormant, keeps the mic, says Stopped.', async () => {
+    const h = hands({ startDormant: true, transcripts: ['open paint'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    h.link.onCard!({ id: 3, message: 'Send it?', choices: ['Yes, send it', "No, don't"] });
+    h.session.pillStop();
+    await tick(); await tick();
+    expect(h.agent.aborted).toBe(1);
+    expect(h.link.pills.at(-1)).toBe('dormant');
+    expect(h.mics[0].stopped).toBe(false);
+    expect(h.lines.some(l => /^Stopped\. Say 'hey realtime' or tap the hotkey\.$/.test(l))).toBe(true);
+    expect(h.link.thread).toContain('Stopped.');
+    expect(h.link.answers).toEqual([]);
+    h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));          // and it wakes again
+    expect(h.link.pills.at(-1)).toBe('listening');
+  });
+  it('with no wake word: idle, and it says to tap', () => {
+    const h = hands({ wake: false });
+    h.session.start();
+    h.session.pillStop();
+    expect(h.lines.filter(l => /^Stopped\./.test(l))).toEqual(['Stopped. Tap the hotkey.']);
+    expect(h.link.pills.at(-1)).toBe('idle');
+  });
+});
+
+describe('after the pill Stop, the next request gives control back first', () => {
+  const holdSay = (h: ReturnType<typeof hands>) => { h.session.onKey('down'); h.advance(1000); h.mics[0].onChunk!(loud(1)); h.session.onKey('up'); };
+  it('the stop itself does not resume; the next request resumes once, then runs', async () => {
+    const resume = vi.fn(async () => true);
+    const h = hands({ startDormant: true, transcripts: ['write a poem', 'draw a cat'], resume });
+    h.session.start();
+    h.session.pillStop();
+    expect(resume).not.toHaveBeenCalled();
+    holdSay(h);
+    await tick(); await tick(); await tick();
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(h.agent.sent).toEqual(['write a poem']);
+    h.agent.settle({ ok: true, text: 'Done.' });
+    await tick(); await tick();
+    holdSay(h);
+    await tick(); await tick(); await tick();
+    expect(resume).toHaveBeenCalledTimes(1);               // only once: the stop was lifted
+    expect(h.agent.sent).toEqual(['write a poem', 'draw a cat']);
+  });
+  it('an instant or media request resumes first too', async () => {
+    const resume = vi.fn(async () => true);
+    const calls: string[] = [];
+    const media: ToolCaller = { async call() { calls.push('media'); return { ok: true, text: 'ok' }; } };
+    const h = hands({ startDormant: true, transcripts: ['pause'], resume, media });
+    h.session.start();
+    h.session.pillStop();
+    holdSay(h);
+    await tick(); await tick(); await tick();
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual(['media']);
+  });
+  it('a failed resume drops the request, says so, and realtime stays', async () => {
+    const resume = vi.fn(async () => false);
+    const h = hands({ startDormant: true, transcripts: ['write a poem'], resume });
+    h.session.start();
+    h.session.pillStop();
+    holdSay(h);
+    await tick(); await tick(); await tick();
+    expect(h.agent.sent).toEqual([]);
+    expect(h.lines).toContain('Could not give control back; run `clawdcursor resume`.');
+    expect(h.mics[0].stopped).toBe(false);
+    expect(h.link.pills.at(-1)).toBe('dormant');
   });
 });

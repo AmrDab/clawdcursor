@@ -42,7 +42,7 @@ export interface VoiceDeps {
   /** Resolves when the person quits (Ctrl+C). */
   untilQuit(shutdown: () => void): Promise<void>;
   /** A stop (pill, `clawdcursor stop`) is the person ending realtime: call `onStop` once. Returns the function that stops watching. */
-  watchStop(dataDir: string, onStop: () => void): () => void;
+  watchStop(dataDir: string, onStop: (by: string) => void): () => void;
   /** Is a stop from before still in force? And clear it (`clawdcursor resume`). */
   stopped(dataDir: string): boolean;
   resume(ctx: CoreContext): Promise<boolean>;
@@ -208,7 +208,7 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
   try {
     sweepStaleHandoffs(ctx.dataDir);
     session = new VoiceSession({ hook: native.hook, newMic: native.newMic, recognizer, agent: lazyAgent, out, saveAudio: opts.saveAudio,
-      instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId), link: deferredLink(serverP.then(b => b.link)), makeWake: wakeOn ? native.makeWake : undefined, startDormant: wakeOn, hotkeyLabel: describeHotkey(hotkey, setup.platform) });
+      instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId), link: deferredLink(serverP.then(b => b.link)), makeWake: wakeOn ? native.makeWake : undefined, startDormant: wakeOn, resume: () => d.resume(ctx), hotkeyLabel: describeHotkey(hotkey, setup.platform) });
     session.start();
   } catch (e) {
     stopping = true;
@@ -219,7 +219,11 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
   const label = describeHotkey(hotkey, setup.platform);
   out(`Ready (${picked.agent}${model ? `, ${modelLabel(model)}` : ''}${lazyAgent.followUps ? '' : ', one run per request'}): tap ${label} to talk hands-free, or hold it to talk and release to send${wakeOn ? ", or say 'hey realtime'" : '; wake word off: run clawdcursor doctor'}. "stop" cancels. Ctrl+C to quit.`);
   const sess = session;
-  cancelWatch = d.watchStop(ctx.dataDir, stoppedByPerson);
+  // The pill's Stop only stops the work (realtime stays, dormant, control stays stopped until the next request); any other stop ends realtime.
+  cancelWatch = d.watchStop(ctx.dataDir, by => {
+    if (by !== 'pill' || stopping || !session) { stoppedByPerson(); return; }
+    session.pillStop();   // the stop stays in force until the next request (session.ts)
+  });
   const code = await Promise.race([
     d.untilQuit(() => { stopping = true; sess.shutdown(); }).then(() => 0),
     failed,

@@ -76,6 +76,8 @@ export interface SessionDeps {
   makeWake?: () => WakeWord;
   /** The hotkey as the person knows it ("Ctrl+Win"), for the lines printed when it listens or goes dormant. */
   hotkeyLabel?: string;
+  /** Gives control back (`clawdcursor resume`) after the pill's Stop: asked for at the next deliberate request, not before. */
+  resume?: () => Promise<boolean>;
   /** The wake model is installed: realtime starts dormant (mic open, wake word only) and returns to dormant after a request. */
   startDormant?: boolean;
   /** Overrides, for tests. */
@@ -119,6 +121,9 @@ export class VoiceSession {
   private card: CardInfo | null = null;
   private cardForced = false;                         // hands-free was started only to hear this card's answer
   private cardWrong = false;
+  private resumeNeeded = false;                    // the pill's Stop is still in force: the next request gives control back first
+  private resuming: Promise<boolean> | null = null;
+  private addressed = false;                         // a tap or a wake just now: the next hands-free utterance is for realtime, whatever it says
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private lastDoneAt = 0;
   private lastLevelAt = 0;
@@ -308,7 +313,9 @@ export class VoiceSession {
     if (!text) { if (woke.woke) this.thread?.add('ack', 'Listening.'); this.showPill(); return; }
     if (isStopWord(text)) { this.abortAll('Stopped.'); return; }
     if (this.card) { this.answerCard(text); return; }
-    if (source === 'hf' && !woke.woke && !isInstruction(text, { followUp: this.running || this.clock() - this.lastDoneAt < (this.d.followMs ?? FOLLOW_MS) })) {
+    const addressed = source === 'hf' && this.addressed;
+    if (source === 'hf') this.addressed = false;   // for this one utterance only
+    if (source === 'hf' && !woke.woke && !addressed && !isInstruction(text, { followUp: this.running || this.clock() - this.lastDoneAt < (this.d.followMs ?? FOLLOW_MS) })) {
       this.goDormant("that was not for me");
       return;
     }
@@ -317,6 +324,17 @@ export class VoiceSession {
   }
 
   private submit(text: string): void {
+    if (!this.resumeNeeded || !this.d.resume) { this.submitNow(text); return; }
+    // The stop halts every clawdcursor process, other agents included, so it is lifted only now that the person asks for something.
+    this.resuming ??= this.d.resume().then(ok => ok, () => false).then(ok => { if (ok) this.resumeNeeded = false; this.resuming = null; return ok; });
+    void this.resuming.then(ok => {
+      if (this.closed) return;
+      if (ok) this.submitNow(text);
+      else { this.d.out('Could not give control back; run `clawdcursor resume`.'); this.thread?.add('ack', 'Could not give control back.'); this.showPill(); }
+    });
+  }
+
+  private submitNow(text: string): void {
     const media = this.d.media ? matchMedia(text) : null;
     if (media) {
       void this.runMedia(media).then(why => { if (why !== null && !this.closed) this.enqueue(`${text}\n\n${TRIED_DIRECTLY}`); });
@@ -364,7 +382,7 @@ export class VoiceSession {
       if (!reply.stopped) {
         this.d.out(`${reply.ok ? 'Done' : 'Failed'} in ${seconds(this.clock() - submitted)}${reply.ok && this.sure() ? ` (${this.sure()})` : ''}: ${wholeReply(reply.text)}`);
         this.thread?.add('done', `${wholeReply(reply.text)}${reply.ok && this.sure() ? ` (${this.sure()})` : ''}`);
-      } else this.thread?.clear();
+      } else this.thread?.add('ack', 'Stopped.');
       this.lastDoneAt = this.clock();
       if (!reply.stopped && startsMedia(asked)) this.goDormant('media is playing');
       next = this.queue.shift();
@@ -467,6 +485,7 @@ export class VoiceSession {
     this.state = 'listening';   // before the recording is dropped, so that the mic it holds stays open
     this.takeRecording();
     this.startListening();
+    this.addressed = this.state === 'listening';   // the person tapped on purpose: what they say next is for us
   }
 
   private startListening(quiet = false): void {
@@ -497,6 +516,7 @@ export class VoiceSession {
   private goDormant(why: string): void {
     if (this.state === 'idle' || this.closed) return;
     this.state = 'dormant';
+    this.addressed = false;
     if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
     this.resetHf();
     this.ensureWake();
@@ -511,6 +531,7 @@ export class VoiceSession {
   private wakeUp(): void {
     if (this.state !== 'dormant') return;
     this.state = 'listening';
+    this.addressed = true;
     this.resetHf();
     this.d.out('Listening.');
     this.thread?.add('ack', 'Listening.');
@@ -599,22 +620,49 @@ export class VoiceSession {
     this.d.link?.answer(card.id, a);
   }
 
+  /**
+   * The pill's Stop: the work stops, realtime stays. The running request is killed and the queue dropped, an open question is
+   * closed, and it goes dormant (idle, with no wake word). The stop stays in force (it halts every clawdcursor process, other
+   * agents included) until the next request, which gives control back first (submit).
+   */
+  pillStop(): void {
+    if (this.closed) return;
+    const wasRunning = this.running;
+    this.queue = [];
+    if (this.running) this.d.agent.abort();
+    if (this.card) { this.card = null; if (this.cardForced) { this.cardForced = false; this.state = 'idle'; this.closeMic(); } }
+    this.ensureWake();
+    const wakes = !!this.wake;
+    if (this.state !== 'idle') {
+      this.state = 'dormant'; this.addressed = false;
+      if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
+      this.resetHf();
+      this.wake?.reset();
+    }
+    this.resumeNeeded = true;
+    this.d.out(`Stopped. ${wakes ? "Say 'hey realtime' or tap" : 'Tap'} ${this.key()}.`);
+    if (!wasRunning) this.thread?.add('ack', 'Stopped.');   // a running request adds it itself when it ends
+    this.showPill();
+  }
+
   /** Release the keyboard hook and the microphone, and kill the agent process. */
   shutdown(): void {
     if (this.closed) return;
     this.closed = true;
     this.recording = false; this.armed = false; this.releasing = null;
-    this.clearArmTimer();
+    // Each step on its own: one that fails must not skip the rest (the server is closed after this returns).
+    const safely = (fn: () => void): void => { try { fn(); } catch { /* shutting down */ } };
+    safely(() => this.clearArmTimer());
     if (this.postTimer) { clearTimeout(this.postTimer); this.postTimer = null; }
-    this.mic?.stop(); this.mic = null;
-    this.d.hook.stop();
+    safely(() => this.mic?.stop()); this.mic = null;
+    safely(() => this.d.hook.stop());
     this.queue = [];
     this.state = 'idle';
     if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
-    this.thread?.clear();
-    this.d.link?.pill('idle');
-    this.d.agent.close();
-    this.d.handoff?.clear();
+    safely(() => this.thread?.clear());
+    safely(() => this.d.link?.pill('idle'));
+    safely(() => this.d.agent.close());
+    safely(() => this.d.handoff?.clear());
   }
 }
 

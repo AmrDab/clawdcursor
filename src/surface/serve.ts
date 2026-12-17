@@ -15,7 +15,7 @@ import { captureConsole } from './log-buffer';
 import { createMcpServer, servedTools, startMcpStdio, startMcpHttp, type McpServerHandle } from './mcp-server';
 import { createUtilityServer, describeRoutes } from './http-utility';
 import { dashboardKey, initServerToken } from './auth';
-import { attachRealtimeLink } from '../core/realtime-link';
+import { attachRealtimeLink, realtimeToken } from '../core/realtime-link';
 import { endAllSessions, reportUncleanExits } from './session-log';
 import { startAgentLiveLog, type LiveLog } from './live-log';
 import { claimPidFile, releasePidFile, recordLockPort, isProcessAlive, DAEMON_LOCK } from './pidfile';
@@ -85,7 +85,8 @@ export async function startServing(
     onStopRequested: () => {
       console.log(`\n${e('🛑', '[STOP]')} Control banner double-clicked — stopped; nothing runs until the user gives control back.`);
       stopControl('pill');
-      controlBanner.unpin();
+      // Realtime's pill is its interface: Stop stops the work, the pill stays (realtime-link.ts).
+      if (!realtimeToken(process.env)) controlBanner.unpin();
     },
   });
   return { ctx, createHandle: () => createMcpServer({ compact: opts.compact, ctx }) };
