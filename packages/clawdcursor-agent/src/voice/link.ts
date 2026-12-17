@@ -4,6 +4,7 @@
  * Every message carries this run's token. One that comes back with another is ignored.
  */
 import { timingSafeEqual } from 'crypto';
+import type { Menu } from './menu';
 
 export type PillState = 'idle' | 'listening' | 'transcribing' | 'working' | 'dormant';
 export interface PillLine { t: string; d?: boolean }
@@ -21,10 +22,15 @@ export interface Link {
   level(v: number): void;
   lines(lines: PillLine[]): void;
   answer(id: number, a: CardAnswer): void;
+  /** The pill's right-click menu. */
+  menu(menu: Menu): void;
   /** Handlers, set by the session. */
   onCard?: (card: CardInfo) => void;
   onCardEnd?: (id: number) => void;
   onStep?: (text: string) => void;
+  /** A row chosen on the pill's menu (its id), and the person's Pause going on or off. */
+  onChoose?: (id: string) => void;
+  onHeld?: (on: boolean) => void;
   /** Say the last pill state and lines again (the server was restarted and has forgotten them). */
   resend?(): void;
 }
@@ -39,11 +45,13 @@ export function createLink(wire: Wire, token: string): Link {
   const send = (method: string, params: Record<string, unknown>) => wire.notify(`realtime/${method}`, { token, ...params });
   let lastPill: PillState | null = null;
   let lastLines: PillLine[] | null = null;
+  let lastMenu: Menu | null = null;
   const link: Link = {
     pill: state => { lastPill = state; send('pill', { state }); },
     level: v => send('level', { v }),
     lines: lines => { lastLines = lines; send('lines', { lines }); },
-    resend: () => { if (lastPill) send('pill', { state: lastPill }); if (lastLines) send('lines', { lines: lastLines }); },
+    menu: menu => { lastMenu = menu; send('menu', { menu }); },
+    resend: () => { if (lastPill) send('pill', { state: lastPill }); if (lastLines) send('lines', { lines: lastLines }); if (lastMenu) send('menu', { menu: lastMenu }); },
     answer: (id, a) => send('answer', { id, ...a }),
   };
   wire.onNotification((method, p) => {
@@ -53,6 +61,8 @@ export function createLink(wire: Wire, token: string): Link {
       link.onCard?.({ id: p.id as number, message: p.message, ...(Array.isArray(p.choices) ? { choices: p.choices.filter((c): c is string => typeof c === 'string') } : {}), ...(p.input ? { input: true } : {}) });
     } else if (kind === 'cardEnd' && Number.isInteger(p.id)) link.onCardEnd?.(p.id as number);
     else if (kind === 'step' && typeof p.text === 'string') link.onStep?.(p.text);
+    else if (kind === 'choose' && typeof p.id === 'string') link.onChoose?.(p.id);
+    else if (kind === 'held' && typeof p.on === 'boolean') link.onHeld?.(p.on);
   });
   return link;
 }
@@ -66,12 +76,18 @@ export function deferredLink(ready: Promise<Link | undefined>): Link {
   let real: Link | undefined;
   let pillLast: PillState | undefined;
   let linesLast: PillLine[] | undefined;
-  const handlers: Pick<Link, 'onCard' | 'onCardEnd' | 'onStep'> = {};
+  let menuLast: Menu | undefined;
+  const handlers: Pick<Link, 'onCard' | 'onCardEnd' | 'onStep' | 'onChoose' | 'onHeld'> = {};
   const link: Link = {
     pill: s => { pillLast = s; real?.pill(s); },
     level: v => real?.level(v),
     lines: l => { linesLast = l; real?.lines(l); },
     answer: (id, a) => real?.answer(id, a),
+    menu: m => { menuLast = m; real?.menu(m); },
+    set onChoose(fn) { handlers.onChoose = fn; if (real) real.onChoose = fn; },
+    get onChoose() { return handlers.onChoose; },
+    set onHeld(fn) { handlers.onHeld = fn; if (real) real.onHeld = fn; },
+    get onHeld() { return handlers.onHeld; },
     set onCard(fn) { handlers.onCard = fn; if (real) real.onCard = fn; },
     get onCard() { return handlers.onCard; },
     set onCardEnd(fn) { handlers.onCardEnd = fn; if (real) real.onCardEnd = fn; },
@@ -83,8 +99,10 @@ export function deferredLink(ready: Promise<Link | undefined>): Link {
     if (!r) return;
     real = r;
     real.onCard = handlers.onCard; real.onCardEnd = handlers.onCardEnd; real.onStep = handlers.onStep;
+    real.onChoose = handlers.onChoose; real.onHeld = handlers.onHeld;
     if (pillLast) r.pill(pillLast);
     if (linesLast) r.lines(linesLast);
+    if (menuLast) r.menu(menuLast);
   }, () => { /* no server: no pill */ });
   return link;
 }

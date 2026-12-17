@@ -199,3 +199,39 @@ export class HotkeyTracker {
     return out;
   }
 }
+
+/**
+ * Reads a chord the person presses, for "Change hotkey": the keys held are collected until the first one is released, then the
+ * chord is named as parseHotkey reads it. Escape cancels. The caller checks the name (parseHotkey, hotkeyClash).
+ */
+export class ChordCapture {
+  private readonly names = new Map<number, string>();
+  private readonly mods = new Set<Modifier>();
+  private main: string | null = null;
+  private any = false;
+  private readonly escape: number;
+  private readonly families: [Modifier, Set<number>][];
+
+  constructor(keys: KeyMap) {
+    this.escape = keys.Escape;
+    for (const name of Object.keys(keys)) if (MAIN_KEYS.has(name)) this.names.set(keys[name], name);
+    this.families = (Object.keys(MOD_KEYS) as Modifier[]).map(m => [m, new Set(MOD_KEYS[m].map(n => keys[n]).filter((c): c is number => typeof c === 'number'))]);
+  }
+
+  /** 'cancel' for Escape. */
+  keydown(e: KeyEvent): 'cancel' | null {
+    if (e.keycode === this.escape) return 'cancel';
+    this.any = true;
+    for (const [m, f] of this.families) if (f.has(e.keycode) || e[FLAG[m]]) this.mods.add(m);
+    const name = this.names.get(e.keycode);
+    if (name) this.main = name;
+    return null;
+  }
+
+  /** The chord, when the first key of it goes up. */
+  keyup(): string | null {
+    if (!this.any) return null;
+    const order: Modifier[] = ['ctrl', 'alt', 'shift', 'meta'];
+    return [...order.filter(m => this.mods.has(m)), ...(this.main ? [this.main] : [])].join('+');
+  }
+}

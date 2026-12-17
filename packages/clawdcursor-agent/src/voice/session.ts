@@ -9,7 +9,10 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { VoiceAgent } from './agent';
-import { SAMPLE_RATE, type Hook, type Mic, type Recognizer } from './engine';
+import { SAMPLE_RATE, type Hook, type Mic, type MicDevice, type Recognizer } from './engine';
+import { checkHotkey } from './hotkey-cmd';
+import { buildMenu, CLAUDE_ALIASES, modelText, type AgentAvail } from './menu';
+import type { RealtimeConfig } from './config';
 import type { HotkeyEvent } from './hotkey';
 import { describeAnswer, isInstruction, isLoneWord, matchCard, matchWake, startsMedia, stripWake } from './gate';
 import { matchInstant, matchMedia, type InstantCommand } from './instant';
@@ -57,9 +60,38 @@ export function isStopWord(text: string): boolean {
   return /^(stop|cancel)$/.test(text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').trim());
 }
 
+/** What the pill's right-click menu changes and reads outside the session (run.ts). */
+export interface MenuDeps {
+  agent: 'claude' | 'codex';
+  model?: string;
+  avail: { claude: AgentAvail; codex: AgentAvail };
+  /** Ask the CLIs again; never waited for by a request. */
+  detect?(): Promise<{ claude: AgentAvail; codex: AgentAvail }>;
+  /** Use this agent and model from the next request, in a fresh conversation. False when it cannot be. */
+  switchAgent(agent: 'claude' | 'codex', model?: string): boolean;
+  /** Merge into realtime.json. */
+  save(patch: Partial<RealtimeConfig>): void;
+  /** The person quits realtime (as Ctrl+C does). */
+  quit(): void;
+  /** The wake word is wanted (the saved choice), and the microphone chosen by name. */
+  wake: boolean;
+  mic?: string;
+}
+
+/** The menu's lists are looked up again after this long (a device plugged in, a CLI installed). */
+export const MENU_REFRESH_MS = 5 * 60_000;
+export const MICS_REFRESH_MS = 30_000;
+/** Pressing the new hotkey: given up after this long. */
+export const HOTKEY_CAPTURE_MS = 15_000;
+
 export interface SessionDeps {
   hook: Hook;
-  newMic(): Mic;
+  newMic(device?: number): Mic;
+  /** The input devices (decibri), for the menu and for choosing the microphone by name. */
+  mics?(): MicDevice[];
+  /** The right-click menu on the pill (menu.ts); unset: none is sent. */
+  menu?: MenuDeps;
+  platform?: string;
   recognizer: Recognizer;
   agent: VoiceAgent;
   /** The shared clawdcursor server for instant commands (instant.ts); unset = every request goes to the agent. */
@@ -144,13 +176,35 @@ export class VoiceSession {
   private hf: Utterance = freshUtterance();
   private hfDecoding = 0;
 
+  // what the menu shows and changes
+  private agentKind: 'claude' | 'codex';
+  private modelName: string | undefined;
+  private avail: { claude: AgentAvail; codex: AgentAvail };
+  private wakeWanted: boolean;
+  private micName: string | undefined;
+  private hotkeyLabel: string | undefined;
+  private held = false;                             // the person's Pause is on
+  private step: string | null = null;
+  private lastMenu = '';
+  private detectedAt: number;
+  private detecting = false;
+  private micList: MicDevice[] = [];
+  private micListAt = -Infinity;
+  private keyCapture: (() => void) | null = null;
+  private keyCaptureTimer: ReturnType<typeof setTimeout> | null = null;
+
   constructor(private readonly d: SessionDeps) {
+    this.agentKind = d.menu?.agent ?? 'claude'; this.modelName = d.menu?.model; this.avail = d.menu?.avail ?? { claude: 'ok', codex: 'ok' };
+    this.wakeWanted = d.menu?.wake ?? true; this.micName = d.menu?.mic; this.hotkeyLabel = d.hotkeyLabel;
+    this.detectedAt = (d.clock ?? Date.now)();
     const link = d.link;
     if (!link) return;
     this.thread = new Thread(lines => link.lines(lines));
     link.onCard = c => this.cardUp(c);
     link.onCardEnd = id => this.cardDown(id);
-    link.onStep = text => this.thread?.add('step', text.split(/\s+/).slice(0, MAX_STEP_WORDS).join(' '));
+    link.onStep = text => { this.thread?.add('step', text.split(/\s+/).slice(0, MAX_STEP_WORDS).join(' ')); this.step = text; this.refreshMenu(); };
+    link.onChoose = id => this.choose(id);
+    link.onHeld = on => { this.held = on; this.refreshMenu(); };
   }
 
   /** Something said is on its way (being recorded, transcribed or queued): it would be lost if realtime stopped now. */
@@ -198,7 +252,7 @@ export class VoiceSession {
   private openMic(): boolean {
     if (this.mic) return true;   // hands-free keeps it open: the hotkey uses the same one
     try {
-      const mic = this.d.newMic();
+      const mic = this.d.newMic(this.micIndex());
       mic.onLost = why => this.micLost(mic, why);
       mic.start(c => this.onAudio(c));
       this.mic = mic;
@@ -230,25 +284,28 @@ export class VoiceSession {
     this.resetHf();
     this.showPill();
     if (this.state === 'idle') return;   // nothing needs it until the next hold
-    this.retrying = true;
+    this.retrying = true; this.micGone = true;
     this.d.out(`Microphone lost (${why}), retrying.`);
     this.thread?.add('ack', 'Microphone lost, retrying');
     this.retryMic(0);
   }
 
-  private retryMic(attempt: number): void {
+  private micGone = false;                       // the mic is lost and being retried: the menu offers a retry now
+
+  private retryMic(attempt: number, now = false): void {
     const waits = this.d.micRetryMs ?? [1000, 2000, 5000, 10000, 30000];
+    this.refreshMenu();
     this.micRetry = setTimeout(() => {
       this.micRetry = null;
-      if (this.closed || this.mic || this.state === 'idle') { this.retrying = false; return; }
+      if (this.closed || this.mic || this.state === 'idle') { this.retrying = false; this.micGone = false; this.refreshMenu(); return; }
       if (this.openMic()) {
-        this.retrying = false;
+        this.retrying = false; this.micGone = false;
         this.d.out('Microphone is back.');
         this.thread?.add('ack', 'Microphone is back');
         this.rewake();
         this.showPill();
       } else this.retryMic(attempt + 1);
-    }, waits[Math.min(attempt, waits.length - 1)]);
+    }, now ? 0 : waits[Math.min(attempt, waits.length - 1)]);
     this.micRetry.unref?.();
   }
 
@@ -276,7 +333,7 @@ export class VoiceSession {
   private rewake(): void { this.dz = freshUtterance(); this.dzQuiet = Math.round(WAKE_QUIET_MS / 1000 * SAMPLE_RATE); this.dzAfterQuiet = true; }
 
   private dormantAudio(c: Float32Array): void {
-    if (!this.wakeReady || this.wakeBusy) return;   // no work until the machine is known to afford it, nor while one is being decoded
+    if (!this.wakeReady || !this.wakeWanted || this.wakeBusy) return;   // no work until the machine is known to afford it, nor while one is being decoded
     const was = this.dz.speaking;
     this.feedUtterance(this.dz, c, () => this.endDormant());
     if (!was && this.dz.speaking) { this.dzAfterQuiet = this.dzQuiet >= WAKE_QUIET_MS / 1000 * SAMPLE_RATE; this.dzQuiet = 0; }
@@ -481,6 +538,7 @@ export class VoiceSession {
 
   private async run(first: string): Promise<void> {
     this.running = true;
+    this.step = null;
     this.showPill();
     let next: string | undefined = first;
     while (next !== undefined && !this.closed) {
@@ -598,6 +656,11 @@ export class VoiceSession {
 
   /** What the pill shows now, from what is really happening; sent only when it changes. */
   private showPill(): void {
+    this.pillNow();
+    this.refreshMenu();
+  }
+
+  private pillNow(): void {
     const link = this.d.link;
     if (!link || this.closed) return;
     const listening = this.micLive && (this.recording || this.state === 'listening');
@@ -661,17 +724,27 @@ export class VoiceSession {
   /** The mic stays open, but only the wake word is listened for. */
   private goDormant(why: string, quiet = false): void {
     if (this.state === 'idle' || this.closed) return;
+    if (!this.wakeWanted) {   // the wake word is switched off: nothing is left to listen for, so the mic closes
+      this.state = 'idle'; this.addressed = false;
+      if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
+      this.resetHf();
+      if (!quiet) this.d.out(`Stopped listening (${why}). Tap ${this.key()} to talk.`);
+      this.closeMic();
+      return;
+    }
     this.state = 'dormant';
     this.addressed = false;
     if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
     this.resetHf();
     this.rewake();
-    const wakes = !!this.d.wakeCheck && !this.wakeOff;
+    const wakes = this.wakes();
     if (!quiet) this.d.out(`Dormant (${why}). ${wakes ? "Say 'hey realtime' or tap" : 'Tap'} ${this.key()}${wakes ? '' : ' (wake word off)'}.`);
     this.showPill();
   }
 
-  private key(): string { return this.d.hotkeyLabel ?? 'the hotkey'; }
+  private key(): string { return this.hotkeyLabel ?? 'the hotkey'; }
+  /** The wake word is on: wanted, and this PC can afford it. */
+  private wakes(): boolean { return !!this.d.wakeCheck && !this.wakeOff && this.wakeWanted; }
 
   private wakeUp(): void {
     if (this.state !== 'dormant') return;
@@ -786,17 +859,137 @@ export class VoiceSession {
     this.queue = [];
     if (this.running) this.d.agent.abort();
     if (this.card) { this.endCard(); if (this.cardForced) { this.cardForced = false; this.state = 'idle'; this.closeMic(); } }
-    const wakes = !!this.d.wakeCheck && !this.wakeOff;
+    const wakes = this.wakes();
     if (this.state !== 'idle') {
-      this.state = 'dormant'; this.addressed = false;
+      this.state = this.wakeWanted ? 'dormant' : 'idle'; this.addressed = false;
       if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
       this.resetHf();
       this.rewake();
+      if (this.state === 'idle') this.closeMic();
     }
     this.resumeNeeded = true;
     this.d.out(`Stopped. ${wakes ? "Say 'hey realtime' or tap" : 'Tap'} ${this.key()}.`);
     if (!wasRunning) this.thread?.add('ack', 'Stopped.');   // a running request adds it itself when it ends
     this.showPill();
+  }
+
+  // ── the pill's right-click menu: built from this state (menu.ts), and a chosen row applied here ──
+
+  private micIndex(): number | undefined {
+    return this.micName ? this.d.mics?.().find(m => m.name === this.micName)?.index : undefined;
+  }
+
+  /** The menu as it is now, sent when it differs from the last one. Looking the CLIs up again (rarely) never waits. */
+  private refreshMenu(): void {
+    const m = this.d.menu, link = this.d.link;
+    if (!m || !link || this.closed) return;
+    const now = this.clock();
+    if (m.detect && !this.detecting && now - this.detectedAt >= MENU_REFRESH_MS) {
+      this.detecting = true; this.detectedAt = now;
+      void m.detect().then(a => { this.avail = a; }, () => undefined).finally(() => { this.detecting = false; this.refreshMenu(); });
+    }
+    if (this.d.mics && now - this.micListAt >= MICS_REFRESH_MS) { try { this.micList = this.d.mics(); } catch { this.micList = []; } this.micListAt = now; }
+    const menu = buildMenu({
+      mode: this.state, working: this.running ? this.step ?? '' : null, card: !!this.card, held: this.held, micLost: this.micGone,
+      keyCapture: this.keyCapture !== null,
+      agent: this.agentKind, model: this.modelName, avail: this.avail,
+      wakeOn: this.wakes(), wakeCan: !!this.d.wakeCheck && !this.wakeOff, wakeTooSlow: this.wakeOff,
+      hotkey: this.hotkeyLabel ?? 'the hotkey', mics: this.micList, mic: this.micName,
+    });
+    const json = JSON.stringify(menu);
+    if (json === this.lastMenu) return;
+    this.lastMenu = json;
+    link.menu(menu);
+  }
+
+  private say(text: string): void { this.d.out(text); this.thread?.add('ack', text); }
+
+  /** A row chosen on the pill's menu. (Pause, resume and stop are done by the pill's own paths in core.) */
+  private choose(id: string): void {
+    const m = this.d.menu;
+    if (this.closed || !m) return;
+    const [kind, a, b] = id.split(':');
+    if (kind === 'model' && (a === 'claude' || a === 'codex') && b) this.chooseModel(a, b);
+    else if (id === 'wake:toggle') this.toggleWake();
+    else if (kind === 'mic' && a) this.chooseMic(Number(a));
+    else if (id === 'hotkey:change') this.changeHotkey();
+    else if (id === 'fix:mic') { if (this.micGone) { if (this.micRetry) { clearTimeout(this.micRetry); this.micRetry = null; } this.retryMic(0, true); } }
+    else if (id === 'quit') m.quit();
+    this.refreshMenu();
+  }
+
+  /** The model for the next request, in a fresh conversation: never changes the one that is running. */
+  private chooseModel(agent: 'claude' | 'codex', alias: string): void {
+    const m = this.d.menu!;
+    const model = alias === 'default' ? undefined : alias;
+    if (agent === 'claude' ? (model !== undefined && !CLAUDE_ALIASES.includes(model)) : model !== undefined) return;
+    if (this.avail[agent] !== 'ok') { this.say(`${agent === 'claude' ? 'Claude Code' : 'Codex'} is ${this.avail[agent] === 'signin' ? 'not signed in' : 'not installed'}.`); return; }
+    if (agent === this.agentKind && model === this.modelName) return;
+    if (!m.switchAgent(agent, model)) return;
+    this.agentKind = agent; this.modelName = model;
+    m.save({ agent, model });
+    this.say(`Model: ${modelText(agent, model)}${this.running ? ' (from the next request).' : '.'}`);
+  }
+
+  private toggleWake(): void {
+    const m = this.d.menu!;
+    if (this.wakeWanted) {
+      this.wakeWanted = false;
+      m.save({ wake: false });
+      this.say(`Wake word off. Tap ${this.key()} to talk.`);
+      if (this.state === 'dormant' && !this.card) { this.state = 'idle'; this.addressed = false; this.resetHf(); this.closeMic(); }
+      return;
+    }
+    if (!this.d.wakeCheck || this.wakeOff) { this.say('The wake word is not available on this PC.'); return; }
+    this.wakeWanted = true;
+    m.save({ wake: undefined });
+    this.say("Wake word on. Say 'hey realtime'.");
+    if (this.state === 'idle' && !this.mic && !this.recording && !this.armed) { this.startDormant(); this.showPill(); }
+  }
+
+  private chooseMic(index: number): void {
+    const dev = (this.d.mics?.() ?? []).find(x => x.index === index);
+    if (!dev) { this.say('That microphone is gone.'); return; }
+    this.micName = dev.name;
+    this.d.menu!.save({ mic: dev.name });
+    this.micList = this.d.mics?.() ?? this.micList; this.micListAt = this.clock();
+    this.say(`Microphone: ${dev.name}.`);
+    // An open microphone is reopened on the new device (a recording in progress finishes on the old one; the next open uses the new).
+    if (!this.mic || this.recording || this.armed || this.state === 'idle') return;
+    const old = this.mic; this.mic = null; this.micLive = false;
+    try { old.stop(); } catch { /* gone */ }
+    this.retrying = true;
+    if (this.openMic()) { this.retrying = false; this.resetHf(); this.rewake(); this.showPill(); return; }
+    this.micGone = true;
+    this.d.out('Microphone lost (could not open it), retrying.');
+    this.retryMic(0);
+  }
+
+  private endKeyCapture(): void {
+    if (this.keyCaptureTimer) { clearTimeout(this.keyCaptureTimer); this.keyCaptureTimer = null; }
+    const cancel = this.keyCapture;
+    this.keyCapture = null;
+    try { cancel?.(); } catch { /* gone */ }
+  }
+
+  /** The next chord pressed becomes the hotkey: checked as `clawdcursor hotkey` checks it, saved, and in use at once. */
+  private changeHotkey(): void {
+    if (this.keyCapture) return;
+    if (!this.d.hook.capture || !this.d.hook.rebind) { this.say('Change the hotkey with `clawdcursor hotkey`.'); return; }
+    this.say('Press the new hotkey (Esc cancels).');
+    this.keyCapture = this.d.hook.capture(spec => { this.endKeyCapture(); this.hotkeyPressed(spec); this.refreshMenu(); });
+    this.keyCaptureTimer = setTimeout(() => { this.endKeyCapture(); this.say('Hotkey unchanged.'); this.refreshMenu(); }, HOTKEY_CAPTURE_MS);
+    this.keyCaptureTimer.unref?.();
+  }
+
+  private hotkeyPressed(spec: string | null): void {
+    if (spec === null) { this.say('Hotkey unchanged.'); return; }
+    const r = checkHotkey(spec, this.d.platform ?? process.platform);
+    if ('error' in r) { this.say(`That cannot be the hotkey: ${r.error}`); return; }
+    try { this.d.hook.rebind!(spec); } catch (e) { this.say(`That cannot be the hotkey: ${(e as Error).message}`); return; }
+    this.hotkeyLabel = r.ok;
+    this.d.menu!.save({ hotkey: spec });
+    this.say(`Hotkey: ${r.ok}.`);
   }
 
   /** Release the keyboard hook and the microphone, and kill the agent process. */
@@ -809,6 +1002,7 @@ export class VoiceSession {
     safely(() => this.clearArmTimer());
     if (this.postTimer) { clearTimeout(this.postTimer); this.postTimer = null; }
     if (this.micRetry) { clearTimeout(this.micRetry); this.micRetry = null; }
+    this.endKeyCapture();
     safely(() => this.mic?.stop()); this.mic = null;
     safely(() => this.d.hook.stop());
     this.queue = [];
