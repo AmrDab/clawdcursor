@@ -842,11 +842,15 @@ describe('hands-free: what it acts on', () => {
     expect(h.link.thread).toEqual(['You: open the invoice folder', 'On it.']);
   });
   it('talk that is not for realtime (a call, a song) goes dormant and is never sent', async () => {
-    const h = hands({ transcripts: ['and then she told me that she was never coming back to the city'] });
+    const h = hands({ transcripts: ['open the invoice folder', 'and then she told me that she was never coming back to the city'] });
     h.session.start();
     await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();                                   // the first utterance after the tap is for us
+    h.agent.settle({ ok: true, text: 'Opened it.' });
+    await tick(); await tick();
+    h.advance(60_000);
     await h.say();
-    expect(h.agent.sent).toEqual([]);
+    expect(h.agent.sent).toEqual(['open the invoice folder']);
     expect(h.link.pills.at(-1)).toBe('dormant');
     expect(h.lines.some(l => /Dormant \(that was not for me\)/.test(l))).toBe(true);
   });
@@ -1085,5 +1089,42 @@ describe('shutdown never fails halfway', () => {
     (r.agent as unknown as { close: () => void }).close = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };
     expect(() => r.session.shutdown()).not.toThrow();
     expect(r.hook.stopped).toBe(true);
+  });
+});
+
+describe('a tap or a wake addresses the next utterance', () => {
+  const chatter = 'Hey Ritan, uh can you open uh paint and draw a stick figure?';
+  it('tap, then anything: submitted without the gate, once', async () => {
+    const h = hands({ transcripts: [chatter, 'and then she told me that she was never coming back to the city'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    expect(h.agent.sent).toEqual([chatter]);
+    h.agent.settle({ ok: true, text: 'Drew it.' });
+    await tick(); await tick();
+    // the mark is spent: the next background speech is gated again (outside the follow-up window)
+    h.advance(60_000);
+    await h.say();
+    expect(h.agent.sent).toEqual([chatter]);
+    expect(h.link.pills.at(-1)).toBe('dormant');
+  });
+  it('a wake (the wake word), then an utterance: submitted', async () => {
+    const h = hands({ transcripts: [chatter] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1)); await h.tap();
+    h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    expect(h.agent.sent).toEqual([chatter]);
+  });
+  it('a follow-up after Done that is not an instruction still goes dormant', async () => {
+    const h = hands({ transcripts: ['open paint', 'and then she told me that she was never coming back to the city'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    h.agent.settle({ ok: true, text: 'Opened Paint.' });
+    await tick(); await tick();
+    await h.say();
+    expect(h.agent.sent).toEqual(['open paint']);
+    expect(h.link.pills.at(-1)).toBe('dormant');
   });
 });
