@@ -397,7 +397,7 @@ describe('the report receiver (POST /v1/report)', () => {
     runs: [{ t: '2026-12-17T10:00:00Z', request: 'open paint', ms: 61000, calls: [{ tool: 'window', ok: false, ms: 5, fail: 'NOT_FOUND' }], lesson: null }], lessons: ['I will open Paint with open_app.'] };
   const post = (body: unknown, headers: Record<string, string> = {}, url = 'https://telemetry.clawdcursor.com/v1/report') => {
     const text = typeof body === 'string' ? body : JSON.stringify(body);
-    return { url, method: 'POST', headers: new Headers(headers), arrayBuffer: async () => new TextEncoder().encode(text).buffer } as unknown as Request;
+    return { url, method: 'POST', headers: new Headers(headers), arrayBuffer: async () => new Uint8Array(Buffer.from(text)).buffer } as unknown as Request;
   };
   const dbWith = (n: number) => {
     const inserted: unknown[][] = [];
@@ -442,7 +442,7 @@ describe('the report receiver (POST /v1/report)', () => {
     expect((await worker.fetch(post(good, {}, 'https://telemetry.clawdcursor.com/v1/other'), dbWith(0).env)).status).toBe(404);
   });
   it('/v1/events is as before', async () => {
-    const req = { url: 'https://telemetry.clawdcursor.com/v1/events', method: 'POST', headers: new Headers(), arrayBuffer: async () => new TextEncoder().encode('[]').buffer } as unknown as Request;
+    const req = { url: 'https://telemetry.clawdcursor.com/v1/events', method: 'POST', headers: new Headers(), arrayBuffer: async () => new Uint8Array(Buffer.from('[]')).buffer } as unknown as Request;
     expect((await worker.fetch(req, {} as Env)).status).toBe(204);
   });
   it('the daily job deletes reports older than 90 days too', async () => {
