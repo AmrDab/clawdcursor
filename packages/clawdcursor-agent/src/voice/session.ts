@@ -39,6 +39,9 @@ export const WAKE_HEAD_SECONDS = 2;
 /** ... at most one such check this often, only for speech that follows this much quiet (a call starts after a pause; running talk does not), and only for speech of MIN_UTTERANCE_SECONDS or more. */
 export const WAKE_MIN_GAP_MS = 3000;
 export const WAKE_QUIET_MS = 400;
+/** An instant command refused because the person was using the computer is tried once more after this long. */
+export const INSTANT_RETRY_MS = 1500;
+const USER_BUSY = /USER_ACTIVE|the user is using the computer/i;
 /** One agent turn may take this long; then it is stopped and the person is told. */
 export const TURN_MAX_MS = 10 * 60_000;
 /** ...and a short remark within this long of the last answer may be about it. */
@@ -123,6 +126,7 @@ export interface SessionDeps {
   /** One line per dormant utterance for the trace file (CLAWD_WAKE_TRACE=1): the time and what the transcriber heard, matched or not. No audio. Without it nothing said while dormant is kept. */
   wakeTrace?: (line: string) => void;
   /** Overrides, for tests. */
+  instantRetryMs?: number;
   turnMaxMs?: number;
   micRetryMs?: number[];
   idleMs?: number;
@@ -607,7 +611,13 @@ export class VoiceSession {
     if (!cmd || !this.d.instant) return null;
     const started = this.clock();
     this.d.certainty?.reset();
-    const r = await runInstant(cmd, this.d.instant);
+    let r = await runInstant(cmd, this.d.instant);
+    // The person was using the mouse or keyboard (clawdcursor refuses to act on top of them): a moment later they have usually let go,
+    // and a second try is far cheaper than the agent's. Not while they hold the hotkey (they are talking), and only once.
+    if (!r.ok && USER_BUSY.test(r.text) && !this.closed) {
+      await new Promise<void>(res => { const t = setTimeout(res, this.d.instantRetryMs ?? INSTANT_RETRY_MS); t.unref?.(); });
+      if (!this.closed && !this.recording && !this.armed) r = await runInstant(cmd, this.d.instant);
+    }
     if (this.closed) return 'done';
     if (r.ok) { this.noteInstant(cmd.done); this.d.out(`Done in ${seconds(this.clock() - started)} (instant${this.sure() ? `, ${this.sure()}` : ''}): ${r.text}`); this.thread?.add('instant', r.text); this.lastDoneAt = this.clock(); return 'done'; }
     const why = lastLine(r.text);
