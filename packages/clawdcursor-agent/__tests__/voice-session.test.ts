@@ -1523,3 +1523,18 @@ describe('Stop while an instant command is working', () => {
     expect(r.agent.sent).toEqual(['draw a cat']);
   });
 });
+
+describe('the hotkey held in the middle of a hands-free utterance', () => {
+  it('sends the held speech once: the half-heard hands-free speech is dropped', async () => {
+    const h = hands({ transcripts: ['open paint'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    h.mics[0].onChunk!(loud(0.6));                         // the person starts talking hands-free ...
+    h.session.onKey('down'); h.advance(1000);              // ... and holds the key in the middle of it
+    h.mics[0].onChunk!(loud(1));
+    h.session.onKey('up'); await tick(); await tick(); await tick();
+    h.mics[0].onChunk!(quiet(1)); await tick(); await tick(); await tick();   // the pause that would have cut the old utterance
+    expect(h.agent.sent).toEqual(['open paint']);
+    expect(h.recognizer.transcribe).toHaveBeenCalledTimes(1);
+  });
+});

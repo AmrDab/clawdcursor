@@ -314,6 +314,7 @@ export class VoiceSession {
   private beginRecording(): void {
     if (this.recording) return;
     this.finishRelease();
+    this.resetHf();   // speech half-heard hands-free is dropped: the held key is the request now, it must not be sent a second time
     this.chunks = []; this.samples = 0;
     this.splitter = new ChunkSplitter(); this.texts = [];
     const lead = this.armed ? this.preroll : null;
