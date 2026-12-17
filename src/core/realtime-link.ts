@@ -100,10 +100,10 @@ export const bannerTarget: RealtimeTarget = {
   menu: m => { controlBanner.realtimeMenu(m); },
   async ask(message, choices) {
     if (pauseGate.current()) return null;   // one card at a time: another is up
-    const r = await pauseGate.requestWithReply({ message, choices });
-    // The pause card's own buttons are Resume and End task: Resume is the first choice (yes), End task or no answer is none.
-    if (r.outcome === 'resumed') return choices[0];
-    return r.outcome === 'replied' && r.choice !== undefined ? r.choice : null;
+    // The card is the plain pause card, Resume and End task (owner: no approve/deny buttons on the pill): Resume, or a spoken
+    // yes, is the first choice; End task, a spoken no, a typed reply or no answer is none.
+    const r = await pauseGate.requestWithReply({ message });
+    return r.outcome === 'resumed' ? choices[0] : null;
   },
   answer(id, a) {
     if (pauseGate.current()?.id !== id) return false;

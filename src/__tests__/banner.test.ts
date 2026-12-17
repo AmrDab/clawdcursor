@@ -765,6 +765,83 @@ describe('the pill\'s Pause and Resume', () => {
     expect(chosen).toEqual(['quit']);
   });
 
+  // Realtime's pill is its interface: if its process ends while realtime runs (and we did not end it), it is drawn again.
+  describe.runIf(process.platform === 'win32')('realtime: a pill that exits is drawn again', () => {
+    const realtime = () => {
+      controlBanner.pin();
+      controlBanner.realtimeMic('idle');
+      controlBanner.realtimeLines([{ t: 'You: hello' }, { t: 'Hi there', d: true }]);
+    };
+
+    it('a pill that exits is spawned again and gets MIC and LINES again', () => {
+      realtime();
+      expect(spawned).toHaveLength(1);
+      spawned[0].emit('exit', 1);                      // the process ended by itself, as after a crash
+      expect(spawned).toHaveLength(2);
+      expect(spawned[1].written).toContain('MIC idle');
+      expect(spawned[1].written.some(l => l.startsWith('LINES ') && l.includes('Hi there'))).toBe(true);
+      expect(controlBanner.isVisible()).toBe(true);
+    });
+
+    it('at most 3 in 60 s: the 4th exit stays down, and the next realtimeMic draws it again', () => {
+      realtime();
+      for (let i = 0; i < 3; i++) { spawned.at(-1)!.emit('exit', 1); vi.advanceTimersByTime(1000); }
+      expect(spawned).toHaveLength(4);
+      spawned.at(-1)!.emit('exit', 1);
+      expect(spawned).toHaveLength(4);                 // given up
+      expect(controlBanner.isVisible()).toBe(false);
+      controlBanner.realtimeMic('listening');          // finds no pill
+      expect(spawned).toHaveLength(5);
+      expect(spawned[4].written).toContain('MIC listening');
+    });
+
+    it('revives are counted per minute: exits a minute apart never run out', () => {
+      realtime();
+      for (let i = 0; i < 6; i++) { spawned.at(-1)!.emit('exit', 1); vi.advanceTimersByTime(61_000); }
+      expect(spawned).toHaveLength(7);
+    });
+
+    it('no respawn after our own ends: a pause card, a hide, unpin, and setEnabled(false)', () => {
+      realtime();
+      controlBanner.showPaused({ id: 1, message: 'Sign in', since: 0 }, () => {});   // killChildren, then the card
+      expect(spawned).toHaveLength(2);                 // the card only
+      expect(spawned[1].killed).toBe(false);
+      controlBanner.showRunning();                     // the card goes, the pinned pill is drawn again by design
+      const n = spawned.length;
+      expect(spawned[1].killed).toBe(true);
+      expect(spawned).toHaveLength(n);
+      controlBanner.unpin();
+      expect(spawned).toHaveLength(n);
+      expect(controlBanner.isVisible()).toBe(false);
+      controlBanner.pin();
+      const m = spawned.length;
+      controlBanner.setEnabled(false);
+      expect(spawned).toHaveLength(m);
+      expect(controlBanner.isVisible()).toBe(false);
+    });
+
+    it('no respawn after a forced hide', () => {
+      realtime();
+      (controlBanner as unknown as { forceHide(): void }).forceHide();
+      expect(spawned).toHaveLength(1);
+      expect(controlBanner.isVisible()).toBe(false);
+    });
+
+    it('no respawn when realtime is not on, or the banner is not pinned', () => {
+      controlBanner.pin();                             // no realtimeMic: an ordinary agent pill
+      spawned[0].emit('exit', 1);
+      expect(spawned).toHaveLength(1);
+      controlBanner.__resetForTests();
+      controlBanner.__setPlatformEnabledForTests(true);
+      controlBanner.pin();
+      controlBanner.realtimeMic('idle');
+      controlBanner.unpin();
+      controlBanner.realtimeMic('listening');          // not pinned: nothing to bring back
+      expect(spawned).toHaveLength(2);
+      expect(controlBanner.isVisible()).toBe(false);
+    });
+  });
+
   it.runIf(process.platform === 'win32')('the play button: LISTEN reaches realtime only while realtime runs', async () => {
     controlBanner.pin();
     let n = 0;

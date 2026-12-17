@@ -571,7 +571,23 @@ class ControlBanner {
     // that was framed for it is let go (the next act frames its window again).
     if (state !== 'working' && state !== 'transcribing') this.setWorkingWindow(undefined);
     if (first) this.pin();
+    else if (!this.child) { this.respawnTimes = []; this.respawnGaveUp = false; this.revivePill('mic'); }   // a pill that is gone while realtime runs: draw it again
     if (!this.paused) send(this.child, `MIC ${state}`);
+  }
+
+  // The pill is realtime's interface: if its process exits while realtime runs (and we did not end it), it is drawn again.
+  // Every self-made end (killChildren, forceHide, unpin, setEnabled(false)) clears this.child first, so the 'exit' handler
+  // sees a child that is no longer current and never gets here. At most 3 in 60 s: a pill that cannot stay up is not respawned in a loop.
+  private respawnTimes: number[] = [];
+  private respawnGaveUp = false;
+  private revivePill(reason: string): void {
+    if (!this.rtMic || !this.pinned || !this.enabled || this.paused || this.child || this.respawnGaveUp) return;
+    const now = Date.now();
+    this.respawnTimes = this.respawnTimes.filter(t => now - t < 60_000);
+    if (this.respawnTimes.length >= 3) { this.respawnGaveUp = true; logger.warn('banner.respawn_giveup', { reason }); return; }
+    this.respawnTimes.push(now);
+    logger.info('banner.respawn', { reason });
+    this.show();   // spawnPill sends MIC, LINES and MENU again
   }
   /** The microphone level, 0..1, about ten times a second while listening. */
   realtimeLevel(v: number): void {
@@ -865,7 +881,7 @@ class ControlBanner {
       if (this.child !== child) return;
       this.child = null;
       if (hosted && !spoke && Date.now() - started < HOST_PILL_START_MS) this.builtInPill('the command exited at once');
-      else { this.killOutline(); this.killGlow(); }
+      else { this.killOutline(); this.killGlow(); this.revivePill('exit'); }
     });
   }
 
@@ -1009,6 +1025,7 @@ class ControlBanner {
     this.turnLabel = null;
     this.hostPillOff = false;
     this.rtMic = ''; this.rtLines = ''; this.rtMenu = ''; this.rtMenuIds = new Set(); this.onChoose = undefined; this.onHeld = undefined; this.onListen = undefined;
+    this.respawnTimes = []; this.respawnGaveUp = false;
   }
 }
 
