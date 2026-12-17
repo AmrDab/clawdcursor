@@ -84,14 +84,14 @@ describe('realtime/ask: a card of realtime\'s own', () => {
     }
     expect(handleRealtimeNotification(note('ask', { ref: 1, message: 'Q?', choices: ['A', 'B'] }), TOKEN, target())).toBe(false);
   });
-  it('the real target puts a card on the pause gate and returns the clicked choice; a card already up means none', async () => {
+  it('the real target puts the plain Resume / End task card on the pause gate: Resume is the first choice, anything else none', async () => {
     const { bannerTarget } = await import('../core/realtime-link');
-    const spy = vi.spyOn(pauseGate, 'requestWithReply').mockResolvedValue({ outcome: 'replied', choice: 'Cancel' });
-    expect(await bannerTarget.ask!('Q?', ['Send', 'Cancel'])).toBe('Cancel');
-    expect(spy).toHaveBeenCalledWith({ message: 'Q?', choices: ['Send', 'Cancel'] });
-    spy.mockResolvedValue({ outcome: 'resumed' });
+    const spy = vi.spyOn(pauseGate, 'requestWithReply').mockResolvedValue({ outcome: 'resumed' });
     expect(await bannerTarget.ask!('Q?', ['Send', 'Cancel'])).toBe('Send');   // the card's Resume button
+    expect(spy).toHaveBeenCalledWith({ message: 'Q?' });                      // no choice buttons: no approve/deny on the pill
     spy.mockResolvedValue({ outcome: 'ended' });
+    expect(await bannerTarget.ask!('Q?', ['Send', 'Cancel'])).toBeNull();
+    spy.mockResolvedValue({ outcome: 'replied', reply: 'later' });
     expect(await bannerTarget.ask!('Q?', ['Send', 'Cancel'])).toBeNull();
     spy.mockRestore();
   });
