@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { matchInstant, matchMedia } from '../src/voice/instant';
-import { isInstruction, matchCard, saidWakePhrase, startsMedia, stripWake } from '../src/voice/gate';
+import { isInstruction, matchCard, isLoneWord, saidWakePhrase, startsMedia, stripWake } from '../src/voice/gate';
 import { Thread } from '../src/voice/thread';
 import type { CardInfo } from '../src/voice/link';
 
@@ -154,4 +154,9 @@ describe('Thread: the last three lines, the older ones dimmed, fading', () => {
 describe('saidWakePhrase: the transcriber\'s second opinion on a wake-word hit', () => {
   it.each(['hey realtime', 'Hey, real time.', 'in real time', 'Real time,', 'okay realtime', 'a real time', 'hey ritan', 'Hey, Rye-tan!', 'hey reel time', 'so, hey realtime open paint'])('%s', t => expect(saidWakePhrase(t)).toBe(true));
   it.each(['the market is slow', 'hey there', 'I will be ready in a minute', 'hey rita', '', 'a certain tan'])('not: %s', t => expect(saidWakePhrase(t)).toBe(false));
+});
+
+describe('isLoneWord', () => {
+  it.each(['Okay.', 'um', 'Yes', 'no!', 'Yeah,', 'hmm...', 'thank you', 'So'])('%s', t => expect(isLoneWord(t)).toBe(true));
+  it.each(['open paint', 'okay open paint', 'yes please do', 'what time is it', 'um okay', ''])('not: %s', t => expect(isLoneWord(t)).toBe(false));
 });

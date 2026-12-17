@@ -1447,3 +1447,27 @@ describe('the wake word is confirmed by the transcriber on the last 2.5 seconds'
     expect(h.link.pills.at(-1)).toBe('listening');
   });
 });
+
+describe('a lone filler or yes/no right after a tap or a wake', () => {
+  it('is ignored: the mic stays open, the next utterance is still taken as addressed', async () => {
+    const h = hands({ transcripts: ['okay', 'yes', 'and then she told me that she was never coming back to the city'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    await h.say();
+    expect(h.agent.sent).toEqual([]);
+    expect(h.link.pills.at(-1)).toBe('listening');
+    await h.say();
+    expect(h.agent.sent).toEqual(['and then she told me that she was never coming back to the city']);   // still addressed: no gate
+  });
+  it('not addressed (the mic was already open and nobody called it): it goes dormant, as before', async () => {
+    const h = hands({ transcripts: ['open paint', 'okay'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    h.agent.settle({ ok: true, text: 'Opened.' });
+    await tick(); await tick();
+    await h.say();
+    expect(h.agent.sent).toEqual(['open paint']);
+  });
+});

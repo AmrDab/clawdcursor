@@ -11,7 +11,7 @@ import * as path from 'path';
 import type { VoiceAgent } from './agent';
 import { SAMPLE_RATE, type Hook, type Mic, type Recognizer } from './engine';
 import type { HotkeyEvent } from './hotkey';
-import { describeAnswer, isInstruction, matchCard, startsMedia, saidWakePhrase, stripWake } from './gate';
+import { describeAnswer, isInstruction, isLoneWord, matchCard, startsMedia, saidWakePhrase, stripWake } from './gate';
 import { matchInstant, matchMedia, type InstantCommand } from './instant';
 import type { CardInfo, Link, PillState } from './link';
 import { Thread } from './thread';
@@ -398,6 +398,8 @@ export class VoiceSession {
     if (!text) { if (woke.woke) this.thread?.add('ack', 'Listening.'); this.showPill(); return; }
     if (isStopWord(text)) { this.abortAll('Stopped.'); return; }
     if (this.card) { this.answerCard(text, source === 'ptt'); return; }
+    // The mic was opened for realtime (a tap, a wake) and a lone "okay" or "yes" came first: not a request. Keep listening, still addressed.
+    if (source === 'hf' && this.addressed && isLoneWord(text)) { this.showPill(); return; }
     const addressed = source === 'hf' && this.addressed;
     if (source === 'hf') this.addressed = false;   // for this one utterance only
     if (source === 'hf' && !woke.woke && !addressed && !isInstruction(text, { followUp: this.running || this.clock() - this.lastDoneAt < (this.d.followMs ?? FOLLOW_MS) })) {

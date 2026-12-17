@@ -26,6 +26,12 @@ export function saidWakePhrase(text: string): boolean {
   return /\b(?:(?:hey|hay|hi|okay|ok|a)[\s,.!-]+)?(?:in[\s-]+)?(?:real|reel|rio)[\s-]?(?:time|tine|tyme|thyme)\b|\b(?:hey|hay|hi|okay|ok|a)[\s,.!-]+(?:ri|rye|rai|ray|re)[\s-]?(?:tan|ten|tin|tun)\b|\b(?:hey|hay|hi|ok|okay)[\s,.!-]+(?:realty|reality|realtor)\b/i.test(text);
 }
 
+/** One filler, or one yes or no, and nothing else: what a person says to themselves, or to someone else, after the mic opened for them. */
+const LONE = new Set(['um', 'umm', 'uh', 'uhh', 'uhm', 'erm', 'hmm', 'mm', 'mhm', 'ah', 'oh', 'huh', 'okay', 'ok', 'so', 'well', 'right', 'alright', 'great', 'now', 'hey', 'hi', 'yes', 'yeah', 'yep', 'yup', 'no', 'nope', 'sure', 'thanks', 'thank you']);
+export function isLoneWord(text: string): boolean {
+  return LONE.has(text.toLowerCase().replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim());
+}
+
 /** Verbs that start an instruction. */
 const IMPERATIVES = new Set([
   'open', 'close', 'launch', 'start', 'quit', 'exit', 'switch', 'focus', 'minimize', 'maximize', 'show', 'hide', 'go', 'navigate', 'scroll',
