@@ -83,6 +83,7 @@ export interface SessionDeps {
   /** The wake model is installed: realtime starts dormant (mic open, wake word only) and returns to dormant after a request. */
   startDormant?: boolean;
   /** Overrides, for tests. */
+  micRetryMs?: number[];
   idleMs?: number;
   followMs?: number;
   postRollMs?: number;
@@ -186,13 +187,14 @@ export class VoiceSession {
   /** Start the microphone; false (and a message) when it cannot be opened. */
   private openMic(): boolean {
     if (this.mic) return true;   // hands-free keeps it open: the hotkey uses the same one
-    const mic = this.d.newMic();
     try {
+      const mic = this.d.newMic();
+      mic.onLost = why => this.micLost(mic, why);
       mic.start(c => this.onAudio(c));
       this.mic = mic;
       return true;
     } catch (e) {
-      this.d.out(`Cannot open the microphone: ${(e as Error).message}`);
+      if (!this.retrying) this.d.out(`Cannot open the microphone: ${(e as Error).message}`);
       return false;
     }
   }
@@ -203,6 +205,41 @@ export class VoiceSession {
     this.mic?.stop(); this.mic = null;
     this.micLive = false;
     this.showPill();
+  }
+
+  // ── a dead microphone (unplugged, or taken by another app): dropped and reopened with a growing wait ──
+
+  private micRetry: ReturnType<typeof setTimeout> | null = null;
+  private retrying = false;
+
+  private micLost(m: Mic, why: string): void {
+    if (this.mic !== m || this.closed) return;
+    try { m.stop(); } catch { /* gone */ }
+    this.mic = null; this.micLive = false; this.armed = false; this.clearArmTimer();
+    if (this.recording) { this.recording = false; this.chunks = []; this.samples = 0; }
+    this.resetHf();
+    this.showPill();
+    if (this.state === 'idle') return;   // nothing needs it until the next hold
+    this.retrying = true;
+    this.d.out(`Microphone lost (${why}), retrying.`);
+    this.thread?.add('ack', 'Microphone lost, retrying');
+    this.retryMic(0);
+  }
+
+  private retryMic(attempt: number): void {
+    const waits = this.d.micRetryMs ?? [1000, 2000, 5000, 10000, 30000];
+    this.micRetry = setTimeout(() => {
+      this.micRetry = null;
+      if (this.closed || this.mic || this.state === 'idle') { this.retrying = false; return; }
+      if (this.openMic()) {
+        this.retrying = false;
+        this.d.out('Microphone is back.');
+        this.thread?.add('ack', 'Microphone is back');
+        this.wake?.reset();
+        this.showPill();
+      } else this.retryMic(attempt + 1);
+    }, waits[Math.min(attempt, waits.length - 1)]);
+    this.micRetry.unref?.();
   }
 
   private onAudio(c: Float32Array): void {
@@ -675,6 +712,7 @@ export class VoiceSession {
     const safely = (fn: () => void): void => { try { fn(); } catch { /* shutting down */ } };
     safely(() => this.clearArmTimer());
     if (this.postTimer) { clearTimeout(this.postTimer); this.postTimer = null; }
+    if (this.micRetry) { clearTimeout(this.micRetry); this.micRetry = null; }
     safely(() => this.mic?.stop()); this.mic = null;
     safely(() => this.d.hook.stop());
     this.queue = [];

@@ -13,7 +13,12 @@ import { depsDir } from './setup';
 export const SAMPLE_RATE = 16000;
 
 /** One recording: start() delivers 16 kHz mono float samples until stop(). */
-export interface Mic { start(onChunk: (samples: Float32Array) => void): void; stop(): void }
+export interface Mic {
+  start(onChunk: (samples: Float32Array) => void): void;
+  stop(): void;
+  /** Set by the caller: the stream died (an error, or it ended) without stop() being called: unplugged, or taken by another app. */
+  onLost?: (why: string) => void;
+}
 export interface Hook { start(onEvent: (ev: HotkeyEvent) => void): void; stop(): void }
 /** 16 kHz mono samples -> the text spoken in them; '' when the voice detector finds no speech. */
 export interface Recognizer { transcribe(samples: Float32Array): Promise<string> }
@@ -47,14 +52,20 @@ export function createMicFactory(req: Requirer): () => Mic {
   const { Microphone } = req('decibri') as DecibriModule;
   return () => {
     let stream: MicStream | null = null;
-    return {
+    let stopped = false;
+    const mic: Mic = {
       start(onChunk) {
         stream = new Microphone({ sampleRate: SAMPLE_RATE, channels: 1, dtype: 'float32' });
+        const mine = stream;
+        const lost = (why: string) => { if (stopped || stream !== mine) return; stream = null; mic.onLost?.(why); };
         stream.on('data', (b: Buffer) => onChunk(floatsOf(b)));
-        stream.on('error', (e: Error) => process.stderr.write(`microphone: ${e.message}\n`));
+        stream.on('error', (e: Error) => { process.stderr.write(`microphone: ${e.message}\n`); lost(e.message); });
+        stream.on('end', () => lost('the microphone stream ended'));
+        stream.on('close', () => lost('the microphone stream closed'));
       },
-      stop() { try { stream?.stop(); } catch { /* already stopped */ } stream = null; },
+      stop() { stopped = true; try { stream?.stop(); } catch { /* already stopped */ } stream = null; },
     };
+    return mic;
   };
 }
 

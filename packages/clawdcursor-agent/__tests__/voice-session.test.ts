@@ -47,7 +47,7 @@ function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolC
   const hook: Hook & { stopped: boolean } = { stopped: false, start() { /* the test calls onKey */ }, stop() { this.stopped = true; } };
   const recognizer = { transcribe: vi.fn(async () => heard.shift() ?? '') };
   const session = new VoiceSession({ postRollMs: 0,
-    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, makeWake: opts.makeWake, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, followMs: opts.followMs, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
+    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, makeWake: opts.makeWake, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, micRetryMs: opts.micRetryMs, followMs: opts.followMs, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
     saveAudio: opts.saveAudio, now: () => new Date('2026-12-15T12:00:00Z'),
   });
   /** hold, speak `s` seconds, release */
@@ -1301,5 +1301,45 @@ describe('stop ends an open card and what waits on it', () => {
     h.link.onCard!(card);
     h.session.pillStop();
     expect(h.link.answers).toEqual([[11, { end: true }]]);
+  });
+});
+
+describe('a dead microphone is reopened', () => {
+  it('lost while listening: said once, retried with a wait, and said when it is back', async () => {
+    const link = new FakeLink();
+    let fail = 0;
+    const r = rig({ link, startDormant: true, makeWake: () => ({ accept: () => false, reset() {} }) as unknown as WakeWord, micRetryMs: [10, 20] } as never);
+    // the rig opens FakeMics; make the second and third open fail
+    r.session.start();
+    expect(r.mics).toHaveLength(1);
+    (r.mics[0] as unknown as { onLost?: (w: string) => void }).onLost?.('device unplugged');
+    expect(r.lines.filter(l => /Microphone lost \(device unplugged\), retrying\./.test(l))).toHaveLength(1);
+    expect(link.thread).toContain('Microphone lost, retrying');
+    await new Promise(res => setTimeout(res, 60));
+    expect(r.mics).toHaveLength(2);                                  // reopened
+    expect(r.lines).toContain('Microphone is back.');
+    expect(link.thread).toContain('Microphone is back');
+    expect(r.lines.filter(l => /Cannot open/.test(l))).toEqual([]);
+    expect(fail).toBe(0);
+  });
+  it('keeps retrying while it cannot open, quietly', async () => {
+    const link = new FakeLink();
+    const r = rig({ link, startDormant: true, makeWake: () => ({ accept: () => false, reset() {} }) as unknown as WakeWord, micRetryMs: [5, 5] } as never);
+    r.session.start();
+    const realNew = (r.session as unknown as { d: { newMic: () => unknown } }).d;
+    let n = 0;
+    const orig = realNew.newMic;
+    realNew.newMic = () => { if (n++ < 2) throw new Error('busy'); return (orig as () => unknown)(); };
+    (r.mics[0] as unknown as { onLost?: (w: string) => void }).onLost?.('taken');
+    await new Promise(res => setTimeout(res, 80));
+    expect(r.lines).toContain('Microphone is back.');
+    expect(r.lines.filter(l => /Cannot open/.test(l))).toEqual([]);
+  });
+  it('lost while idle (no hands-free): nothing to retry until the next hold', () => {
+    const r = rig({ link: new FakeLink() });
+    r.session.start();
+    r.session.onKey('arm');
+    (r.mics[0] as unknown as { onLost?: (w: string) => void }).onLost?.('x');
+    expect(r.lines.filter(l => /Microphone lost/.test(l))).toEqual([]);
   });
 });
