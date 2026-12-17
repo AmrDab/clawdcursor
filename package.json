@@ -40,6 +40,7 @@
     "scripts/postinstall-native.js",
     "scripts/sync-version.ts",
     "scripts/*.ps1",
+    "scripts/THIRD_PARTY_NOTICES.md",
     "scripts/mac/",
     "scripts/linux/",
     "native/build.sh",

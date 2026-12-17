@@ -548,7 +548,7 @@ describe('the indicator has two modes', () => {
     const ps = readFileSync(join(__dirname, '..', '..', 'scripts', 'banner.ps1'), 'utf8');
     expect(ps).toContain('new System.Text.UTF8Encoding(false)');   // "·" and "—" came out as box-drawing characters
     expect(ps).toContain("MeasureText('running in background', $activity.Font)");
-    expect(ps).toContain('$x += $track.Width + 6');                 // never the text's width
+    expect(ps).toContain('$colW = [Math]::Max($colW, $track.Width)');   // never the text's width
     expect(ps).toContain('if ($x -le -$script:loop) { $x += $script:loop }');
     expect(ps).toContain('$form.add_ActivityChanged([Action[string]]{');
     expect(ps).toContain("if ($null -eq $script:mic -or $script:mic -eq 'working') { Set-Activity $t; Update-Layout }");   // realtime: only while it works
@@ -562,7 +562,9 @@ describe('the indicator has two modes', () => {
     expect(ps).toContain("say 'hey realtime'");
     expect(ps).toContain('$script:mic = $null');                              // no MIC line: exactly the old pill
     expect(ps).toContain('Select-Object -Last 3');                            // the thread shows three lines
-    expect(ps).toContain('public class MicIcon : Control');
+    expect(ps).toContain('public class Orb : Control');                       // the orb shows the mic's state
+    for (const st of ['breathing', 'listening', 'searching', 'working']) expect(ps).toContain(`$dot.State = '${st}'`);
+    expect(ps).not.toContain('MicIcon');
   });
 
   it('the card: Resume or a choice with text in the box sends the text too (Windows: Send-Click run for real; macOS: source)', () => {
@@ -756,8 +758,7 @@ describe('the pill\'s Pause and Resume', () => {
     expect(ps).toMatch(/line\.StartsWith\("ORB "\)/);
     expect(ps).toMatch(/\$form\.add_OrbChanged\(\[Action\[string\]\]\{ param\(\$s\) \$dot\.State = \$s \}\)/);
     expect(ps).toMatch(/\$dot\.State\s+= 'listening'/);
-    expect(ps).toMatch(/if \(state == "listening"\) Wave\(t\); else Orbit\(t\);/);
-    expect(ps).toMatch(/double t = state == "paused" \? frozen : Now\(\);/);
+    expect(ps).toMatch(/OrbEngine\.Frame\(mode, 20, frozen \? frozenT : Now\(\)\)/);   // the library's geometry; paused = the frame stops
     const swift = read('mac', 'overlay.swift');
     expect(swift).toMatch(/line\.hasPrefix\("ORB "\)/);
     expect(swift).toMatch(/dot\.state = "listening"/);
@@ -864,10 +865,32 @@ describe('the full-screen glow is the foreground-mode drawer only', () => {
     expect((ps.match(/\$form\.KeepOnTop\(\)/g) ?? []).length).toBe(2);   // the running and the paused timer
     // Dragging: by hand with the mouse, on the body only; the position is kept, on screen, instead of top-centre.
     expect(ps).toContain('function Enable-Drag(');
-    expect(ps).toContain('foreach ($c in @($form, $dot, $micIcon, $brand, $track, $activity, $elapsed)) { Enable-Drag $c }');
+    expect(ps).toContain('foreach ($c in @($form, $dot, $status, $brand, $track, $activity, $elapsed, $hair)) { Enable-Drag $c }');
     expect(ps).toContain('foreach ($c in @($form, $dot, $title, $msg)) { Enable-Drag $c }');
     expect(ps).not.toMatch(/Enable-Drag \$(stop|yes|no|send|reply)/);
     expect(ps).toContain('if ($script:userPos) { $at = Get-OnScreen $script:userPos $f }');
+  });
+
+  it('the Windows pill is high definition: per-monitor-v2 DPI before any window, sizes through Px, a smooth layered backdrop under it', () => {
+    const ps = read('scripts', 'banner.ps1');
+    // DPI: set for the thread before the form exists (as edge-glow.ps1 does), re-read when the monitor changes.
+    expect(ps).toContain('SetThreadDpiAwarenessContext(new IntPtr(-4))');
+    expect(ps.indexOf('[NoActivateBannerForm]::EnableDpiAwareness()')).toBeLessThan(ps.indexOf('$form = New-Object NoActivateBannerForm'));
+    expect(ps).toContain('m.Msg == 0x02E0');   // WM_DPICHANGED
+    expect(ps).toContain('function Px(');
+    expect(ps).toContain('GraphicsUnit]::Pixel');
+    // The backdrop: layered + click-through + tool window + never activating, out of captures, 32-bit premultiplied.
+    for (const style of ['0x00080000', '0x00000020', '0x08000000', '0x00000080']) expect(ps).toContain(`p.ExStyle |= ${style}`);
+    expect(ps).toContain('public class PillBackdrop : Form');
+    expect(ps).toContain('PixelFormat.Format32bppPArgb');
+    expect(ps).toContain('UpdateLayeredWindow(hwnd, IntPtr.Zero, ref dst');
+    expect(ps).toContain('SetWindowPos(hwnd, above, 0, 0, 0, 0, 0x13)');   // directly under the pill, never activating
+    expect(ps.match(/SetWindowDisplayAffinity\(Handle, 0x11\)/g)).toHaveLength(2);   // the pill and its backdrop
+    // The pill keeps a region, inset so its jagged edge lies over the backdrop's fill.
+    expect(ps).toContain('$inset = [Math]::Max(1, [int][Math]::Ceiling(1.5 * $script:scale))');
+    // No running light around the edge; the orb animates at about 30 fps, only while it is on screen.
+    expect(ps).toContain('tick.Interval = 33;');
+    expect(ps).toContain('if (Visible) tick.Start(); else tick.Stop();');
   });
 
   it('the Windows outline is click-through, never activates, and stays out of captures', () => {

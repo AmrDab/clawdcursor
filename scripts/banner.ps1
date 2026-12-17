@@ -15,9 +15,10 @@
 #   - Parent kills this process to hide the banner.
 #   - stdin: "HIDE <ms>" steps aside for an agent's click; "ACTIVITY <text>" replaces
 #     the activity text (the first one comes in CLAWD_BANNER_ACTIVITY); "HELD ON" / "HELD OFF"
-#     swaps the Pause button for Resume and back; "ORB working|paused" sets the orb's state (class Orb).
-#     "MIC idle|listening|transcribing|working|dormant" (clawdcursor realtime) sets what the pill shows: a mic in place of the
-#     orb with "LEVEL <0..1>" bars while it listens, "LINES <json [{t,d}]>" the thread under the pill (class MicIcon).
+#     swaps the Pause button for Resume and back; "ORB working|paused|listening" sets the orb's state (class Orb).
+#     "MIC idle|listening|transcribing|working|dormant" (clawdcursor realtime) sets what the pill shows: the orb's state (breathing,
+#     the listening wave with a blue glow that follows "LEVEL <0..1>", searching, working, breathing dimmer), the status dot and
+#     the text; "LINES <json [{t,d}]>" is the thread inside the same panel, under a hairline.
 #   - Pause → prints "BANNER_PAUSE": the parent holds every act of the agent's until
 #     Resume → "BANNER_RESUME" (src/core/control.ts). The pill stays up either way.
 #   - PAUSED mode (env CLAWD_BANNER_MODE=paused, set by src/core/pause-gate.ts
@@ -33,6 +34,10 @@
 #     BANNER_CHOICE <index> (only the index; the parent maps it to the text). CLAWD_BANNER_INPUT (JSON
 #     {placeholder, multiline}) puts a text box on the card (Send / Enter sends as BANNER_REPLY, "Something else"
 #     is then not needed). Both unset = the plain prompt above.
+#
+# High definition: the pill is per-monitor-v2 DPI aware (sharp on a scaled display; every size goes through Px and is drawn
+# again when the monitor's scale changes), and its smooth rounded edge, hairline and shadow are a layered, click-through
+# backdrop window under it (class PillBackdrop; the pill's own window region is inset 1.5 DIP). Both are out of every capture.
 #
 # CRITICAL: the window must NEVER steal focus — it appears WHILE the agent is
 # typing/clicking, and an activating window would redirect those keystrokes
@@ -53,12 +58,16 @@
 # COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 # OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
 Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
 using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -71,13 +80,44 @@ public class NoActivateBannerForm : Form {
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hWnd, uint cmd);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(PT pt, uint flags);
+    [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint x, out uint y);
+    [StructLayout(LayoutKind.Sequential)] struct PT { public int X, Y; }
+    // Per-monitor-v2, for this thread, BEFORE any window exists (as edge-glow.ps1 does): Windows then draws the pill at the
+    // screen's real pixels. A process that is not DPI-aware is bitmap-stretched on a scaled display, and its text is blurry.
+    public static void EnableDpiAwareness() { try { SetThreadDpiAwarenessContext(new IntPtr(-4)); } catch { } }
+    // The scale (dpi) of the monitor at a point of the virtual screen (physical pixels); 96 when it cannot be read.
+    public static int DpiAt(int x, int y) {
+        try {
+            PT p; p.X = x; p.Y = y;
+            uint dx, dy;
+            if (GetDpiForMonitor(MonitorFromPoint(p, 2), 0, out dx, out dy) == 0 && dx > 0) return (int)dx;   // MONITOR_DEFAULTTONEAREST, MDT_EFFECTIVE_DPI
+        } catch { }
+        return 96;
+    }
+    // The smooth panel behind the pill: its rounded edge, hairline and shadow (class PillBackdrop). The pill itself keeps a
+    // window region, inset by a pixel or two, so its jagged edge lies over the backdrop's fill of the same colour.
+    public PillBackdrop Back = new PillBackdrop();
+    public int Radius = 22;      // the panel's corner radius, in pixels
+    public double PxScale = 1.0;   // dpi / 96
+    public void SyncBack() {
+        if (Back == null || !IsHandleCreated) return;
+        try { Back.Place(Bounds, Radius, PxScale, Handle, Visible); } catch { }
+    }
+    protected override void OnLocationChanged(EventArgs e) { base.OnLocationChanged(e); SyncBack(); }
+    protected override void OnSizeChanged(EventArgs e) { base.OnSizeChanged(e); SyncBack(); }
+    protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); SyncBack(); }
+    protected override void OnFormClosed(FormClosedEventArgs e) { base.OnFormClosed(e); if (Back != null) { Back.Close(); Back.Dispose(); Back = null; } }
     // Another topmost window (or one shown later) can cover the pill: when any visible window is above it, put it back on
     // top - never activating it (SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE), so focus and the reply box are untouched.
     public void KeepOnTop() {
         if (!IsHandleCreated || !Visible) return;
         for (IntPtr w = GetWindow(Handle, 3); w != IntPtr.Zero; w = GetWindow(w, 3)) {   // GW_HWNDPREV
-            if (IsWindowVisible(w)) { SetWindowPos(Handle, (IntPtr)(-1), 0, 0, 0, 0, 0x13); return; }   // HWND_TOPMOST
+            if (IsWindowVisible(w)) { SetWindowPos(Handle, (IntPtr)(-1), 0, 0, 0, 0, 0x13); SyncBack(); return; }   // HWND_TOPMOST
         }
+        // Nothing above it: the backdrop still belongs directly under the pill.
+        if (Back != null && Back.IsHandleCreated && GetWindow(Handle, 2) != Back.Handle) SyncBack();   // GW_HWNDNEXT
     }
     // The pill is for the person at the screen, never part of what the agent sees: WDA_EXCLUDEFROMCAPTURE (0x11) leaves
     // it out of every screenshot and OCR capture (Windows 10 2004+; older Windows ignores it). It sat over the app's own
@@ -88,10 +128,16 @@ public class NoActivateBannerForm : Form {
     }
     // Set while the user types an answer ("Something else"): the pill may then take the keyboard.
     public bool AllowActivate = false;
+    // The monitor's scale changed (the pill moved to another screen, or the user changed it): "PillDpiChanged <dpi>" on the UI thread.
+    public event Action<int> PillDpiChanged;
     // A click must not activate the pill either: answer WM_MOUSEACTIVATE with
     // MA_NOACTIVATE (the click is still delivered).
     protected override void WndProc(ref Message m) {
         if (m.Msg == 0x0021 && !AllowActivate) { m.Result = (IntPtr)3; return; } // WM_MOUSEACTIVATE -> MA_NOACTIVATE
+        if (m.Msg == 0x02E0 && PillDpiChanged != null) {   // WM_DPICHANGED
+            int dpi = (int)(m.WParam.ToInt64() & 0xFFFF);
+            try { BeginInvoke((Action)(() => PillDpiChanged(dpi))); } catch { }
+        }
         base.WndProc(ref m);
     }
     // stdin carries "HIDE <ms>" from the parent just before an agent's click: the pill steps aside so the click reaches
@@ -177,267 +223,585 @@ public class NoActivateBannerForm : Form {
     }
 }
 
-// The running pill's orb (#392), in place of the blinking dot. A PORT of Thinking Orbs by Jakub Antalik
-// (libraries.dev, github.com/Jakubantalik/Libraries.dev, packages/thinking-orbs, MIT License, Copyright (c) 2026 Jakub
-// Antalik; the notice is in full at the top of this file): its default state, "working", at its
-// 20 px size - particles running on tilted orbits around a slowly turning dotted sphere, in amber on the dark pill
-// (the library's tint: its ink ramp on #f59e0b instead of white).
-// The numbers are the library's (spec/orbs-spec.json, src/engine/orbits.ts and core.ts):
-//   orbits   3 (12 x the 20 px preset's count .238), each a tilted circle of radius R(.45 + .52 h1), R = .82 x 10 px,
-//            its plane and speed (.25 + .55 h3, either way) from hashD(orbit, 1.7 / 5.2 / 8.9)
-//   ghosts   10 dots along each orbit (40 x .238), radius .9 x 2.4, ink .72, alpha .5 (.4 + .6 depth)
-//   workers  3 particles on each, radius (1.2 + 1.6 depth) x 2.4, ink .3 - .22 depth
-//   radii    x (20 / 300)^.6, never under .3 px; drawn far to near; on a dark ground the colour is the tint x (1 - ink)
-//   clock    t = seconds x 3.9 (the preset's speed); the sphere turns .12 t, tilted .3
-//   still    with animations off (SPI_GETCLIENTAREAANIMATION): the one frame at t = .6
-// This control only is drawn again, about 10 times a second (#414: fewer wake-ups for the pill; a particle moves two or
-// three pixels a frame).
-// Its State is the library's too (owner, 2026-11-18: the orb changes when the agent is paused or waits for the user):
-//   working    the orbits above, amber: the agent is at work
-//   paused     the library's `paused`: the frame stops where it was, in the pill's grey (the user paused it or took over)
-//   listening  the library's "listening" state (mode wave, src/engine/lattice.ts frameWave) in the pause's blue: the
-//              agent waits for the user (the pause card). At 20 px: rings 15 and lonDensity 40 x sqrt(.105) = 5 and 13,
-//              radii x 1.6, speed 3.998; a sphere of dotted rings that a two-tempo wave swells, turning .18 t, tilted .38.
+// The smooth panel under the pill: a click-through, layered window (UpdateLayeredWindow, 32-bit premultiplied ARGB) that
+// draws the anti-aliased rounded panel, its 1 px hairline and a soft shadow, which a window region cannot (its edge is
+// jagged and it casts no shadow). Never activates, out of every capture like the pill, and sits directly under it in the
+// z-order. Drawn again only for a new size, radius or scale; moving the pill only moves this window.
+public class PillBackdrop : Form {
+    [StructLayout(LayoutKind.Sequential)] struct POINT { public int x, y; public POINT(int a, int b) { x = a; y = b; } }
+    [StructLayout(LayoutKind.Sequential)] struct SIZE { public int cx, cy; public SIZE(int a, int b) { cx = a; cy = b; } }
+    [StructLayout(LayoutKind.Sequential, Pack = 1)] struct BLENDFUNCTION { public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat; }
+    [StructLayout(LayoutKind.Sequential)] struct BITMAPINFOHEADER {
+        public int biSize, biWidth, biHeight; public short biPlanes, biBitCount;
+        public int biCompression, biSizeImage, biXPelsPerMeter, biYPelsPerMeter, biClrUsed, biClrImportant;
+    }
+    [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint affinity);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int cmd);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize,
+        IntPtr hdcSrc, ref POINT pptSrc, int crKey, ref BLENDFUNCTION pblend, int dwFlags);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hWnd, IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFOHEADER bmi, uint usage, out IntPtr bits, IntPtr section, uint offset);
+
+    public PillBackdrop() {
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+    }
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override CreateParams CreateParams {
+        get {
+            CreateParams p = base.CreateParams;
+            p.ExStyle |= 0x00080000;   // WS_EX_LAYERED
+            p.ExStyle |= 0x00000020;   // WS_EX_TRANSPARENT (click-through)
+            p.ExStyle |= 0x08000000;   // WS_EX_NOACTIVATE
+            p.ExStyle |= 0x00000080;   // WS_EX_TOOLWINDOW
+            p.ExStyle |= 0x00000008;   // WS_EX_TOPMOST
+            return p;
+        }
+    }
+    protected override void OnHandleCreated(EventArgs e) {
+        base.OnHandleCreated(e);
+        try { SetWindowDisplayAffinity(Handle, 0x11); } catch { }   // WDA_EXCLUDEFROMCAPTURE, as the pill
+    }
+    protected override void WndProc(ref Message m) {
+        if (m.Msg == 0x0021) { m.Result = (IntPtr)3; return; }   // WM_MOUSEACTIVATE -> MA_NOACTIVATE
+        base.WndProc(ref m);
+    }
+
+    IntPtr memDc, hBitmap, oldBitmap;
+    Bitmap bmp;
+    int pad, bw, bh, key_w, key_h, key_r;
+    double key_s;
+    bool shown;
+
+    // Rounded rectangle path (x, y, w, h and r in pixels; r never more than half the short side).
+    static GraphicsPath RoundRect(float x, float y, float w, float h, float r) {
+        r = Math.Max(0.5f, Math.Min(r, Math.Min(w, h) / 2f));
+        float d = r * 2;
+        var gp = new GraphicsPath();
+        gp.AddArc(x, y, d, d, 180, 90);
+        gp.AddArc(x + w - d, y, d, d, 270, 90);
+        gp.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+        gp.AddArc(x, y + h - d, d, d, 90, 90);
+        gp.CloseFigure();
+        return gp;
+    }
+
+    // Draw the panel for a pill of w x h pixels: the shadow (about 0 2 8 at low alpha: layers of the panel's shape, each a
+    // little larger and a little fainter outside, kept out of the panel itself), the fill (98 %), the hairline (white, 13 %).
+    void Render(int w, int h, int radius, double scale) {
+        pad = (int)Math.Ceiling(12 * scale);
+        bw = w + 2 * pad; bh = h + 2 * pad;
+        if (memDc == IntPtr.Zero) { IntPtr sdc = GetDC(IntPtr.Zero); memDc = CreateCompatibleDC(sdc); ReleaseDC(IntPtr.Zero, sdc); }
+        if (bmp != null) { bmp.Dispose(); bmp = null; }
+        if (hBitmap != IntPtr.Zero) { SelectObject(memDc, oldBitmap); DeleteObject(hBitmap); hBitmap = IntPtr.Zero; }
+        BITMAPINFOHEADER bi = new BITMAPINFOHEADER();
+        bi.biSize = 40; bi.biWidth = bw; bi.biHeight = -bh; bi.biPlanes = 1; bi.biBitCount = 32;   // top-down 32 bits, BI_RGB
+        IntPtr bits;
+        hBitmap = CreateDIBSection(IntPtr.Zero, ref bi, 0, out bits, IntPtr.Zero, 0);
+        if (hBitmap == IntPtr.Zero) return;
+        oldBitmap = SelectObject(memDc, hBitmap);
+        // GDI+ draws straight into the DIB, as premultiplied ARGB: what UpdateLayeredWindow wants.
+        bmp = new Bitmap(bw, bh, bw * 4, PixelFormat.Format32bppPArgb, bits);
+        using (Graphics g = Graphics.FromImage(bmp)) {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Color.Transparent);
+            using (GraphicsPath panel = RoundRect(pad, pad, w, h, radius)) {
+                g.SetClip(panel, CombineMode.Exclude);
+                float step = (float)scale, dy = (float)(2 * scale);
+                using (var br = new SolidBrush(Color.FromArgb(9, 0, 0, 0))) {
+                    for (int i = 8; i >= 1; i--) {
+                        float e = i * step;
+                        using (GraphicsPath s = RoundRect(pad - e, pad - e + dy, w + 2 * e, h + 2 * e, radius + e)) g.FillPath(br, s);
+                    }
+                }
+                g.ResetClip();
+                using (var fill = new SolidBrush(Color.FromArgb(250, 23, 28, 39))) g.FillPath(fill, panel);
+            }
+            float hair = Math.Max(1f, (float)Math.Round(scale));
+            using (GraphicsPath edge = RoundRect(pad + hair / 2f, pad + hair / 2f, w - hair, h - hair, radius - hair / 2f))
+            using (var pen = new Pen(Color.FromArgb(33, 255, 255, 255), hair)) g.DrawPath(pen, edge);
+        }
+        key_w = w; key_h = h; key_r = radius; key_s = scale;
+    }
+
+    // Put the panel behind a pill at `pill` (pixels), directly under the window `above`; hidden when the pill is.
+    public void Place(Rectangle pill, int radius, double scale, IntPtr above, bool show) {
+        if (!show) { if (IsHandleCreated && shown) { ShowWindow(Handle, 0); shown = false; } return; }
+        IntPtr hwnd = Handle;
+        if (pill.Width <= 0 || pill.Height <= 0) return;
+        if (pill.Width != key_w || pill.Height != key_h || radius != key_r || scale != key_s || hBitmap == IntPtr.Zero) Render(pill.Width, pill.Height, radius, scale);
+        if (hBitmap == IntPtr.Zero) return;
+        POINT dst = new POINT(pill.X - pad, pill.Y - pad), src = new POINT(0, 0);
+        SIZE size = new SIZE(bw, bh);
+        BLENDFUNCTION blend = new BLENDFUNCTION();
+        blend.BlendOp = 0; blend.SourceConstantAlpha = 255; blend.AlphaFormat = 1;   // AC_SRC_OVER, AC_SRC_ALPHA
+        UpdateLayeredWindow(hwnd, IntPtr.Zero, ref dst, ref size, memDc, ref src, 0, ref blend, 2);   // ULW_ALPHA
+        if (!shown) { ShowWindow(hwnd, 4); shown = true; }   // SW_SHOWNOACTIVATE
+        SetWindowPos(hwnd, above, 0, 0, 0, 0, 0x13);          // SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE: just under the pill
+    }
+    protected override void Dispose(bool disposing) {
+        if (bmp != null) { bmp.Dispose(); bmp = null; }
+        if (hBitmap != IntPtr.Zero) { SelectObject(memDc, oldBitmap); DeleteObject(hBitmap); hBitmap = IntPtr.Zero; }
+        if (memDc != IntPtr.Zero) { DeleteDC(memDc); memDc = IntPtr.Zero; }
+        base.Dispose(disposing);
+    }
+}
+
+// The orb's geometry: a port of Thinking Orbs by Jakub Antalik (libraries.dev, github.com/Jakubantalik/Libraries.dev,
+// packages/thinking-orbs, MIT License, Copyright (c) 2026 Jakub Antalik; notice in scripts/THIRD_PARTY_NOTICES.md and at
+// the top of this file). Only what the pill shows, at the library's 20 px preset: working (orbits.ts), searching (globe,
+// lattice.ts), listening (wave, lattice.ts) and breathing (ring, ribbon.ts with faceOn). The numbers are the
+// library's resolved presets (spec/orbs-golden.json "resolved"); Frame() returns the library's frame (core.ts finalizeFrame):
+// x, y, z, radius, ink, alpha for each dot, far to near, and src/__tests__/banner-orb.system.test.ts checks it against that
+// golden data. Ink is the library's: on a dark ground a dot is (1 - ink) grey.
+public static class OrbEngine {
+    struct Dot { public double x, y, z, r, w, a; }
+    public static double Speed(string state) {
+        switch (state) { case "searching": return 2.665; case "listening": return 3.998; case "breathing": return 3.78; default: return 3.9; }
+    }
+    static double Hash(double a, double b) { double h = Math.Sin(a * 12.9898 + b * 78.233) * 43758.5453; return h - Math.Floor(h); }
+    static double Round(double v) { return Math.Floor(v + 0.5); }   // JavaScript's Math.round: halves go up
+    static double AngleDelta(double a, double b) { return Math.Atan2(Math.Sin(a - b), Math.Cos(a - b)); }
+    // The shared spin + tilt + orthographic projection (core.ts makeProj).
+    static void Proj(double yaw, double tilt, double cx, double cy, double scale, double x, double y, double z, out double px, out double py, out double pz) {
+        double st = Math.Sin(tilt), ct = Math.Cos(tilt), sy = Math.Sin(yaw), cyw = Math.Cos(yaw);
+        double x1 = x * cyw + z * sy, z1 = -x * sy + z * cyw, y1 = y * ct - z1 * st, z2 = y * st + z1 * ct;
+        px = cx + x1 * scale; py = cy - y1 * scale; pz = z2;
+    }
+    static void Add(System.Collections.Generic.List<Dot> l, double x, double y, double z, double r, double w, double a) {
+        Dot d; d.x = x; d.y = y; d.z = z; d.r = r; d.w = w; d.a = a; l.Add(d);
+    }
+    // One frame: [x, y, z, r, ink, alpha] per dot, z ascending (draw order). `size` is the library's px size (20), t its clock
+    // (the seconds times Speed(state)).
+    public static double[] Frame(string state, double size, double t) {
+        var dots = new System.Collections.Generic.List<Dot>();
+        double rs = Math.Pow(size / 300.0, 0.6);   // radiusScale, rsPow .6
+        double cx = size / 2, cy = size / 2;
+        double px, py, pz;
+        if (state == "searching") {
+            // globe: latRings 6, lonDensity 14, rBase 1.05, rDepth 2.975, rBoost 1, ink .62 - .54 depth, scanMul 4.335, dimBase .45
+            double spin = 0.5, radius = (size / 2) * 0.82, tilt = 0.4 + 0.06 * Math.Sin(t * 0.35);
+            double scan = t * (spin + (1.7 - spin) * 4.335);
+            for (int li = 0; li <= 6; li++) {
+                double lat = -Math.PI / 2 + (li / 6.0) * Math.PI, cl = Math.Cos(lat), sl = Math.Sin(lat);
+                int lons = (int)Math.Max(1, Round(Math.Abs(cl) * 14));
+                for (int lj = 0; lj < lons; lj++) {
+                    double lon = ((double)lj / lons) * 2 * Math.PI;
+                    Proj(t * spin, tilt, cx, cy, radius, cl * Math.Cos(lon), sl, cl * Math.Sin(lon), out px, out py, out pz);
+                    double depth = (pz + 1) / 2, d = AngleDelta(lon + t * spin, scan), boost = Math.Exp(-(d * d) / 0.18) * Math.Max(0, pz);
+                    Add(dots, px, py, pz, (1.05 + 2.975 * depth + 1.0 * boost) * rs, 0.62 - 0.54 * depth, 0.45 + (1 - 0.45) * Math.Min(1, boost));
+                }
+            }
+        } else if (state == "listening") {
+            // wave: rings 5, lonDensity 13, rBase .96, rDepth 2.72
+            double R = (size / 2) * 0.874;
+            for (int ri = 0; ri <= 5; ri++) {
+                double lat = -Math.PI / 2 + (ri / 5.0) * Math.PI, cl = Math.Cos(lat), sl = Math.Sin(lat);
+                double w = 0.62 * Math.Sin(t * 2.1 - ri * 0.52) + 0.38 * Math.Sin(t * 1.27 + ri * 0.83);
+                double rr = R * (0.88 + 0.105 * w), crest = Math.Max(0, w);
+                int lons = (int)Math.Max(1, Round(Math.Abs(cl) * 13));
+                for (int lj = 0; lj < lons; lj++) {
+                    double lon = ((double)lj / lons) * 2 * Math.PI;
+                    Proj(t * 0.18, 0.38, cx, cy, 1, cl * Math.Cos(lon) * rr, sl * rr, cl * Math.Sin(lon) * rr, out px, out py, out pz);
+                    double depth = (pz / R + 1) / 2;
+                    Add(dots, px, py, pz, (0.96 + 2.72 * depth) * (1 + 0.4 * crest) * rs, 0.66 - 0.56 * depth - 0.1 * crest, 1);
+                }
+            }
+        } else if (state == "breathing") {
+            // ring (ribbon.ts faceOn): lanes 2 x bandMul 3.968, segs 15, rBase 1.7842, rDepth 2.7574, wobMul .565, no spin, no ghost sphere
+            double R = (size / 2) * 0.78, camTilt = 0.3, wobMul = 0.565;
+            double ya = 0, ta = -camTilt;
+            double ux = Math.Cos(ya), uy = 0, uz = Math.Sin(ya);
+            double vx = -uz * Math.Sin(ta), vy = Math.Cos(ta), vz = ux * Math.Sin(ta);
+            double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+            double baseR = R / (1 + 0.85 * (0.23 * wobMul));
+            int lanes = (int)Math.Max(1, Round(2 * 3.968)), segs = 15;
+            for (int w = 0; w < lanes; w++) {
+                double laneOff = (w - (lanes - 1) / 2.0) * 0.075, edge = Math.Abs(w - (lanes - 1) / 2.0) / Math.Max(1, (lanes - 1) / 2.0);
+                for (int k = 0; k < segs; k++) {
+                    double a = ((double)k / segs) * 2 * Math.PI;
+                    double wob = (0.16 * Math.Sin(a * 3 - t * 1.7 + w * 0.22) + 0.07 * Math.Sin(a * 5 + t * 1.1)) * wobMul;
+                    double x = ux * Math.Cos(a) + vx * Math.Sin(a) + nx * laneOff, y = uy * Math.Cos(a) + vy * Math.Sin(a) + ny * laneOff, z = uz * Math.Cos(a) + vz * Math.Sin(a) + nz * laneOff;
+                    double l = Math.Sqrt(x * x + y * y + z * z), rr = baseR * (1 + wob);
+                    Proj(0, camTilt, cx, cy, 1, x / l * rr, y / l * rr, z / l * rr, out px, out py, out pz);
+                    double depth = (pz / R + 1) / 2;
+                    Add(dots, px, py, pz, (1.7842 + 2.7574 * depth) * (1 - 0.25 * edge) * rs, 0.52 - 0.44 * depth + 0.18 * edge, 0.4 + 0.6 * depth);
+                }
+            }
+        } else {
+            // orbits (working): orbitN 3, ghostN 10, ghostR 2.16, ghostA .5, particles 3, partR 2.88, partRDepth 3.84
+            double R = (size / 2) * 0.82;
+            for (int orbit = 0; orbit < 3; orbit++) {
+                double h1 = Hash(orbit, 1.7), h2 = Hash(orbit, 5.2), h3 = Hash(orbit, 8.9);
+                double ro = R * (0.45 + 0.52 * h1), th = h1 * 2 * Math.PI, phi = Math.Acos(2 * h2 - 1);
+                double nx = Math.Sin(phi) * Math.Cos(th), ny = Math.Cos(phi), nz = Math.Sin(phi) * Math.Sin(th);
+                double ux = -ny, uy = nx, uz = 0, ul = Math.Max(1e-6, Math.Sqrt(ux * ux + uy * uy));
+                ux /= ul; uy /= ul;
+                double vx = ny * uz - nz * uy, vy = nz * ux - nx * uz, vz = nx * uy - ny * ux;
+                double speed = (0.25 + 0.55 * h3) * (h3 > 0.5 ? 1 : -1);
+                for (int k = 0; k < 10; k++) {   // the ghost path
+                    double a = (k / 10.0) * 2 * Math.PI, ca = Math.Cos(a), sa = Math.Sin(a);
+                    Proj(t * 0.12, 0.3, cx, cy, 1, (ux * ca + vx * sa) * ro, (uy * ca + vy * sa) * ro, (uz * ca + vz * sa) * ro, out px, out py, out pz);
+                    double depth = (pz / ro + 1) / 2;
+                    Add(dots, px, py, pz, 2.16 * rs, 0.72, 0.5 * (0.4 + 0.6 * depth));
+                }
+                for (int m = 0; m < 3; m++) {   // the particles doing the work
+                    double a = t * speed + (m / 3.0) * 2 * Math.PI + h2 * 6, ca = Math.Cos(a), sa = Math.Sin(a);
+                    Proj(t * 0.12, 0.3, cx, cy, 1, (ux * ca + vx * sa) * ro, (uy * ca + vy * sa) * ro, (uz * ca + vz * sa) * ro, out px, out py, out pz);
+                    double depth = (pz / ro + 1) / 2;
+                    Add(dots, px, py, pz, (2.88 + 3.84 * depth) * rs, 0.3 - 0.22 * depth, 1);
+                }
+            }
+        }
+        // finalizeFrame: nothing invisible, no radius under .3, far to near (a stable sort)
+        var keep = new System.Collections.Generic.List<Dot>();
+        foreach (Dot d0 in dots) { if (d0.a < 0.02) continue; Dot d = d0; d.r = Math.Max(0.3, d.r); keep.Add(d); }
+        for (int i = 1; i < keep.Count; i++) {
+            Dot cur = keep[i]; int j = i - 1;
+            while (j >= 0 && keep[j].z > cur.z) { keep[j + 1] = keep[j]; j--; }
+            keep[j + 1] = cur;
+        }
+        var res = new double[keep.Count * 6];
+        for (int i = 0; i < keep.Count; i++) { Dot d = keep[i]; res[6 * i] = d.x; res[6 * i + 1] = d.y; res[6 * i + 2] = d.z; res[6 * i + 3] = d.r; res[6 * i + 4] = d.w; res[6 * i + 5] = d.a; }
+        return res;
+    }
+}
+
+// The pill's orb, on the OrbEngine above: the library's dark theme (light dots on the pill's dark panel), the 20 px preset
+// drawn at the pill's size (Px, 30 DIP at the screen's scale) with anti-aliased GDI+ ellipses, at about 30 frames a second,
+// only while it is on screen. State is the library's:
+//   working    the orbits: the agent is at work (the normal pill, a realtime task)
+//   searching  the globe: realtime transcribing
+//   listening  the wave: realtime listening, and the card that waits for the user
+//   breathing  the ring: realtime idle and dormant (Alpha lower when dormant)
+//   paused     the frame stops where it was, dimmer ("ORB paused": the user paused the agent or took over)
+// With Glow (realtime listening) a soft blue radial glow sits behind the orb, 0.15 + 0.45 x Level, eased. Where the OS is
+// set to reduce motion (SPI_GETCLIENTAREAANIMATION) there is one still frame (the library's t = 0.6).
 // "ORB <state>" on the pill's stdin sets it.
 public class Orb : Control {
     [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint param, out bool value, uint flags);
-    const int Box = 20, Orbits = 3, Ghosts = 10, Workers = 3, MaxDots = 64;
-    const double Speed = 3.9, Sized = 2.4, WaveSpeed = 3.998, WaveSized = 1.6;
-    string state = "working";
-    double frozen = 0.6;   // paused: the t the frame stopped at
-    public string State {
-        get { return state; }
-        set {
-            if (value != "paused" && value != "listening") value = "working";
-            if (value == state) return;
-            if (value == "paused") frozen = Now();
-            state = value;
-            Invalidate();
-        }
-    }
-    double Now() { return tick == null ? 0.6 : clock.Elapsed.TotalSeconds * (state == "listening" ? WaveSpeed : Speed); }
-    readonly System.Diagnostics.Stopwatch clock = new System.Diagnostics.Stopwatch();
-    readonly int[] canvas = new int[Box * Box];
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hWnd);
     [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hWnd, IntPtr dc);
     [DllImport("gdi32.dll")] static extern int SetDIBitsToDevice(IntPtr dc, int x, int y, int w, int h, int sx, int sy, int first, int lines, int[] bits, int[] info, uint usage);
-    // BITMAPINFOHEADER for the canvas: 40 bytes, Box wide, top-down (a negative height), one plane, 32 bits a pixel.
-    static readonly int[] header = { 40, Box, -Box, 1 | (32 << 16), 0, 0, 0, 0, 0, 0 };
-    readonly double[] dots = new double[MaxDots * 6];   // x, y, z, radius, ink, alpha
-    readonly int[] order = new int[MaxDots];
-    int count;   // dots in this frame
+    string mode = "working";
+    bool frozen = false;
+    double frozenT = 0.6, glowNow = 0, level = 0;
+    readonly System.Diagnostics.Stopwatch clock = new System.Diagnostics.Stopwatch();
     System.Windows.Forms.Timer tick;
+    public int Px = 30;           // the orb's diameter in pixels (the control is larger: the glow needs room)
+    public bool Glow = false;
+    double alpha = 1;
+    int[] canvas = new int[1];    // the control's pixels, 0x00RRGGBB, drawn here and put on screen in one piece
+    float[] falloff = new float[1];
+    int[] ground = new int[1];
+    int groundBack = -1;
+    double groundGlow = -1;
+    int[] header = new int[10];
+    int cw, ch;
+    public double Alpha { get { return alpha; } set { alpha = Math.Max(0, Math.Min(1, value)); Invalidate(); } }
+    public double Level { get { return level; } set { level = Math.Max(0, Math.Min(1, value)); } }
+    public string State {
+        get { return frozen ? "paused" : mode; }
+        set {
+            if (value == "paused") { if (!frozen) { frozenT = Now(); frozen = true; Invalidate(); } return; }
+            if (value != "working" && value != "searching" && value != "listening" && value != "breathing") value = "working";
+            if (value == mode && !frozen) return;
+            mode = value; frozen = false;
+            Invalidate();
+        }
+    }
+    double Now() { return tick == null ? 0.6 : clock.Elapsed.TotalSeconds * OrbEngine.Speed(mode); }
     public Orb() {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true);
-        Size = new System.Drawing.Size(Box, Box);
+        SetStyle(ControlStyles.Selectable, false);
+        Size = new Size(44, 44);
         bool animate;
         if (SystemParametersInfo(0x1042, 0, out animate, 0) && !animate) return;
         clock.Start();
         tick = new System.Windows.Forms.Timer();
-        tick.Interval = 100;
-        // Straight to the control's pixels: a frame through WM_PAINT cost several times the drawing itself.
+        tick.Interval = 33;
+        // Straight to the control's pixels: a frame through WM_PAINT and GDI+ ellipses cost several times the drawing itself.
         tick.Tick += (s, e) => {
             if (!IsHandleCreated || !Visible) return;
+            double target = Glow ? 0.15 + 0.45 * level : 0;
+            bool settled = Math.Abs(glowNow - target) < 0.002;
+            glowNow += (target - glowNow) * 0.2;
+            if (frozen && settled) return;   // a stopped orb costs nothing
             Draw();
             IntPtr dc = GetDC(Handle);
-            SetDIBitsToDevice(dc, 0, 0, Box, Box, 0, 0, 0, Box, canvas, header, 0);
+            if (dc == IntPtr.Zero) return;
+            SetDIBitsToDevice(dc, 0, 0, cw, ch, 0, 0, 0, ch, canvas, header, 0);
             ReleaseDC(Handle, dc);
         };
-        tick.Start();
     }
-    // Deterministic hash in [0, 1) (core.ts hashD).
-    static double Hash(double a, double b) { double h = Math.Sin(a * 12.9898 + b * 78.233) * 43758.5453; return h - Math.Floor(h); }
+    // Animating only while it is on screen (the pill hidden for an agent's click, or closed, stops the clock's timer).
+    protected override void OnVisibleChanged(EventArgs e) {
+        base.OnVisibleChanged(e);
+        if (tick == null) return;
+        if (Visible) tick.Start(); else tick.Stop();
+    }
+    protected override void Dispose(bool disposing) {
+        if (disposing && tick != null) tick.Dispose();
+        base.Dispose(disposing);
+    }
     protected override void OnPaint(PaintEventArgs e) {
         Draw();
         IntPtr dc = e.Graphics.GetHdc();
-        SetDIBitsToDevice(dc, 0, 0, Box, Box, 0, 0, 0, Box, canvas, header, 0);
+        SetDIBitsToDevice(dc, 0, 0, cw, ch, 0, 0, 0, ch, canvas, header, 0);
         e.Graphics.ReleaseHdc(dc);
     }
-    // A dot of this frame, into its place far to near.
-    void Add(double x, double y, double z, double r, double ink, double alpha) {
-        if (count >= MaxDots) return;
-        int n = count++;
-        dots[6 * n] = x; dots[6 * n + 1] = y; dots[6 * n + 2] = z; dots[6 * n + 3] = r; dots[6 * n + 4] = ink; dots[6 * n + 5] = alpha;
-        int at = n;
-        for (; at > 0 && dots[6 * order[at - 1] + 2] > z; at--) order[at] = order[at - 1];
-        order[at] = n;
-    }
-    // "listening" (lattice.ts frameWave) at 20 px.
-    void Wave(double t) {
-        double c = Box / 2.0, R = c * 0.874, rs = Math.Pow(Box / 300.0, 0.6);
-        double yaw = t * 0.18, st = Math.Sin(0.38), ct = Math.Cos(0.38), sy = Math.Sin(yaw), cy = Math.Cos(yaw);
-        const int rings = 5, lonDensity = 13;
-        for (int ri = 0; ri <= rings; ri++) {
-            double lat = -Math.PI / 2 + (double)ri / rings * Math.PI, cl = Math.Cos(lat), sl = Math.Sin(lat);
-            // two waves, different tempi
-            double w = 0.62 * Math.Sin(t * 2.1 - ri * 0.52) + 0.38 * Math.Sin(t * 1.27 + ri * 0.83);
-            double rr = R * (0.88 + 0.105 * w), crest = Math.Max(0, w);
-            int lons = Math.Max(1, (int)Math.Round(Math.Abs(cl) * lonDensity));
-            for (int lj = 0; lj < lons; lj++) {
-                double lon = (double)lj / lons * 2 * Math.PI;
-                double x = cl * Math.Cos(lon) * rr, y = sl * rr, z = cl * Math.Sin(lon) * rr;
-                double x1 = x * cy + z * sy, z1 = -x * sy + z * cy, y1 = y * ct - z1 * st, z2 = y * st + z1 * ct;
-                double depth = (z2 / R + 1) / 2;
-                Add(c + x1, c - y1, z2, Math.Max(0.3, (0.6 + 1.7 * depth) * WaveSized * (1 + 0.4 * crest) * rs), 0.66 - 0.56 * depth - 0.1 * crest, 1);
-            }
+    void Remake() {
+        cw = Math.Max(1, Width); ch = Math.Max(1, Height);
+        canvas = new int[cw * ch];
+        falloff = new float[cw * ch];
+        double rad = Math.Min(cw, ch) / 2.0;
+        for (int y = 0; y < ch; y++) for (int x = 0; x < cw; x++) {
+            double dx = x + 0.5 - cw / 2.0, dy = y + 0.5 - ch / 2.0;
+            falloff[y * cw + x] = (float)Math.Max(0, 1 - Math.Sqrt(dx * dx + dy * dy) / rad);   // the radial glow's linear fade
         }
+        header = new int[] { 40, cw, -ch, 1 | (32 << 16), 0, 0, 0, 0, 0, 0 };   // BITMAPINFOHEADER: top-down, 32 bits
     }
-    // One frame of the orb, into the canvas.
+    // One frame, into the canvas: the panel colour, the glow, then the dots far to near. Each pixel by how much of it a dot
+    // covers (a dot smaller than a pixel covers that much of it), as light grey on the dark panel: the library's dark theme.
     void Draw() {
-        double t = state == "paused" ? frozen : Now();
-        count = 0;
-        if (state == "listening") Wave(t); else Orbit(t);
-        PaintDots();
-    }
-    // "working" (orbits.ts).
-    void Orbit(double t) {
-        double centre = Box / 2.0, R = centre * 0.82, scale = Math.Pow(Box / 300.0, 0.6);
-        // The shared spin and tilt (core.ts makeProj).
-        double yaw = t * 0.12, st = Math.Sin(0.3), ct = Math.Cos(0.3), sy = Math.Sin(yaw), cy = Math.Cos(yaw);
-        for (int orbit = 0; orbit < Orbits; orbit++) {
-            double h1 = Hash(orbit, 1.7), h2 = Hash(orbit, 5.2), h3 = Hash(orbit, 8.9);
-            double ro = R * (0.45 + 0.52 * h1), th = h1 * 2 * Math.PI, phi = Math.Acos(2 * h2 - 1);
-            // The orbit's plane: u and v at right angles to its normal.
-            double nx = Math.Sin(phi) * Math.Cos(th), ny = Math.Cos(phi), nz = Math.Sin(phi) * Math.Sin(th);
-            double ux = -ny, uy = nx, ul = Math.Max(1e-6, Math.Sqrt(ux * ux + uy * uy));
-            ux /= ul; uy /= ul;
-            double vx = -nz * uy, vy = nz * ux, vz = nx * uy - ny * ux;
-            double speed = (0.25 + 0.55 * h3) * (h3 > 0.5 ? 1 : -1);
-            for (int k = 0; k < Ghosts + Workers; k++) {
-                bool ghost = k < Ghosts;
-                double a = ghost ? k * 2 * Math.PI / Ghosts : t * speed + (k - Ghosts) * 2 * Math.PI / Workers + h2 * 6;
-                double x = (ux * Math.Cos(a) + vx * Math.Sin(a)) * ro, y = (uy * Math.Cos(a) + vy * Math.Sin(a)) * ro, z = vz * Math.Sin(a) * ro;
-                double x1 = x * cy + z * sy, z1 = -x * sy + z * cy, y1 = y * ct - z1 * st, z2 = y * st + z1 * ct;
-                double depth = (z2 / ro + 1) / 2;
-                Add(centre + x1, centre - y1, z2, Math.Max(0.3, (ghost ? 0.9 * Sized : (1.2 + 1.6 * depth) * Sized) * scale),
-                    ghost ? 0.72 : 0.3 - 0.22 * depth, ghost ? 0.5 * (0.4 + 0.6 * depth) : 1);
+        if (canvas.Length != Width * Height || cw != Width) Remake();
+        int back = BackColor.ToArgb() & 0xFFFFFF;
+        int br = (back >> 16) & 255, bg = (back >> 8) & 255, bb = back & 255;
+        // The ground (panel + glow) is drawn again only when the glow has moved: it settles between LEVEL changes.
+        double gl = glowNow > 0.01 ? Math.Min(1, glowNow) : 0;
+        if (ground.Length != canvas.Length || back != groundBack || Math.Abs(gl - groundGlow) > 0.004 || (gl == 0) != (groundGlow == 0)) {
+            if (ground.Length != canvas.Length) ground = new int[canvas.Length];
+            groundBack = back; groundGlow = gl;
+            for (int i = 0; i < ground.Length; i++) {
+                double a = gl * falloff[i];
+                ground[i] = a <= 0 ? back : (((int)(br + (48 - br) * a) << 16) | ((int)(bg + (140 - bg) * a) << 8) | (int)(bb + (255 - bb) * a));
             }
         }
-    }
-    // The dots, far to near, over the pill's colour: each pixel by how much of it the dot covers (drawn here, on
-    // 400 pixels, and put on screen in one piece - forty anti-aliased GDI+ ellipses a frame cost far more). The tint is the
-    // state's: amber at work, the pill's grey when paused, the pause's blue when it waits for the user.
-    void PaintDots() {
-        int R0 = 245, G0 = 158, B0 = 11;
-        if (state == "paused") { R0 = 140; G0 = 146; B0 = 158; } else if (state == "listening") { R0 = 59; G0 = 130; B0 = 246; }
-        int back = BackColor.ToArgb();
-        for (int i = 0; i < canvas.Length; i++) canvas[i] = back;
-        for (int i = 0; i < count; i++) {
-            int d = order[i];
-            double dx = dots[6 * d], dy = dots[6 * d + 1], r = dots[6 * d + 3];
-            double alpha = dots[6 * d + 5] * Math.Min(1, Math.PI * r * r);   // a dot smaller than a pixel covers that much of it
-            double lit = 1 - Math.Min(1, Math.Max(0, dots[6 * d + 4]));
-            int tr = (int)(R0 * lit), tg = (int)(G0 * lit), tb = (int)(B0 * lit);   // the tint, fading toward black with the ink
-            for (int py = Math.Max(0, (int)(dy - r - 1)); py <= Math.Min(Box - 1, (int)(dy + r + 1)); py++) {
-                for (int px = Math.Max(0, (int)(dx - r - 1)); px <= Math.Min(Box - 1, (int)(dx + r + 1)); px++) {
-                    double ex = px + 0.5 - dx, ey = py + 0.5 - dy, cover = r + 0.5 - Math.Sqrt(ex * ex + ey * ey);
+        Buffer.BlockCopy(ground, 0, canvas, 0, canvas.Length * 4);
+        double[] d = OrbEngine.Frame(mode, 20, frozen ? frozenT : Now());
+        double k = Px / 20.0, a0 = frozen ? 0.55 * alpha : alpha, cx = cw / 2.0, cy = ch / 2.0;
+        for (int i = 0; i + 5 < d.Length; i += 6) {
+            double x = cx + (d[i] - 10) * k, y = cy + (d[i + 1] - 10) * k, r = d[i + 3] * k;
+            double al = Math.Min(1, d[i + 5] * a0) * Math.Min(1, Math.PI * r * r);
+            int gray = (int)Math.Round((1 - Math.Min(1, Math.Max(0, d[i + 4]))) * 255);
+            for (int py = Math.Max(0, (int)(y - r - 1)); py <= Math.Min(ch - 1, (int)(y + r + 1)); py++) {
+                for (int px = Math.Max(0, (int)(x - r - 1)); px <= Math.Min(cw - 1, (int)(x + r + 1)); px++) {
+                    double ex = px + 0.5 - x, ey = py + 0.5 - y, cover = r + 0.5 - Math.Sqrt(ex * ex + ey * ey);
                     if (cover <= 0) continue;
-                    int a = (int)(256 * alpha * Math.Min(1, cover)), c = canvas[py * Box + px];
+                    int a = (int)(256 * al * Math.Min(1, cover)), c = canvas[py * cw + px];
                     int cr = (c >> 16) & 255, cg = (c >> 8) & 255, cb = c & 255;
-                    canvas[py * Box + px] = ((cr + ((tr - cr) * a >> 8)) << 16) | ((cg + ((tg - cg) * a >> 8)) << 8) | (cb + ((tb - cb) * a >> 8));
+                    canvas[py * cw + px] = ((cr + ((gray - cr) * a >> 8)) << 16) | ((cg + ((gray - cg) * a >> 8)) << 8) | (cb + ((gray - cb) * a >> 8));
                 }
             }
         }
     }
 }
 
-// clawdcursor realtime's microphone, in the orb's place (owner: "when I use the hotkey, I see a listening icon"): a mic glyph,
-// and while it listens four level bars that follow the voice. Dim = the mic is not recording (idle, or dormant: only the wake
-// word is listened for); bright = it records. Never drawn bright while the mic is closed: the parent only says "listening"
-// once audio really arrives. Drawn with GDI+ in this control only; "Level" (0..1) comes about ten times a second.
-public class MicIcon : Control {
-    bool lit = false, bars = false;
-    double level = 0;
-    public MicIcon() {
-        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
-        Size = new System.Drawing.Size(38, 20);
+// The 6 px status dot before the brand line: green while the mic records, blue while working, grey when idle or dormant.
+public class StatusDot : Control {
+    Color dot = Color.Gray;
+    public Color Dot { get { return dot; } set { if (dot != value) { dot = value; Invalidate(); } } }
+    public StatusDot() {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.Selectable, false);
     }
-    // Bright and with bars while listening; bright without bars while transcribing; dim otherwise.
-    public void Set(bool bright, bool showBars) { lit = bright; bars = showBars; if (!showBars) level = 0; Invalidate(); }
-    public double Level { get { return level; } set { level = Math.Max(0, Math.Min(1, value)); if (bars) Invalidate(); } }
     protected override void OnPaint(PaintEventArgs e) {
-        var g = e.Graphics;
-        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        System.Drawing.Color c = lit ? System.Drawing.Color.FromArgb(59, 130, 246) : System.Drawing.Color.FromArgb(102, 108, 120);
-        using (var pen = new System.Drawing.Pen(c, 1.6f))
-        using (var fill = new System.Drawing.SolidBrush(c)) {
-            // the capsule
-            var cap = new System.Drawing.RectangleF(5.5f, 2.5f, 7f, 10.5f);
-            using (var path = new System.Drawing.Drawing2D.GraphicsPath()) {
-                path.AddArc(cap.X, cap.Y, cap.Width, cap.Width, 180, 180);
-                path.AddArc(cap.X, cap.Bottom - cap.Width, cap.Width, cap.Width, 0, 180);
-                path.CloseFigure();
-                if (lit) g.FillPath(fill, path); else g.DrawPath(pen, path);
-            }
-            // the cradle, the stem and the foot
-            g.DrawArc(pen, 2.5f, 5.5f, 13f, 10f, 0, 180);
-            g.DrawLine(pen, 9f, 15.5f, 9f, 18f);
-            g.DrawLine(pen, 6f, 18f, 12f, 18f);
-            if (bars) {
-                // four bars, each with its own share of the level, so the group moves like a voice
-                double[] share = { 0.55, 1.0, 0.8, 0.45 };
-                for (int i = 0; i < 4; i++) {
-                    double v = Math.Max(0.12, Math.Min(1, level * share[i] * 1.6));
-                    float h = (float)(3 + 13 * v);
-                    g.FillRectangle(fill, 20 + i * 4.5f, 10 - h / 2, 2.6f, h);
-                }
+        e.Graphics.Clear(BackColor);
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using (var b = new SolidBrush(dot)) e.Graphics.FillEllipse(b, 0f, 0f, Width, Height);
+    }
+}
+
+// A button that never takes focus (a Button would, and the pill must not pull focus from the user's window): a rounded
+// rectangle (Corner pixels; 0 = fully round) with a drawn icon (Glyph: pause, play, stop; paths, not font glyphs) or its text.
+// The hover is its own: no script in the way.
+public class PillButton : Control {
+    Color fill = Color.Transparent, hoverFill = Color.Transparent, ink = Color.White;
+    string glyph = "";
+    bool hover = false;
+    public int Corner = 0, PadX = 0;
+    public bool LeftAlign = false;
+    public Color Fill { get { return fill; } set { fill = value; Invalidate(); } }
+    public Color HoverFill { get { return hoverFill; } set { hoverFill = value; Invalidate(); } }
+    public Color Ink { get { return ink; } set { ink = value; Invalidate(); } }
+    public string Glyph { get { return glyph; } set { glyph = value ?? ""; Invalidate(); } }
+    public PillButton() {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.Selectable, false);
+        Cursor = Cursors.Hand;
+    }
+    protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = false; Invalidate(); }
+    protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Invalidate(); }
+    static GraphicsPath Round(float x, float y, float w, float h, float r) {
+        r = Math.Max(0.5f, Math.Min(r, Math.Min(w, h) / 2f));
+        float d = r * 2;
+        var gp = new GraphicsPath();
+        gp.AddArc(x, y, d, d, 180, 90); gp.AddArc(x + w - d, y, d, d, 270, 90);
+        gp.AddArc(x + w - d, y + h - d, d, d, 0, 90); gp.AddArc(x, y + h - d, d, d, 90, 90);
+        gp.CloseFigure();
+        return gp;
+    }
+    protected override void OnPaint(PaintEventArgs e) {
+        Graphics g = e.Graphics;
+        g.Clear(BackColor);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        float w = Width, h = Height;
+        using (GraphicsPath body = Round(0, 0, w, h, Corner > 0 ? Corner : Math.Min(w, h) / 2f))
+        using (var b = new SolidBrush(hover ? hoverFill : fill)) g.FillPath(b, body);
+        if (glyph.Length == 0) {
+            TextFormatFlags f = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis
+                | (LeftAlign ? TextFormatFlags.Left : TextFormatFlags.HorizontalCenter);
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(PadX, 0, Math.Max(1, Width - 2 * PadX), Height), ink, f);
+            return;
+        }
+        float u = Math.Min(w, h) / 28f, cx = w / 2f, cy = h / 2f;
+        using (var b = new SolidBrush(ink)) {
+            if (glyph == "pause") {
+                float bw = 3.4f * u, gap = 3.6f * u, bh = 11f * u;
+                foreach (float x in new float[] { cx - gap / 2f - bw, cx + gap / 2f })
+                    using (GraphicsPath bar = Round(x, cy - bh / 2f, bw, bh, 1.2f * u)) g.FillPath(b, bar);
+            } else if (glyph == "stop") {
+                float s = 9.6f * u;
+                using (GraphicsPath sq = Round(cx - s / 2f, cy - s / 2f, s, s, 2.4f * u)) g.FillPath(b, sq);
+            } else if (glyph == "play") {
+                PointF[] tri = { new PointF(cx - 3.2f * u, cy - 5.4f * u), new PointF(cx - 3.2f * u, cy + 5.4f * u), new PointF(cx + 5.4f * u, cy) };
+                using (var pen = new Pen(ink, 1.8f * u)) { pen.LineJoin = LineJoin.Round; g.FillPolygon(b, tri); g.DrawPolygon(pen, tri); }
             }
         }
     }
 }
+
+// A line of the thread under the bar: 12.5 px text, one line, "..." at the end when it does not fit; a "You:" prefix in blue.
+public class ThreadLine : Control {
+    public bool Dim = false;
+    public ThreadLine() {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.Selectable, false);
+    }
+    protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Invalidate(); }
+    protected override void OnPaint(PaintEventArgs e) {
+        Graphics g = e.Graphics;
+        g.Clear(BackColor);
+        Color main = Dim ? Color.FromArgb(124, 135, 155) : Color.FromArgb(241, 245, 255);
+        TextFormatFlags f = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis;
+        string t = Text ?? "";
+        int x = 0;
+        if (t.StartsWith("You:")) {
+            int pw = TextRenderer.MeasureText(g, "You:", Font, new Size(int.MaxValue, Height), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width;
+            TextRenderer.DrawText(g, "You:", Font, new Rectangle(0, 0, Math.Min(pw, Width), Height), Color.FromArgb(137, 182, 255), f);
+            x = pw; t = t.Substring(4);
+        }
+        if (x < Width) TextRenderer.DrawText(g, t, Font, new Rectangle(x, 0, Width - x, Height), main, f);
+    }
+}
 '@
+
+# Per-monitor-v2 DPI awareness, before any window exists: the pill is then drawn at the screen's real pixels, sharp on a
+# scaled display (a process that is not DPI-aware is stretched as a bitmap). Every size below is in DIP (1/96 inch) and goes
+# through Px, which scales it by the dpi of the monitor the pill is on; a move to another monitor draws it again.
+[NoActivateBannerForm]::EnableDpiAwareness()
+
+$script:dpi = 96
+$script:scale = 1.0
+function Px([double]$v) { [int][Math]::Round($v * $script:scale) }
+function Rgb([int]$r, [int]$g, [int]$b, [int]$a = 255) { [System.Drawing.Color]::FromArgb($a, $r, $g, $b) }
+
+# The palette: a dark panel, a muted brand line, a near-white text; blue for work, green for the mic, a pink Stop.
+$panel     = Rgb 23 28 39
+$muted     = Rgb 172 184 205
+$ink       = Rgb 241 245 255
+$blue      = Rgb 137 182 255
+$green     = Rgb 22 183 125
+$grey      = Rgb 100 113 134
+$pink      = Rgb 255 123 144
+$ghost      = Rgb 255 255 255 20     # a button on the panel: white at 8 %, 14 % under the mouse
+$ghostHover = Rgb 255 255 255 36
+$installed = @((New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name })
+$faceText  = if ($installed -contains 'Segoe UI Variable Text') { 'Segoe UI Variable Text' } else { 'Segoe UI' }
+$faceSemi  = if ($installed -contains 'Segoe UI Variable Text Semibold') { 'Segoe UI Variable Text Semibold' } else { 'Segoe UI Semibold' }
+# Fonts in pixels (DIP x scale), never points: text is then the same size whatever the thread's dpi context.
+function New-PxFont([string]$face, [double]$px) {
+    New-Object System.Drawing.Font($face, [single]($px * $script:scale), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+}
+
+$script:userPos = $null   # where the user dragged the pill to; it stays there for the life of this process
+
+# The monitor the pill belongs on: where the user dragged it, else the one the foreground window is on (where the agent is
+# working; the primary when there is none).
+function Get-TargetArea {
+    if ($script:userPos) { return [System.Windows.Forms.Screen]::FromPoint($script:userPos).WorkingArea }
+    $fg = [NoActivateBannerForm]::GetForegroundWindow()
+    if ($fg -ne [IntPtr]::Zero) { return [System.Windows.Forms.Screen]::FromHandle($fg).WorkingArea }
+    [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+}
+# Re-read the dpi of that monitor; $true when it changed (the caller then sizes everything again).
+function Sync-Dpi {
+    $wa = Get-TargetArea
+    $d = [NoActivateBannerForm]::DpiAt([int]($wa.X + $wa.Width / 2), [int]($wa.Y + $wa.Height / 2))
+    if ($d -eq $script:dpi) { return $false }
+    $script:dpi = $d
+    $script:scale = $d / 96.0
+    return $true
+}
+[void](Sync-Dpi)
 
 $form = New-Object NoActivateBannerForm
 $form.FormBorderStyle = 'None'
 $form.ShowInTaskbar   = $false
 $form.TopMost         = $true
 $form.StartPosition   = 'Manual'
-$form.BackColor       = [System.Drawing.Color]::FromArgb(22, 24, 29)
-$form.Size            = New-Object System.Drawing.Size(430, 40)
+$form.BackColor       = $panel
+$form.Size            = New-Object System.Drawing.Size((Px 430), (Px 44))
 
-$blue   = [System.Drawing.Color]::FromArgb(59, 130, 246)
-$muted  = [System.Drawing.Color]::FromArgb(140, 146, 158)
-$script:edge = [System.Drawing.Color]::FromArgb(58, 62, 72)   # the 1px outline; blue on the paused card
-
-function New-RoundPath([int]$w, [int]$h, [int]$r) {
+function New-RoundPath([double]$x, [double]$y, [double]$w, [double]$h, [double]$r) {
+    $r = [Math]::Max(1, [Math]::Min($r, [Math]::Min($w, $h) / 2))
+    $d = $r * 2
     $gp = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $gp.AddArc(0, 0, $r*2, $r*2, 180, 90)
-    $gp.AddArc($w - $r*2, 0, $r*2, $r*2, 270, 90)
-    $gp.AddArc($w - $r*2, $h - $r*2, $r*2, $r*2, 0, 90)
-    $gp.AddArc(0, $h - $r*2, $r*2, $r*2, 90, 90)
+    $gp.AddArc($x, $y, $d, $d, 180, 90)
+    $gp.AddArc($x + $w - $d, $y, $d, $d, 270, 90)
+    $gp.AddArc($x + $w - $d, $y + $h - $d, $d, $d, 0, 90)
+    $gp.AddArc($x, $y + $h - $d, $d, $d, 90, 90)
     $gp.CloseFigure()
     return $gp
 }
-function Set-Round($c, [int]$r) { $c.Region = New-Object System.Drawing.Region((New-RoundPath $c.Width $c.Height $r)) }
 
-# Top-center of the monitor the foreground window is on (where the agent is working; the primary when there is
-# none), 8px below the edge; rounded corners and a thin outline.
-$script:radius = 18
-$script:userPos = $null   # where the user dragged the pill to; it stays there for the life of this process
+# Top-center of the monitor, 8 DIP below the edge (or where the user dragged it). The smooth rounded edge, the hairline and
+# the shadow are the layered backdrop's (class PillBackdrop); the pill keeps a window region inset by 1.5 DIP, so its own
+# jagged edge lies over the backdrop's fill of the same colour.
 function Get-OnScreen($p, $f) {
     $wa = [System.Windows.Forms.Screen]::FromRectangle((New-Object System.Drawing.Rectangle($p, $f.Size))).WorkingArea
     New-Object System.Drawing.Point([Math]::Max($wa.X, [Math]::Min($p.X, $wa.Right - $f.Width)), [Math]::Max($wa.Y, [Math]::Min($p.Y, $wa.Bottom - $f.Height)))
 }
-function Set-PillShape($f, [int]$r) {
-    $script:radius = $r
-    $fg = [NoActivateBannerForm]::GetForegroundWindow()
-    $screen = if ($fg -ne [IntPtr]::Zero) { [System.Windows.Forms.Screen]::FromHandle($fg).WorkingArea }
-              else { [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea }
-    $at = New-Object System.Drawing.Point(
-        [int]($screen.X + ($screen.Width - $f.Width) / 2), [int]($screen.Y + 8))
+function Set-PillShape($f, [double]$radiusDip) {
+    $wa = Get-TargetArea
+    $at = New-Object System.Drawing.Point([int]($wa.X + ($wa.Width - $f.Width) / 2), [int]($wa.Y + (Px 8)))
     if ($script:userPos) { $at = Get-OnScreen $script:userPos $f }
+    $r = Px $radiusDip
+    $f.Radius = $r; $f.PxScale = $script:scale
     if ($f.Location -ne $at) { $f.Location = $at }
-    # A new outline only for a new size: this runs on every tick of the clock, and cutting the window's shape again
-    # and painting the whole pill each second cost more than everything else the pill does.
-    $shape = '{0}x{1}r{2}' -f $f.Width, $f.Height, $r
+    # A new region only for a new size: this runs on every tick of the clock, and cutting the window's shape again each
+    # second cost more than everything else the pill does.
+    $shape = '{0}x{1}r{2}s{3}' -f $f.Width, $f.Height, $r, $script:dpi
     if ($script:shape -ne $shape) {
         $script:shape = $shape
-        Set-Round $f $r
-        $f.Invalidate()
+        $inset = [Math]::Max(1, [int][Math]::Ceiling(1.5 * $script:scale))
+        $gp = New-RoundPath $inset $inset ($f.Width - 2 * $inset) ($f.Height - 2 * $inset) ($r - $inset)
+        $f.Region = New-Object System.Drawing.Region($gp)
+        $gp.Dispose()
+        $f.SyncBack()
     }
 }
 # Dragging: the pill's body (the form and its plain labels, never a button or the reply box) moves it. Done by hand with
-# the mouse (a control keeps the mouse until release), so the window is never activated.
+# the mouse (a control keeps the mouse until release), so the window is never activated. The backdrop follows (the form's
+# LocationChanged moves it).
 $script:drag = $null
 function Enable-Drag($c) {
     $c.Add_MouseDown({ param($s, $e) if ($e.Button -eq 'Left') { $script:drag = [System.Windows.Forms.Cursor]::Position; $script:dragFrom = $form.Location } })
@@ -451,16 +815,7 @@ function Enable-Drag($c) {
     $c.Add_MouseUp({ $script:drag = $null })
 }
 
-# No amber ring when the pill appears (owner, 2026-11-19: an amber ring round the pill read as the agent outlining it).
-$form.Add_Paint({
-    param($s, $e)
-    $e.Graphics.SmoothingMode = 'AntiAlias'
-    $pen = New-Object System.Drawing.Pen($script:edge, 1)
-    $e.Graphics.DrawPath($pen, (New-RoundPath ($form.Width - 1) ($form.Height - 1) $script:radius))
-    $pen.Dispose()
-})
-
-# The window the user was in when they pressed a button — focus goes back
+# The window the user was in when they pressed a button - focus goes back
 # there after the click (Resume must not leave the desktop with no active window).
 $script:userWindow = [IntPtr]::Zero
 function Send-Line([string]$line) {
@@ -476,67 +831,47 @@ function Send-Line([string]$line) {
 
 # ── PAUSED: the user's turn ──────────────────────────────────────────────────
 if ($env:CLAWD_BANNER_MODE -eq 'paused') {
-    $script:hoverBase = @{}
-    $form.Width = 460
-    $script:edge = $blue
-    $pad = 18
-
-    # The orb, waiting for the user: the library's "listening" state, in the pause's blue (class Orb).
+    # The orb, waiting for the user: the library's "listening" state (class Orb).
     $dot = New-Object Orb
-    $dot.BackColor = $form.BackColor
+    $dot.BackColor = $panel
     $dot.State     = 'listening'
-    $dot.Location  = New-Object System.Drawing.Point(($pad - 4), 10)
 
     $title = New-Object System.Windows.Forms.Label
     $sep = ' ' + [char]0x00B7 + ' '   # a middle dot; non-ASCII stays out of the file (PowerShell 5.1 reads it as ANSI)
     $title.Text      = 'ClawdCursor' + $sep + 'waiting for you'
     if ($env:CLAWD_BANNER_APP) { $title.Text += $sep + $env:CLAWD_BANNER_APP }
     $title.UseMnemonic = $false
-    $title.Font      = New-Object System.Drawing.Font('Segoe UI Semibold', 9)
-    $title.ForeColor = [System.Drawing.Color]::FromArgb(147, 180, 245)
-    $title.BackColor = [System.Drawing.Color]::Transparent
+    $title.ForeColor = $blue
+    $title.BackColor = $panel
     $title.AutoSize  = $true
-    $title.Location  = New-Object System.Drawing.Point(($pad + 20), 13)
 
     $msg = New-Object System.Windows.Forms.Label
     $msg.Text        = [string]$env:CLAWD_BANNER_MESSAGE
     $msg.UseMnemonic = $false
-    $msg.Font        = New-Object System.Drawing.Font('Segoe UI', 10.5)
-    $msg.ForeColor   = [System.Drawing.Color]::FromArgb(232, 234, 237)
-    $msg.BackColor   = [System.Drawing.Color]::Transparent
+    $msg.ForeColor   = $ink
+    $msg.BackColor   = $panel
     $msg.AutoSize    = $true
-    $msg.MaximumSize = New-Object System.Drawing.Size(($form.Width - 2 * $pad), 0)
-    $msg.Location    = New-Object System.Drawing.Point($pad, 38)
-    $msgH = $msg.GetPreferredSize((New-Object System.Drawing.Size(($form.Width - 2 * $pad), 0))).Height
 
-    # Labels styled as buttons: a real Button takes focus on click, and this
+    # Buttons that are not Buttons: a real Button takes focus on click, and this
     # window must never pull focus from the field the user is typing in.
-    function New-PillButton([string]$text, [string]$line, [int]$x, [int]$y, $bg) {
-        $b = New-Object System.Windows.Forms.Label
+    function New-PillButton([string]$text, [string]$line, $fill, $hoverFill, $textColor) {
+        $b = New-Object PillButton
         $b.Text      = $text
-        $b.UseMnemonic = $false
-        $b.Font      = New-Object System.Drawing.Font('Segoe UI Semibold', 9.5)
-        $b.ForeColor = [System.Drawing.Color]::White
-        $b.BackColor = $bg
-        $b.TextAlign = 'MiddleCenter'
-        $b.Size      = New-Object System.Drawing.Size(110, 30)
-        $b.Location  = New-Object System.Drawing.Point($x, $y)
-        $b.Cursor    = [System.Windows.Forms.Cursors]::Hand
+        $b.Fill      = $fill
+        $b.HoverFill = $hoverFill
+        $b.Ink       = $textColor
+        $b.BackColor = $panel
         $b.Tag       = $line
-        $b.Add_SizeChanged({ param($s, $e) Set-Round $s 8 })
-        $b.Add_MouseEnter({ param($s, $e) $script:hoverBase[$s] = $s.BackColor; $s.BackColor = [System.Windows.Forms.ControlPaint]::Light($s.BackColor, 0.15) })
-        $b.Add_MouseLeave({ param($s, $e) if ($script:hoverBase.ContainsKey($s)) { $s.BackColor = $script:hoverBase[$s]; $script:hoverBase.Remove($s) } })
-        Set-Round $b 8
         $b.Add_MouseDown({
-            # The user's own window — never the pill itself (it is foreground once the user typed an answer).
+            # The user's own window - never the pill itself (it is foreground once the user typed an answer).
             $fg = [NoActivateBannerForm]::GetForegroundWindow()
             if ($fg -ne $form.Handle) { $script:userWindow = $fg }
         })
         if ($line) { $b.Add_Click({ param($sender, $e) Send-Click ([string]$sender.Tag) }) }
         return $b
     }
-    $gray = [System.Drawing.Color]::FromArgb(44, 48, 57)
-    $dim  = $muted
+    $blueHover = Rgb 168 202 255
+    $dim = $muted
 
     $choices = New-Object System.Collections.ArrayList
     if ($env:CLAWD_BANNER_CHOICES) {
@@ -549,83 +884,54 @@ if ($env:CLAWD_BANNER_MODE -eq 'paused') {
     $hasInput = $inputCfg -is [System.Management.Automation.PSCustomObject]
     $multi    = $hasInput -and ($inputCfg.multiline -eq $true)
     $extra    = New-Object System.Collections.ArrayList   # card controls, added to the form below
-
-    $y = 38 + $msgH + 14
+    $choiceButtons = New-Object System.Collections.ArrayList
     for ($i = 0; $i -lt $choices.Count; $i++) {
-        $cb = New-PillButton ([string]$choices[$i]) ('BANNER_CHOICE ' + $i) $pad $y ([System.Drawing.Color]::FromArgb(34, 38, 46))
-        $cb.Font      = New-Object System.Drawing.Font('Segoe UI', 10)
-        $cb.TextAlign = 'MiddleLeft'
-        $cb.Padding   = New-Object System.Windows.Forms.Padding(10, 0, 10, 0)
-        $cb.AutoEllipsis = $true
-        $cb.Size      = New-Object System.Drawing.Size(($form.Width - 2 * $pad), 34)
-        [void]$extra.Add($cb)
-        $y += 40
+        $cb = New-PillButton ([string]$choices[$i]) ('BANNER_CHOICE ' + $i) $ghost $ghostHover $ink
+        $cb.LeftAlign = $true
+        [void]$extra.Add($cb); [void]$choiceButtons.Add($cb)
     }
-    if ($choices.Count -gt 0) { $y += 6 }
 
     # The text box. With `input` it is on the card from the start (a click into it takes the keyboard); without, it is
     # "Something else": the buttons give way to the box + Send. Sent as BANNER_REPLY <base64 UTF-8> (one line, whatever
     # was typed).
     $reply = New-Object System.Windows.Forms.TextBox
-    $reply.Font        = New-Object System.Drawing.Font('Segoe UI', 10)
-    $reply.BackColor   = [System.Drawing.Color]::FromArgb(34, 38, 46)
-    $reply.ForeColor   = [System.Drawing.Color]::White
+    $reply.BackColor   = Rgb 33 40 54
+    $reply.ForeColor   = $ink
     $reply.BorderStyle = 'FixedSingle'
     $reply.Visible     = $false
-    $send = New-PillButton 'Send' '' ($form.Width - $pad - 76) 0 $blue
-    $send.Size    = New-Object System.Drawing.Size(76, 30)
+    $send = New-PillButton 'Send' '' $blue $blueHover $panel
     $send.Visible = $false
+    $hint = $null; $warn = $null
     if ($hasInput) {
         $ph = [string]$inputCfg.placeholder
         if ($ph) {
             $hint = New-Object System.Windows.Forms.Label
             $hint.Text = $ph; $hint.UseMnemonic = $false
-            $hint.Font = New-Object System.Drawing.Font('Segoe UI', 9); $hint.ForeColor = $dim
-            $hint.BackColor = [System.Drawing.Color]::Transparent
+            $hint.ForeColor = $dim
+            $hint.BackColor = $panel
             $hint.AutoSize = $false; $hint.AutoEllipsis = $true
-            $hint.Size = New-Object System.Drawing.Size(($form.Width - 2 * $pad), 16)
-            $hint.Location = New-Object System.Drawing.Point($pad, $y)
             [void]$extra.Add($hint)
-            $y += 20
         }
-        $boxH = 26
-        if ($multi) { $boxH = 66; $reply.Multiline = $true; $reply.AcceptsReturn = $true; $reply.ScrollBars = 'Vertical' }
-        $reply.Location = New-Object System.Drawing.Point($pad, $y)
-        $reply.Size     = New-Object System.Drawing.Size(($form.Width - 2 * $pad - 84), $boxH)
+        if ($multi) { $reply.Multiline = $true; $reply.AcceptsReturn = $true; $reply.ScrollBars = 'Vertical' }
         $reply.Visible  = $true
-        $send.Location  = New-Object System.Drawing.Point(($form.Width - $pad - 76), $y)
         $send.Visible   = $true
-        $y += [Math]::Max($boxH, 30) + 2
         $warn = New-Object System.Windows.Forms.Label
         $warn.Text = 'Don''t type passwords here'
-        $warn.Font = New-Object System.Drawing.Font('Segoe UI', 9); $warn.ForeColor = $dim
-        $warn.BackColor = [System.Drawing.Color]::Transparent
+        $warn.ForeColor = $dim
+        $warn.BackColor = $panel
         $warn.AutoSize = $false
-        $warn.Size = New-Object System.Drawing.Size(($form.Width - 2 * $pad), 16)
-        $warn.Location = New-Object System.Drawing.Point($pad, $y)
         [void]$extra.Add($warn)
-        $y += 26
     }
 
     # The row: "Something else..." on the left; End task and Resume on the right (Resume is the main button unless
     # the choices are the answer).
-    $btnY = $y
-    $resumeColor = $blue
-    if ($choices.Count -gt 0) { $resumeColor = $gray }
-    $yes = New-PillButton 'Resume' 'BANNER_RESUME' ($form.Width - $pad - 96) $btnY $resumeColor
-    $yes.Size = New-Object System.Drawing.Size(96, 30)
-    $no  = New-PillButton 'End task' 'BANNER_END' ($form.Width - $pad - 96 - 8 - 96) $btnY $gray
-    $no.Size = New-Object System.Drawing.Size(96, 30)
-    $no.ForeColor = [System.Drawing.Color]::FromArgb(248, 113, 113)
+    if ($choices.Count -gt 0) { $yes = New-PillButton 'Resume' 'BANNER_RESUME' $ghost $ghostHover $ink }
+    else { $yes = New-PillButton 'Resume' 'BANNER_RESUME' $blue $blueHover $panel }
+    $no  = New-PillButton 'End task' 'BANNER_END' (Rgb 255 123 144 33) (Rgb 255 123 144 56) $pink
     if ($hasInput) {
         $other = $null   # the box is already there
     } else {
-        $other = New-PillButton ('Something else' + [char]0x2026) '' $pad $btnY $gray
-        $other.Size = New-Object System.Drawing.Size(132, 30)
-        $other.ForeColor = [System.Drawing.Color]::FromArgb(147, 180, 245)
-        $reply.Location = New-Object System.Drawing.Point($pad, ($btnY + 3))
-        $reply.Size     = New-Object System.Drawing.Size(($form.Width - 2 * $pad - 84), 26)
-        $send.Location  = New-Object System.Drawing.Point(($form.Width - $pad - 76), $btnY)
+        $other = New-PillButton ('Something else' + [char]0x2026) '' $ghost $ghostHover $blue
     }
 
     function Send-Reply {
@@ -677,9 +983,70 @@ if ($env:CLAWD_BANNER_MODE -eq 'paused') {
         }
     })
 
-    $form.Height = $btnY + 30 + 16
+    # Every size and place, from the current scale: at the start, and again when the monitor's scale changes.
+    function Update-CardLayout {
+        $pad = Px 18
+        $w = Px 460
+        $inner = $w - 2 * $pad
+        $dot.Size = New-Object System.Drawing.Size((Px 44), (Px 44)); $dot.Px = Px 30
+        $dot.Location = New-Object System.Drawing.Point((Px 6), 0)
+        $title.Font = New-PxFont $faceSemi 12.5
+        $title.Location = New-Object System.Drawing.Point((Px 52), ((Px 22) - [int]($title.PreferredHeight / 2)))
+        $msg.Font = New-PxFont $faceText 13.5
+        $msg.MaximumSize = New-Object System.Drawing.Size($inner, 0)
+        $msg.Location = New-Object System.Drawing.Point($pad, (Px 46))
+        $msgH = $msg.GetPreferredSize((New-Object System.Drawing.Size($inner, 0))).Height
+        $y = (Px 46) + $msgH + (Px 14)
+        foreach ($cb in $choiceButtons) {
+            $cb.Font = New-PxFont $faceText 13; $cb.PadX = Px 12; $cb.Corner = Px 10
+            $cb.Size = New-Object System.Drawing.Size($inner, (Px 34))
+            $cb.Location = New-Object System.Drawing.Point($pad, $y)
+            $y += Px 40
+        }
+        if ($choices.Count -gt 0) { $y += Px 6 }
+        $reply.Font = New-PxFont $faceText 13
+        $send.Font = New-PxFont $faceSemi 13; $send.Corner = Px 9
+        $send.Size = New-Object System.Drawing.Size((Px 76), (Px 30))
+        if ($hasInput) {
+            if ($hint) {
+                $hint.Font = New-PxFont $faceText 12
+                $hint.Size = New-Object System.Drawing.Size($inner, (Px 16))
+                $hint.Location = New-Object System.Drawing.Point($pad, $y)
+                $y += Px 20
+            }
+            $boxH = Px 26
+            if ($multi) { $boxH = Px 66 }
+            $reply.Location = New-Object System.Drawing.Point($pad, $y)
+            $reply.Size     = New-Object System.Drawing.Size(($inner - (Px 84)), $boxH)
+            $send.Location  = New-Object System.Drawing.Point(($w - $pad - (Px 76)), $y)
+            # A one-line box is as tall as its font makes it: Send is as tall as the box, in line with it.
+            $send.Size      = New-Object System.Drawing.Size((Px 76), $(if ($multi) { Px 30 } else { $reply.Height }))
+            $y += [Math]::Max($reply.Height, (Px 30)) + (Px 2)
+            $warn.Font = New-PxFont $faceText 12
+            $warn.Size = New-Object System.Drawing.Size($inner, (Px 16))
+            $warn.Location = New-Object System.Drawing.Point($pad, $y)
+            $y += Px 26
+        }
+        $btnY = $y
+        foreach ($b in @($yes, $no)) { $b.Font = New-PxFont $faceSemi 13; $b.Corner = Px 9 }
+        $yes.Size = New-Object System.Drawing.Size((Px 96), (Px 30))
+        $yes.Location = New-Object System.Drawing.Point(($w - $pad - (Px 96)), $btnY)
+        $no.Size = New-Object System.Drawing.Size((Px 96), (Px 30))
+        $no.Location = New-Object System.Drawing.Point(($w - $pad - (Px 96) - (Px 8) - (Px 96)), $btnY)
+        if ($other) {
+            $other.Font = New-PxFont $faceSemi 13; $other.Corner = Px 9
+            $other.Size = New-Object System.Drawing.Size((Px 132), (Px 30))
+            $other.Location = New-Object System.Drawing.Point($pad, $btnY)
+            $reply.Size     = New-Object System.Drawing.Size(($inner - (Px 84)), (Px 26))
+            $reply.Location = New-Object System.Drawing.Point($pad, [int]($btnY + ((Px 30) - $reply.Height) / 2))
+            $send.Location  = New-Object System.Drawing.Point(($w - $pad - (Px 76)), $btnY)
+        }
+        $form.Size = New-Object System.Drawing.Size($w, ($btnY + (Px 30) + (Px 16)))
+        Set-PillShape $form 22
+    }
     foreach ($ctl in @($dot, $title, $msg) + @($extra) + @($yes, $other, $no, $reply, $send)) { if ($ctl) { $form.Controls.Add($ctl) } }
-    Set-PillShape $form 14
+    Update-CardLayout
+    $form.add_PillDpiChanged([Action[int]]{ param($d) if (Sync-Dpi) { Update-CardLayout } })
 
     $timer = New-Object System.Windows.Forms.Timer
     $timer.Interval = 900
@@ -699,35 +1066,40 @@ if ($env:CLAWD_BANNER_MODE -eq 'paused') {
 }
 
 # ── RUNNING: desktop control in progress ─────────────────────────────────────
-# [dot] ClawdCursor  Typing in Edge  0:42  [Pause] [Stop]
-$form.Height = 38
+# (orb) [dot] ClawdCursor / Typing in Edge   0:42  (Pause) (Stop)
+$dormantText = "Dormant $([char]0x00B7) say 'hey realtime'"
 
-function New-PillLabel([string]$text, [string]$font, [float]$size, $color) {
+function New-PillLabel([string]$text, $color) {
     $l = New-Object System.Windows.Forms.Label
     $l.Text = $text; $l.UseMnemonic = $false
-    $l.Font = New-Object System.Drawing.Font($font, $size)
     $l.ForeColor = $color
-    # The pill's own colour, not Transparent: a transparent label repaints the whole pill under it (the outline, in the
-    # script's Paint handler) each time its text changes - the clock, every second (#414).
-    $l.BackColor = $form.BackColor
+    # The pill's own colour, not Transparent: a transparent label repaints the whole pill under it each time its text
+    # changes - the clock, every second (#414).
+    $l.BackColor = $panel
     $l.AutoSize = $true
     return $l
 }
-$dot      = New-Object Orb
-$dot.BackColor = $form.BackColor
-$brand    = New-PillLabel 'ClawdCursor' 'Segoe UI Semibold' 9 $muted
-$activity = New-PillLabel 'Working' 'Segoe UI Semibold' 9.5 ([System.Drawing.Color]::White)
-$elapsed  = New-PillLabel '0:00' 'Segoe UI' 9 $muted
+$dot = New-Object Orb
+$dot.BackColor = $panel
+$status = New-Object StatusDot
+$status.BackColor = $panel
+$status.Dot = $blue
+$brand    = New-PillLabel 'ClawdCursor' $muted
+$activity = New-PillLabel 'Working' $ink
+$elapsed  = New-PillLabel '0:00' $muted
 # The pill keeps one small size (owner, 2026-11-19: never growing with its text, and "small like it was before"). The
 # activity shows through a window as wide as "running in background"; text that does not fit runs through it like an
 # LED marquee sign, round and round. The clock has room for 99:59.
 $track = New-Object System.Windows.Forms.Panel
-$track.BackColor = $form.BackColor
-$track.Size = New-Object System.Drawing.Size(([System.Windows.Forms.TextRenderer]::MeasureText('running in background', $activity.Font).Width), $activity.PreferredHeight)
+$track.BackColor = $panel
 $track.Controls.Add($activity)
 $script:loop = 0                                     # px from one copy of the text to the next; 0: it fits and stands still
 $script:still = [Diagnostics.Stopwatch]::StartNew()  # a new text stands still a moment before it runs
+$script:actText = if ($env:CLAWD_BANNER_ACTIVITY) { [string]$env:CLAWD_BANNER_ACTIVITY } else { 'Working' }
+$marquee = New-Object System.Windows.Forms.Timer
+$marquee.Interval = 30
 function Set-Activity([string]$t) {
+    $script:actText = $t
     $one = [System.Windows.Forms.TextRenderer]::MeasureText($t, $activity.Font).Width
     if ($one -le $track.Width) { $script:loop = 0; $activity.Text = $t }
     else {
@@ -737,10 +1109,9 @@ function Set-Activity([string]$t) {
     }
     $activity.Location = New-Object System.Drawing.Point(0, 0)
     $script:still.Restart()
+    # The marquee's timer runs only while a text runs: a script tick thirty times a second is CPU for nothing.
+    if ($script:loop -gt 0) { $marquee.Start() } else { $marquee.Stop() }
 }
-Set-Activity $(if ($env:CLAWD_BANNER_ACTIVITY) { [string]$env:CLAWD_BANNER_ACTIVITY } else { 'Working' })
-$marquee = New-Object System.Windows.Forms.Timer
-$marquee.Interval = 30
 $marquee.Add_Tick({
     if ($script:loop -le 0 -or $script:still.ElapsedMilliseconds -lt 1200) { return }
     $x = $activity.Left - 1
@@ -748,95 +1119,110 @@ $marquee.Add_Tick({
     $activity.Left = $x
 })
 $elapsed.AutoSize = $false
-$elapsed.TextAlign = 'MiddleLeft'
-$elapsed.Size = New-Object System.Drawing.Size(([System.Windows.Forms.TextRenderer]::MeasureText('99:59', $elapsed.Font).Width), $elapsed.PreferredHeight)
+$elapsed.TextAlign = 'MiddleRight'
 
-# Stop: a click stops (as a double-click anywhere does). A label, not a Button: a Button takes focus on click.
-$stop = New-PillLabel 'Stop' 'Segoe UI Semibold' 9 ([System.Drawing.Color]::FromArgb(252, 165, 165))
-$stop.AutoSize  = $false
-$stop.TextAlign = 'MiddleCenter'
-$stop.BackColor = [System.Drawing.Color]::FromArgb(64, 30, 33)
-$stop.Size      = New-Object System.Drawing.Size(52, 24)
-$stop.Cursor    = [System.Windows.Forms.Cursors]::Hand
-Set-Round $stop 6
-$stop.Add_MouseEnter({ $stop.BackColor = [System.Drawing.Color]::FromArgb(92, 38, 42) })
-$stop.Add_MouseLeave({ $stop.BackColor = [System.Drawing.Color]::FromArgb(64, 30, 33) })
+# Stop: a click stops (as a double-click anywhere does). A round button that is not a Button (a Button takes focus on click);
+# its icon is drawn, not a font glyph.
+$stop = New-Object PillButton
+$stop.Text = 'Stop'; $stop.Glyph = 'stop'; $stop.BackColor = $panel
+$stop.Ink = $pink; $stop.Fill = Rgb 255 123 144 33; $stop.HoverFill = Rgb 255 123 144 56
 
 # Pause: the agent waits, background work included, until Resume here (owner, 2026-11-18). The parent decides: it answers
 # "HELD ON" and the button becomes Resume. Only a line on stdout: the pill stays.
-$holdIdle = [System.Drawing.Color]::FromArgb(58, 62, 72)
-$holdHover = [System.Drawing.Color]::FromArgb(78, 84, 96)
-$resumeIdle = [System.Drawing.Color]::FromArgb(37, 99, 235)
-$resumeHover = [System.Drawing.Color]::FromArgb(59, 130, 246)
-$hold = New-PillLabel 'Pause' 'Segoe UI Semibold' 9 ([System.Drawing.Color]::White)
-$hold.AutoSize  = $false
-$hold.TextAlign = 'MiddleCenter'
-$hold.BackColor = $holdIdle
-$hold.Size      = New-Object System.Drawing.Size(60, 24)
-$hold.Cursor    = [System.Windows.Forms.Cursors]::Hand
+$hold = New-Object PillButton
+$hold.Text = 'Pause'; $hold.Glyph = 'pause'; $hold.BackColor = $panel
+$hold.Ink = $ink; $hold.Fill = $ghost; $hold.HoverFill = $ghostHover
 $hold.Tag       = 'BANNER_PAUSE'
-Set-Round $hold 6
-$hold.Add_MouseEnter({ $hold.BackColor = if ($hold.Tag -eq 'BANNER_RESUME') { $resumeHover } else { $holdHover } })
-$hold.Add_MouseLeave({ $hold.BackColor = if ($hold.Tag -eq 'BANNER_RESUME') { $resumeIdle } else { $holdIdle } })
 $hold.Add_Click({ [Console]::Out.WriteLine([string]$hold.Tag); [Console]::Out.Flush() })
 
-# clawdcursor realtime (MIC / LEVEL / LINES on stdin): a mic in the orb's place, a text for each state, and the thread of the
-# last lines under the pill. Until the first MIC line ($script:mic is null) the pill is exactly the one above.
-$micIcon = New-Object MicIcon
-$micIcon.BackColor = $form.BackColor
-$micIcon.Visible = $false
+# clawdcursor realtime (MIC / LEVEL / LINES on stdin): the orb is the mic's state, a text for each state, and the thread of
+# the last lines under the bar. Until the first MIC line ($script:mic is null) the pill is the plain running one: the orb at work.
 $script:mic = $null
-$script:workText = if ($env:CLAWD_BANNER_ACTIVITY) { [string]$env:CLAWD_BANNER_ACTIVITY } else { 'Working' }
+$script:workText = $script:actText
 $script:threadRows = @()
-$script:rowH = 18
-$trackDefault = $track.Width
-$dormantText = "Dormant $([char]0x00B7) say 'hey realtime'"
-$trackDormant = [System.Windows.Forms.TextRenderer]::MeasureText($dormantText, $activity.Font).Width
-$form.Controls.Add($micIcon)
+$hair = New-Object System.Windows.Forms.Panel      # the 1 px line between the bar and the thread
+$hair.BackColor = Rgb 41 46 57
+$hair.Visible = $false
+foreach ($c in @($dot, $status, $brand, $track, $elapsed, $hold, $stop, $hair)) { $form.Controls.Add($c) }
+
+# Every size that is a pixel count, from the current scale: at the start, and again when the monitor's scale changes.
+function Apply-Scale {
+    $brand.Font    = New-PxFont $faceText 10.5
+    $activity.Font = New-PxFont $faceSemi 13.5
+    $elapsed.Font  = New-PxFont $faceText 12
+    $dot.Size = New-Object System.Drawing.Size((Px 44), (Px 44)); $dot.Px = Px 30
+    $status.Size = New-Object System.Drawing.Size((Px 6), (Px 6))
+    $hold.Size = New-Object System.Drawing.Size((Px 28), (Px 28))
+    $stop.Size = New-Object System.Drawing.Size((Px 28), (Px 28))
+    $script:trackDefault = [System.Windows.Forms.TextRenderer]::MeasureText('running in background', $activity.Font).Width
+    $script:trackDormant = [System.Windows.Forms.TextRenderer]::MeasureText($dormantText, $activity.Font).Width
+    $track.Size = New-Object System.Drawing.Size($(if ($script:mic -eq 'dormant') { $script:trackDormant } else { $script:trackDefault }), $activity.PreferredHeight)
+    $elapsed.Size = New-Object System.Drawing.Size(([System.Windows.Forms.TextRenderer]::MeasureText('99:59', $elapsed.Font).Width), $elapsed.PreferredHeight)
+    foreach ($r in $script:threadRows) { $r.Font = New-PxFont $faceText 12.5; $r.Height = Px 20 }
+    Set-Activity $script:actText
+}
+Apply-Scale
 
 function Update-Layout {
+    if (Sync-Dpi) { Apply-Scale }
     $busy = ($null -eq $script:mic) -or ($script:mic -eq 'working')   # the clock and Pause belong to work in progress
-    $dot.Visible = $busy; $micIcon.Visible = -not $busy
     $elapsed.Visible = $busy; $hold.Visible = $busy
-    $x = 12
-    $dot.Location = New-Object System.Drawing.Point(($x - 2), 9)
-    $micIcon.Location = New-Object System.Drawing.Point(($x - 2), 9)
-    $x += $(if ($busy) { $dot.Width } else { $micIcon.Width }) + 2
-    $brand.Location = New-Object System.Drawing.Point($x, 11);        $x += $brand.PreferredWidth + 4
-    $track.Location = New-Object System.Drawing.Point($x, 10);        $x += $track.Width + 6
-    if ($busy) { $elapsed.Location = New-Object System.Drawing.Point($x, 11); $x += $elapsed.Width + 10 }
+    $h = Px 44
+    $blank = ($script:actText -eq '')                                # idle: the brand line stands alone, centred
+    $dot.Location = New-Object System.Drawing.Point(0, 0)
+    $x = Px 46
+    $bh = $brand.PreferredHeight
+    $blockH = $bh + $(if ($blank) { 0 } else { $track.Height + (Px 1) })
+    $top = [int](($h - $blockH) / 2)
+    $status.Location = New-Object System.Drawing.Point($x, ($top + [int](($bh - $status.Height) / 2)))
+    $brand.Location = New-Object System.Drawing.Point(($x + $status.Width + (Px 5)), $top)
+    $track.Visible = -not $blank
+    $track.Location = New-Object System.Drawing.Point($x, ($top + $bh + (Px 1)))
+    $colW = $status.Width + (Px 5) + $brand.PreferredWidth
+    if (-not $blank) { $colW = [Math]::Max($colW, $track.Width) }
+    $x += $colW + (Px 14)
+    if ($busy) {
+        $elapsed.Location = New-Object System.Drawing.Point($x, [int](($h - $elapsed.Height) / 2))
+        $x += $elapsed.Width + (Px 8)
+    }
     $holdX = $x
-    if ($busy) { $x += $hold.Width + 6 }
+    if ($busy) { $x += $hold.Width + (Px 6) }
     $stopX = $x
-    $x += $stop.Width + 7
-    # The thread needs room: the pill is then as wide as 340 px, with Pause and Stop at its right edge.
+    $x += $stop.Width + (Px 8)                                       # the same 8 DIP from the edge as from the top: round and level with the cap
+    # The thread needs room: the pill is then as wide as 340 DIP, with Pause and Stop at its right edge.
     $rows = $script:threadRows.Count
-    if ($rows -gt 0 -and $x -lt 340) { $shift = 340 - $x; $holdX += $shift; $stopX += $shift; $x = 340 }
-    $hold.Location = New-Object System.Drawing.Point($holdX, 7)
-    $stop.Location = New-Object System.Drawing.Point($stopX, 7)
-    $form.Width = $x
+    if ($rows -gt 0 -and $x -lt (Px 340)) { $shift = (Px 340) - $x; $holdX += $shift; $stopX += $shift; $x = Px 340 }
+    $btnY = [int](($h - $stop.Height) / 2)
+    $hold.Location = New-Object System.Drawing.Point($holdX, $btnY)
+    $stop.Location = New-Object System.Drawing.Point($stopX, $btnY)
+    $hairH = [Math]::Max(1, [int][Math]::Round($script:scale))
+    $hair.Visible = $rows -gt 0
+    $hair.SetBounds((Px 14), $h, ($x - 2 * (Px 14)), $hairH)
+    $rowH = Px 20
     for ($i = 0; $i -lt $rows; $i++) {
         $r = $script:threadRows[$i]
-        $r.Location = New-Object System.Drawing.Point(14, (38 + 2 + $i * $script:rowH))
-        $r.Width = $form.Width - 28
+        $r.Location = New-Object System.Drawing.Point((Px 18), ($h + $hairH + (Px 8) + $i * $rowH))
+        $r.Width = $x - 2 * (Px 18)
     }
-    $form.Height = if ($rows -gt 0) { 38 + 2 + $rows * $script:rowH + 8 } else { 38 }
+    $total = if ($rows -gt 0) { $h + $hairH + (Px 8) + $rows * $rowH + (Px 10) } else { $h }
+    if ($form.Width -ne $x -or $form.Height -ne $total) { $form.Size = New-Object System.Drawing.Size($x, $total) }
     # Every time, not only on a new width: the work may have moved to another monitor.
-    Set-PillShape $form $(if ($rows -gt 0) { 16 } else { 19 })
+    Set-PillShape $form 22
 }
 Update-Layout
 
-# What the pill says in each state (owner: the activity text is blank when idle).
+# What the pill says in each state (owner: the activity text is blank when idle) - and what its orb and dot show.
 function Set-MicState([string]$state) {
     if (@('idle', 'listening', 'transcribing', 'working', 'dormant') -notcontains $state) { return }
     $script:mic = $state
-    $track.Width = if ($state -eq 'dormant') { $trackDormant } else { $trackDefault }
+    $track.Width = if ($state -eq 'dormant') { $script:trackDormant } else { $script:trackDefault }
+    $dot.Alpha = 1; $dot.Glow = ($state -eq 'listening')
     switch ($state) {
-        'idle'         { $micIcon.Set($false, $false); Set-Activity '' }
-        'listening'    { $micIcon.Set($true, $true);   Set-Activity 'Listening' }
-        'transcribing' { $micIcon.Set($true, $false);  Set-Activity ('Transcribing' + [char]0x2026) }
-        'dormant'      { $micIcon.Set($false, $false); Set-Activity $dormantText }
-        'working'      { $micIcon.Set($false, $false); Set-Activity $script:workText; $clock.Restart() }
+        'idle'         { $dot.State = 'breathing'; $status.Dot = $grey;  Set-Activity '' }
+        'listening'    { $dot.State = 'listening'; $status.Dot = $green; Set-Activity 'Listening' }
+        'transcribing' { $dot.State = 'searching'; $status.Dot = $blue;  Set-Activity ('Transcribing' + [char]0x2026) }
+        'dormant'      { $dot.State = 'breathing'; $dot.Alpha = 0.45; $status.Dot = $grey; Set-Activity $dormantText }
+        'working'      { $dot.State = 'working';   $status.Dot = $blue;  Set-Activity $script:workText; $clock.Restart() }
     }
     Update-Layout
 }
@@ -847,12 +1233,12 @@ function Set-Thread($json) {
     try { $items = @($json | ConvertFrom-Json) } catch { }
     foreach ($it in ($items | Select-Object -Last 3)) {
         if (-not $it -or -not $it.t) { continue }
-        $color = if ($it.d) { [System.Drawing.Color]::FromArgb(112, 118, 130) } else { [System.Drawing.Color]::White }
-        $l = New-PillLabel ([string]$it.t) 'Segoe UI' 9 $color
-        $l.AutoSize = $false
-        $l.AutoEllipsis = $true
-        $l.Height = $script:rowH
-        $l.TextAlign = 'MiddleLeft'
+        $l = New-Object ThreadLine
+        $l.Text = [string]$it.t
+        $l.Dim = [bool]$it.d
+        $l.BackColor = $panel
+        $l.Font = New-PxFont $faceText 12.5
+        $l.Height = Px 20
         $form.Controls.Add($l)
         Enable-Drag $l
         $script:threadRows += $l
@@ -867,33 +1253,36 @@ $form.add_ActivityChanged([Action[string]]{
     if ($null -eq $script:mic -or $script:mic -eq 'working') { Set-Activity $t; Update-Layout }
 })
 $form.add_MicChanged([Action[string]]{ param($s) Set-MicState $s })
-$form.add_LevelChanged([Action[double]]{ param($v) $micIcon.Level = $v })
+$form.add_LevelChanged([Action[double]]{ param($v) $dot.Level = $v })
 $form.add_LinesChanged([Action[string]]{ param($j) Set-Thread $j })
 $form.add_OrbChanged([Action[string]]{ param($s) $dot.State = $s })
+$form.add_PillDpiChanged([Action[int]]{ param($d) Update-Layout })
 $form.add_HeldChanged([Action[bool]]{
     param($on)
-    if ($on) { $hold.Text = 'Resume'; $hold.Tag = 'BANNER_RESUME'; $hold.BackColor = $resumeIdle }
-    else     { $hold.Text = 'Pause';  $hold.Tag = 'BANNER_PAUSE';  $hold.BackColor = $holdIdle }
+    if ($on) { $hold.Text = 'Resume'; $hold.Tag = 'BANNER_RESUME'; $hold.Glyph = 'play';  $hold.Ink = $blue; $hold.Fill = Rgb 137 182 255 51; $hold.HoverFill = Rgb 137 182 255 77 }
+    else     { $hold.Text = 'Pause';  $hold.Tag = 'BANNER_PAUSE';  $hold.Glyph = 'pause'; $hold.Ink = $ink;  $hold.Fill = $ghost;               $hold.HoverFill = $ghostHover }
 })
 
 # The clock counts from when the pill appeared (the orb moves by itself).
+$script:ticks = 0
 $clock = [System.Diagnostics.Stopwatch]::StartNew()
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 700
 $timer.Add_Tick({
     $s = [int]$clock.Elapsed.TotalSeconds
     $t = '{0}:{1:00}' -f [int][Math]::Floor($s / 60), ($s % 60)
-    if ($elapsed.Text -ne $t) { $elapsed.Text = $t; Update-Layout }
+    # The clock's width is fixed: only its text changes. The layout (the monitor the work is on) is looked at about every third
+    # second - Update-Layout is script, and a second-by-second run of it was most of the pill's CPU.
+    if ($elapsed.Text -ne $t) { $elapsed.Text = $t; $script:ticks++; if ($script:ticks % 3 -eq 0) { Update-Layout } }
     $form.KeepOnTop()
 })
 $timer.Start()
-$marquee.Start()
 
 $stopHandler = { Send-Line 'BANNER_STOP' }
 $stop.Add_Click($stopHandler)
 $form.Add_MouseDoubleClick($stopHandler)
-foreach ($c in @($dot, $micIcon, $brand, $track, $activity, $elapsed)) { $c.Add_MouseDoubleClick($stopHandler) }
+foreach ($c in @($dot, $status, $brand, $track, $activity, $elapsed)) { $c.Add_MouseDoubleClick($stopHandler) }
 
-foreach ($c in @($form, $dot, $micIcon, $brand, $track, $activity, $elapsed)) { Enable-Drag $c }
+foreach ($c in @($form, $dot, $status, $brand, $track, $activity, $elapsed, $hair)) { Enable-Drag $c }
 $form.Add_Shown({ $form.StartStdinCommands() })
 [System.Windows.Forms.Application]::Run($form)
