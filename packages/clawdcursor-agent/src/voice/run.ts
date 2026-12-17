@@ -25,7 +25,7 @@ import { VoiceSession, type MenuDeps } from './session';
 import { isStoppedNow, resumeControl, watchStop } from './stop-watch';
 import { defaultSetupDeps, ensureVoiceModels, ensureVoicePackages, missingPackages, unsupportedReason, type SetupDeps } from './setup';
 import { missingModels } from './models';
-import { addLesson, ensureLessonsFile, lessonCount, recordRun, reviewPrompt } from './learn';
+import { addLesson, ensureLessonsFile, lessonCount, recordRun, relevantLessons, reviewPrompt } from './learn';
 import { openInDefaultApp, startReview, type Review } from './review';
 
 /** Half a second of silence at the model's 16 kHz. */
@@ -88,7 +88,7 @@ const REAL: Omit<VoiceDeps, 'setup'> = {
     const rtToken = randomBytes(32).toString('hex');
     return startBridge(await connectUpstream(realtimeEntry(ctx, runId, rtToken)), { rtToken });
   },
-  newAgent: (which, cli, ctx, server, model) => createAgent(which, { cli, node: ctx.node, coreEntry: ctx.coreEntry, server, model, trace: agentTrace(ctx.dataDir, process.env, which) }),
+  newAgent: (which, cli, ctx, server, model) => createAgent(which, { cli, node: ctx.node, coreEntry: ctx.coreEntry, server, model, trace: agentTrace(ctx.dataDir, process.env, which), notes: (request, skip) => relevantLessons(ctx.dataDir, request, skip) }),
   untilQuit(shutdown) {
     return new Promise(resolve => {
       // Ctrl+C, a kill, and the terminal window being closed (SIGHUP; SIGBREAK on Windows): all end it cleanly.
