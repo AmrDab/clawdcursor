@@ -47,7 +47,10 @@ export interface VoiceAgent {
 
 export type Spawn = typeof start;
 
-export interface AgentOptions { cli: CliStatus & { exe: string }; node: string; coreEntry: string; model?: string; spawn?: Spawn;
+/** A conversation left alone this long is not continued: the next request starts a fresh one (a day-long conversation costs tokens on every turn). */
+export const ROTATE_AFTER_MS = 10 * 60_000;
+
+export interface AgentOptions { cli: CliStatus & { exe: string }; node: string; coreEntry: string; model?: string; spawn?: Spawn; now?: () => number;
   /** Realtime's shared server (bridge.ts): the agent connects to it instead of starting a clawdcursor of its own; `runId` is the one that server runs under. */
   server?: McpHttp & { runId: string } }
 
@@ -113,6 +116,7 @@ export class ClaudeVoiceAgent implements VoiceAgent {
       const text = (ev.text || this.lastText).trim();
       this.lastText = '';
       const p = this.pending; this.pending = null;
+      this.lastDoneAt = (this.o.now ?? Date.now)();
       p?.({ ok: ev.error !== true, text });
     }
   }
@@ -149,12 +153,25 @@ export class ClaudeVoiceAgent implements VoiceAgent {
     });
   }
 
+  /** When the last request finished; null until there has been one (a process only warmed up has no conversation to drop). */
+  private lastDoneAt: number | null = null;
+
   send(text: string): Promise<AgentReply> {
+    if (this.child && !this.pending && this.lastDoneAt !== null && (this.o.now ?? Date.now)() - this.lastDoneAt > ROTATE_AFTER_MS) this.rotate();
     return new Promise(resolve => {
       this.child ??= this.launch();
       this.pending = resolve;
       this.child.stdin!.write(streamJsonUser(text));
     });
+  }
+
+  /** End the idle process quietly: nothing is waiting on it, and the next send starts a new conversation. */
+  private rotate(): void {
+    const child = this.child, dir = this.workDir;
+    this.child = null; this.workDir = null; this.lastDoneAt = null;
+    if (!child) return;
+    killTree(child.pid);
+    if (dir) removeAfterExit(child, dir);
   }
 
   abort(): void {
