@@ -913,6 +913,17 @@ describe('hands-free: what it acts on', () => {
     expect(h.link.pills.at(-1)).toBe('dormant');
     expect(h.lines.some(l => /Dormant \(that was not for me\)/.test(l))).toBe(true);
   });
+  it('a lone "And" or "Um" in the follow-up window is not sent, and listening goes on', async () => {
+    const h = hands({ transcripts: ['Um can you uh open the invoice folder?', 'And', 'Um'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    h.agent.settle({ ok: true, text: 'Opened.' });
+    await tick(); await tick();
+    await h.say(); await h.say();
+    expect(h.agent.sent).toEqual(['Um can you uh open the invoice folder?']);
+    expect(h.link.pills.at(-1)).toBe('listening');
+  });
   it('a sound too short to be speech is not decoded', async () => {
     const h = hands({ transcripts: ['open paint'] });
     h.session.start();

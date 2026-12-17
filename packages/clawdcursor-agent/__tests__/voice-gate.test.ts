@@ -187,6 +187,10 @@ describe('matchWake: the phrase at the start of what Parakeet heard', () => {
 });
 
 describe('isLoneWord', () => {
-  it.each(['Okay.', 'um', 'Yes', 'no!', 'Yeah,', 'hmm...', 'thank you', 'So'])('%s', t => expect(isLoneWord(t)).toBe(true));
-  it.each(['open paint', 'okay open paint', 'yes please do', 'what time is it', 'um okay', ''])('not: %s', t => expect(isLoneWord(t)).toBe(false));
+  it('"And then save it" is still a follow-up; a lone "And" never was one', () => {
+    expect(isInstruction('And then save it', { followUp: true })).toBe(true);
+    expect(isLoneWord('And')).toBe(true);
+  });
+  it.each(['Okay.', 'um', 'Yes', 'no!', 'Yeah,', 'hmm...', 'thank you', 'So', 'And', 'and.', 'But', 'Or', 'Then', 'Er', 'Uh,'])('%s', t => expect(isLoneWord(t)).toBe(true));
+  it.each(['open paint', 'okay open paint', 'yes please do', 'what time is it', 'um okay', '', 'and then save it'])('not: %s', t => expect(isLoneWord(t)).toBe(false));
 });

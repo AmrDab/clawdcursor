@@ -504,8 +504,8 @@ export class VoiceSession {
     if (!text) { if (woke.woke) this.thread?.add('ack', 'Listening.'); this.showPill(); return; }
     if (isStopWord(text)) { this.abortAll('Stopped.'); return; }
     if (this.card) { this.answerCard(text, source === 'ptt'); return; }
-    // The mic was opened for realtime (a tap, a wake) and a lone "okay" or "yes" came first: not a request. Keep listening, still addressed.
-    if (source === 'hf' && this.addressed && isLoneWord(text)) { this.showPill(); return; }
+    // A lone filler, "okay", "and" or "yes" (the start of a sentence, or said to oneself) is never a request, follow-up or not. Keep listening, still addressed if it was.
+    if (source === 'hf' && isLoneWord(text)) { this.showPill(); return; }
     const addressed = source === 'hf' && this.addressed;
     if (source === 'hf') this.addressed = false;   // for this one utterance only
     if (source === 'hf' && !woke.woke && !addressed && !isInstruction(text, { followUp: !this.running && this.clock() - this.lastDoneAt < (this.d.followMs ?? FOLLOW_MS) })) {
