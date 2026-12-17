@@ -1,3 +1,6 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import { createHook, createMicFactory, createRecognizer, recognizerThreads } from '../src/voice/engine';
@@ -5,8 +8,14 @@ import { createHook, createMicFactory, createRecognizer, recognizerThreads } fro
 const models = { encoder: 'e.onnx', decoder: 'd.onnx', joiner: 'j.onnx', tokens: 't.txt' };
 
 describe('recognizer threads', () => {
-  it('leaves one core free, at least 1, at most 4', () => {
-    expect([1, 2, 3, 4, 5, 8, 22].map(c => recognizerThreads(c))).toEqual([1, 1, 2, 3, 4, 4, 4]);
+  it('one thread: more spin-wait (3.0 s of CPU for a 2.5 s decode on 4 threads, 0.47 s on one)', () => {
+    expect([1, 2, 8, 22].map(c => recognizerThreads(c, {}))).toEqual([1, 1, 1, 1]);
+  });
+  it('CLAWD_VOICE_THREADS asks for more (2 to 4, and a core left free)', () => {
+    expect(recognizerThreads(22, { CLAWD_VOICE_THREADS: '3' })).toBe(3);
+    expect(recognizerThreads(22, { CLAWD_VOICE_THREADS: '12' })).toBe(4);
+    expect(recognizerThreads(2, { CLAWD_VOICE_THREADS: '4' })).toBe(1);
+    expect(recognizerThreads(22, { CLAWD_VOICE_THREADS: 'x' })).toBe(1);
   });
   it('is what the recognizer is loaded with', async () => {
     const configs: any[] = [];

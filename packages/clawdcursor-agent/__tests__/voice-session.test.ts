@@ -1381,6 +1381,38 @@ describe('every hands-free request is stamped as the person\'s own input', () =>
   });
 });
 
+describe('what keeps the wake check cheap', () => {
+  const dormant = (transcripts: string[], clock?: () => number) => { const h = hands({ startDormant: true, transcripts }); h.session.start(); return h; };
+  it('at most one check per 3 s', async () => {
+    const h = dormant(['nothing', 'hey realtime']);
+    await tick();
+    await h.say();                                   // checked: "nothing"
+    h.advance(1000);
+    await h.say();                                   // 1 s later: skipped, not decoded
+    expect(h.recognizer.transcribe).toHaveBeenCalledTimes(1);
+    h.advance(3000);
+    await h.say();                                   // checked
+    expect(h.recognizer.transcribe).toHaveBeenCalledTimes(2);
+    expect(h.link.pills.at(-1)).toBe('listening');
+  });
+  it('speech that does not follow a pause is not checked: back to back, with no quiet between', async () => {
+    const h = dormant(['music', 'hey realtime']);
+    await tick();
+    const m = h.mics[0];
+    m.onChunk!(loud(0.6)); m.onChunk!(loud(32));      // one long run of sound with no pause: cut at the longest utterance; the next one starts at once
+    await tick(); await tick();
+    const calls = h.recognizer.transcribe.mock.calls.length;
+    m.onChunk!(loud(0.6)); m.onChunk!(quiet(1)); await tick(); await tick();
+    expect(h.recognizer.transcribe.mock.calls.length).toBe(calls);
+  });
+  it('speech under 0.4 s is not checked', async () => {
+    const h = dormant(['hey realtime']);
+    await tick();
+    h.mics[0].onChunk!(loud(0.3)); h.mics[0].onChunk!(quiet(1)); await tick(); await tick();
+    expect(h.recognizer.transcribe).not.toHaveBeenCalled();
+  });
+});
+
 describe('the wake word, heard by the speech model while dormant', () => {
   const dormant = (transcripts: string[]) => { const h = hands({ startDormant: true, transcripts }); h.session.start(); return h; };
   it('an utterance that starts with the phrase wakes it', async () => {
@@ -1409,14 +1441,14 @@ describe('the wake word, heard by the speech model while dormant', () => {
     await h.say();
     expect(trace.map(l => l.split(' ').slice(1).join(' '))).toEqual(['heard "the market is slow"', 'not the phrase']);
   });
-  it('only the first 2.5 s of a long utterance are decoded to look for the phrase; the rest of it only when the phrase is there', async () => {
+  it('only the first 2 s of a long utterance are decoded to look for the phrase; the rest of it only when the phrase is there', async () => {
     const h = dormant(['the market is slow']);
     await tick();
     const m = h.mics[0];
     m.onChunk!(loud(8)); m.onChunk!(quiet(1)); await tick(); await tick(); await tick();
     expect(h.recognizer.transcribe).toHaveBeenCalledTimes(1);
     const sent = (h.recognizer.transcribe.mock.calls[0] as unknown as [Float32Array])[0];
-    expect(sent.length / SAMPLE_RATE).toBeCloseTo(2.5, 1);
+    expect(sent.length / SAMPLE_RATE).toBeCloseTo(2, 1);
   });
   it('a long utterance that begins with the phrase is decoded whole, and what follows is the request', async () => {
     const h = dormant(['hey realtime open', 'hey realtime open paint and then draw a clock']);

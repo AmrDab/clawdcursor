@@ -1,7 +1,7 @@
 /**
  * The wake word "hey realtime" is heard by the speech model realtime already loads (Parakeet): while dormant, each utterance's
- * first 2.5 s are transcribed and matched against the phrase (gate.ts matchWake; session.ts does the listening). That costs one
- * decode per utterance, so a computer that decodes slowly does not get it: at start, one 2.5 s decode is timed.
+ * first 2 s are transcribed and matched against the phrase (gate.ts matchWake; session.ts does the listening). That costs one
+ * decode per utterance, so a computer that decodes slowly does not get it: at start, one decode of the same kind (2 s) is timed.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -10,13 +10,13 @@ import { SAMPLE_RATE } from './engine';
 import { voiceDir } from './models';
 
 /**
- * A 2.5 s decode slower than this and the wake word is off on this computer. The wake phrase is heard only after a pause
+ * A wake decode (2 s of audio) slower than this and the wake word is off on this computer. The wake phrase is heard only after a pause
  * (about 0.9 s), then decoded, and it should feel instant: 700 ms is roughly where the delay starts to be noticed. It also
- * bounds the load: at 0.7 s per 2.5 s of speech a talkative room keeps a core 28% busy; the decodes are one at a time, and
- * anything said meanwhile is skipped, so a slower machine would only fall behind.
+ * bounds the load: with at most one wake decode per 3 s, 0.7 s is at worst 23% of a core, and a faster machine uses far
+ * less. The decodes are one at a time and anything said meanwhile is skipped.
  */
 export const WAKE_MAX_DECODE_MS = 700;
-const PROBE_SECONDS = 2.5;
+const PROBE_SECONDS = 2;
 /** Timed decodes after the warm-up; the fastest counts (another process starting at the same moment must not decide it). */
 const PROBES = 3;
 
@@ -31,7 +31,7 @@ function probeAudio(): Float32Array {
   return a;
 }
 
-/** Time a decode of 2.5 s on the loaded model. `now` is for tests. */
+/** Time a wake decode (the hotword stream, 2 s) on the loaded model. `now` is for tests. */
 export async function probeWake(rec: Recognizer, now: () => number = () => performance.now()): Promise<WakeStatus> {
   const audio = probeAudio();
   await rec.transcribe(audio);   // the first decode on a model is slower than the rest
