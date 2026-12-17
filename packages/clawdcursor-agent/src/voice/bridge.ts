@@ -25,7 +25,8 @@ export interface ToolResult { content: Content[]; isError?: boolean; [k: string]
 export interface Upstream {
   instructions?: string;
   listTools(): Promise<{ tools: unknown[] }>;
-  callTool(name: string, args: Record<string, unknown>): Promise<ToolResult>;
+  /** `signal` aborts the call (the agent was killed): core's pause gate and waits honour it. */
+  callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult>;
   close(): Promise<void>;
   /** Realtime's own channel to the server (link.ts): custom notifications each way. Not reachable from the agent's side of the bridge. */
   notify?(method: string, params: Record<string, unknown>): void;
@@ -60,7 +61,7 @@ export async function connectUpstream(entry: McpEntry): Promise<Upstream> {
     instructions: client.getInstructions(),
     listTools: async () => ({ tools: (await client.listTools()).tools }),
     // pause_for_user waits for the person at the screen
-    callTool: async (name, args) => await client.callTool({ name, arguments: args }, undefined, { timeout: 900_000 }) as ToolResult,
+    callTool: async (name, args, signal) => await client.callTool({ name, arguments: args }, undefined, { timeout: 900_000, ...(signal ? { signal } : {}) }) as ToolResult,
     close: () => client.close(),
     notify: (method, params) => { void client.notification({ method, params } as never).catch(() => { /* the server is gone */ }); },
     onNotification: fn => { client.fallbackNotificationHandler = async n => { fn(n.method, (n.params ?? {}) as Record<string, unknown>); }; },
@@ -95,8 +96,8 @@ export async function startBridge(upstream: Upstream, o: { token?: string; rtTok
   const certainty = new Certainty();
 
   /** One call to clawdcursor, scored; the result carries the certainty line. */
-  const forward = async (name: string, args: Record<string, unknown>): Promise<ToolResult> => {
-    const r = await upstream.callTool(name, args);
+  const forward = async (name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult> => {
+    const r = await upstream.callTool(name, args, signal);
     const line = certainty.record({ tool: name, args }, textOf(r), r.isError === true);
     return line ? { ...r, content: [...r.content, { type: 'text', text: line }] } : r;
   };
@@ -129,8 +130,12 @@ export async function startBridge(upstream: Upstream, o: { token?: string; rtTok
     // Stateless: a server and transport for this one request, as the MCP SDK's own stateless example does.
     const s = new Server({ name: 'clawdcursor', version: '1' }, { capabilities: { tools: {} }, ...(upstream.instructions ? { instructions: upstream.instructions } : {}) });
     s.setRequestHandler(ListToolsRequestSchema, async () => await upstream.listTools() as { tools: never[] });
-    s.setRequestHandler(CallToolRequestSchema, async q => {
-      try { return await forward(q.params.name, (q.params.arguments ?? {}) as Record<string, unknown>) as never; }
+    // The call ends when the agent's request does: its connection closed (the agent was killed) or it sent a cancel.
+    const gone = new AbortController();
+    res.on('close', () => gone.abort());
+    s.setRequestHandler(CallToolRequestSchema, async (q, extra) => {
+      extra.signal?.addEventListener('abort', () => gone.abort());
+      try { return await forward(q.params.name, (q.params.arguments ?? {}) as Record<string, unknown>, gone.signal) as never; }
       catch (e) { return { content: [{ type: 'text', text: `${q.params.name}: ${(e as Error).message}` }], isError: true }; }
     });
     const t = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

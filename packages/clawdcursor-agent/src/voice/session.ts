@@ -440,9 +440,18 @@ export class VoiceSession {
   }
 
   /** Kill the running request and drop what is queued: the next request starts a fresh agent. */
+  /** An open card ends, as the person's "End task": nothing is left waiting on an answer that will not come. */
+  private endCard(): void {
+    const c = this.card;
+    if (!c) return;
+    this.card = null;
+    this.d.link?.answer(c.id, { end: true });
+  }
+
   private abortAll(message: string): void {
-    const had = this.running || this.queue.length > 0;
+    const had = this.running || this.queue.length > 0 || !!this.card;
     this.queue = [];
+    this.endCard();
     if (this.running) this.d.agent.abort();
     this.d.out(had ? message : 'Nothing is running.');
   }
@@ -642,7 +651,7 @@ export class VoiceSession {
     const wasRunning = this.running;
     this.queue = [];
     if (this.running) this.d.agent.abort();
-    if (this.card) { this.card = null; if (this.cardForced) { this.cardForced = false; this.state = 'idle'; this.closeMic(); } }
+    if (this.card) { this.endCard(); if (this.cardForced) { this.cardForced = false; this.state = 'idle'; this.closeMic(); } }
     this.ensureWake();
     const wakes = !!this.wake;
     if (this.state !== 'idle') {

@@ -185,3 +185,22 @@ describe('the bridge relays only the standard methods', () => {
     expect(disallowedMethod({ jsonrpc: '2.0', id: 3, result: {} })).toBeNull();
   });
 });
+
+describe('a call ends with its request', () => {
+  it('the upstream call is aborted when the agent connection closes (the agent was killed)', async () => {
+    const up = new FakeUpstream();
+    let signal: AbortSignal | undefined;
+    up.callTool = (_n, _a, s) => new Promise((_res, rej) => { signal = s; s?.addEventListener('abort', () => rej(new Error('aborted'))); });
+    bridge = await startBridge(up);
+    const u = new URL(bridge.url);
+    const req = http.request({ host: '127.0.0.1', port: Number(u.port), path: '/mcp', method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', host: `127.0.0.1:${u.port}`, authorization: `Bearer ${bridge.token}` } });
+    req.on('error', () => { /* we hang up */ });
+    req.end(JSON.stringify(rpc('tools/call', { name: 'system', arguments: { action: 'pause_for_user' } }, 2)));
+    await new Promise(r => setTimeout(r, 300));
+    expect(signal).toBeDefined();
+    expect(signal!.aborted).toBe(false);
+    req.destroy();
+    await new Promise(r => setTimeout(r, 300));
+    expect(signal!.aborted).toBe(true);
+  });
+});

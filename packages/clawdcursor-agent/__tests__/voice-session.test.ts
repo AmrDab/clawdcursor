@@ -1143,7 +1143,7 @@ describe("the pill's Stop (pillStop)", () => {
     expect(h.mics[0].stopped).toBe(false);
     expect(h.lines.some(l => /^Stopped\. Say 'hey realtime' or tap the hotkey\.$/.test(l))).toBe(true);
     expect(h.link.thread).toContain('Stopped.');
-    expect(h.link.answers).toEqual([]);
+    expect(h.link.answers).toEqual([[3, { end: true }]]);   // the open card ends, as End task
     h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));          // and it wakes again
     expect(h.link.pills.at(-1)).toBe('listening');
   });
@@ -1281,5 +1281,25 @@ describe('voice answers: short and clear only', () => {
     h.link.onCard!({ id: 9, message: 'Send it?', choices: ['Yes, send it', "No, don't"] });
     await h.say();
     expect(h.link.answers).toEqual([]);
+  });
+});
+
+describe('stop ends an open card and what waits on it', () => {
+  const card: CardInfo = { id: 11, message: 'Send it?', choices: ['Yes, send it', "No, don't"] };
+  it('the stop word ends the card through the link (End task), and clears it', async () => {
+    const h = hands({ transcripts: ['stop'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    h.link.onCard!(card);
+    h.session.onKey('down'); h.advance(1000); h.mics[0].onChunk!(loud(1)); h.session.onKey('up');
+    await tick(); await tick();
+    expect(h.link.answers).toEqual([[11, { end: true }]]);
+  });
+  it('the pill Stop ends it too', () => {
+    const h = hands({ startDormant: true });
+    h.session.start();
+    h.link.onCard!(card);
+    h.session.pillStop();
+    expect(h.link.answers).toEqual([[11, { end: true }]]);
   });
 });
