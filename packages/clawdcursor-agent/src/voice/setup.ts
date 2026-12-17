@@ -9,7 +9,7 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as readline from 'readline';
-import { KWS, KWS_DISK_MB, PARAKEET, PARAKEET_DISK_MB, fetchModels, mb, missingModels, modelsDir, voiceDir, type FetchModelsDeps } from './models';
+import { PARAKEET, PARAKEET_DISK_MB, fetchModels, mb, missingModels, modelsDir, voiceDir, type FetchModelsDeps } from './models';
 
 /** Exact versions (npm view, 2026-12-15). Changing one is a review: these run with the person's microphone and keyboard. */
 export const VOICE_PACKAGES = { 'sherpa-onnx-node': '2.0.4', decibri: '5.8.0', 'uiohook-napi': '1.5.5' } as const;
@@ -93,8 +93,8 @@ export async function ensureVoiceModels(d: SetupDeps, preApproved: boolean): Pro
   const missing = missingModels(d.dataDir);
   if (!missing.length) return 'ready';
   const download = missing.reduce((n, a) => n + a.size, 0);
-  const disk = `, about ${(missing.includes(PARAKEET) ? PARAKEET_DISK_MB : 0) + (missing.includes(KWS) ? KWS_DISK_MB : 0)} MB on disk`;
-  const names = [missing.includes(PARAKEET) ? 'NVIDIA Parakeet TDT 0.6b v3 (speech to text, offline, 25 languages)' : '', missing.includes(KWS) ? 'a small wake-word model for "hey realtime" (sherpa-onnx keyword spotter, offline)' : ''].filter(Boolean);
+  const disk = `, about ${PARAKEET_DISK_MB} MB on disk`;
+  const names = ['NVIDIA Parakeet TDT 0.6b v3 (speech to text and the "hey realtime" wake word, offline, 25 languages)'];
   d.out(`\`clawdcursor realtime\` needs its speech ${names.length > 1 ? 'models' : 'model'}: ${names.join(' and ')}.`);
   d.out(`It downloads ${mb(download)}${disk} from github.com/k2-fsa/sherpa-onnx into ${modelsDir(d.dataDir)}. Audio is never sent anywhere: the model runs on this computer.`);
   if (!preApproved) {

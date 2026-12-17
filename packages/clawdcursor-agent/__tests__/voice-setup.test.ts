@@ -3,7 +3,7 @@ import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { PARAKEET, PARAKEET_DIR, downloadAsset, fetchModels, missingModels, modelPaths, modelsDir, wakePaths, KWS, unpackFailure, type ModelAsset } from '../src/voice/models';
+import { PARAKEET, PARAKEET_DIR, downloadAsset, fetchModels, missingModels, modelPaths, modelsDir, unpackFailure, type ModelAsset } from '../src/voice/models';
 import { LOCK_DIR, VOICE_PACKAGES, depsDir, ensureVoiceModels, ensureVoicePackages, installArgs, installCommandText, missingPackages, npmOnPath, unsupportedReason, type SetupDeps } from '../src/voice/setup';
 
 let dataDir: string;
@@ -37,9 +37,6 @@ function plantModels() {
   const p = modelPaths(dataDir);
   fs.mkdirSync(path.dirname(p.encoder), { recursive: true });
   for (const f of [p.encoder, p.decoder, p.joiner, p.tokens]) fs.writeFileSync(f, 'x');
-  const w = wakePaths(dataDir);
-  fs.mkdirSync(path.dirname(w.encoder), { recursive: true });
-  for (const f of [w.encoder, w.decoder, w.joiner, w.tokens]) fs.writeFileSync(f, 'x');
 }
 
 describe('platform', () => {
@@ -133,17 +130,18 @@ describe('speech models: ask before downloading', () => {
     expect(await ensureVoiceModels(m.d, false)).toBe(1);
     expect(m.fetchSpy).not.toHaveBeenCalled();
     expect(m.asked).toEqual([]);
-    expect(m.text()).toMatch(/506 MB/);
-    expect(m.text()).toMatch(/Parakeet.*and a small wake-word model/);
-    expect(m.text()).toMatch(/665 MB on disk/);
+    expect(m.text()).toMatch(/488 MB/);
+    expect(m.text()).toMatch(/Parakeet.*wake word/);
+    expect(m.text()).not.toMatch(/keyword|small wake-word model/);
+    expect(m.text()).toMatch(/640 MB on disk/);
     expect(m.text()).toContain(modelsDir(dataDir));
     expect(m.text()).toMatch(/Nothing was downloaded/);
-    expect(missingModels(dataDir)).toHaveLength(2);
+    expect(missingModels(dataDir)).toHaveLength(1);
   });
   it('a no downloads nothing', async () => {
     const m = deps({ isTTY: true, answer: false });
     expect(await ensureVoiceModels(m.d, false)).toBe(1);
-    expect(m.asked[0]).toMatch(/Download 506 MB now\? \[y\/N\]/);
+    expect(m.asked[0]).toMatch(/Download 488 MB now\? \[y\/N\]/);
     expect(m.fetchSpy).not.toHaveBeenCalled();
   });
   it('a yes starts at the Parakeet release asset; a download that fails its check installs nothing and says to run again', async () => {
@@ -151,7 +149,7 @@ describe('speech models: ask before downloading', () => {
     expect(await ensureVoiceModels(m.d, false)).toBe(1);
     expect(m.fetchSpy).toHaveBeenCalledWith(PARAKEET.url, undefined);
     expect(m.text()).toMatch(/did not match the published.*Run the command again/);
-    expect(missingModels(dataDir).map(a => a.name)).toEqual([PARAKEET.name, KWS.name]);
+    expect(missingModels(dataDir).map(a => a.name)).toEqual([PARAKEET.name]);
   });
   it('--yes downloads without asking', async () => {
     const m = deps({ isTTY: false, fetch: async () => new Response('x', { status: 500 }) });
