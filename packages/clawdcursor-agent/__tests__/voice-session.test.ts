@@ -744,7 +744,8 @@ describe('the Done line carries the whole final reply', () => {
 
 class FakeLink implements Link {
   pills: PillState[] = []; levels: number[] = []; threads: PillLine[][] = []; answers: [number, CardAnswer][] = [];
-  onCard?: (c: CardInfo) => void; onCardEnd?: (id: number) => void; onStep?: (t: string) => void;
+  onCard?: (c: CardInfo) => void; onCardEnd?: (id: number) => void; onStep?: (t: string) => void; onListen?: () => void;
+  menu() { /* not under test here */ }
   pill(s: PillState) { this.pills.push(s); }
   level(v: number) { this.levels.push(v); }
   lines(l: PillLine[]) { this.threads.push(l); }
@@ -765,6 +766,30 @@ function hands(opts: { transcripts?: string[]; wake?: boolean; wakeCheck?: Promi
   const say = async () => { await tick(); const m = r.mics.at(-1)!; m.onChunk!(loud(0.6)); m.onChunk!(quiet(1)); await tick(); await tick(); await tick(); };
   return { ...r, link, tap, say, advance };
 }
+
+describe('the pill\'s play button', () => {
+  it('listens as a tap does: hands-free, addressed, the mic open', async () => {
+    const h = hands({ transcripts: ['open paint'] });
+    h.session.start();
+    h.link.onListen!();
+    expect(h.mics).toHaveLength(1);
+    h.mics[0].onChunk!(quiet(0.1));
+    expect(h.link.pills.at(-1)).toBe('listening');
+    await h.say();
+    expect(h.agent.sent).toEqual(['open paint']);   // addressed: no gate
+  });
+  it('does nothing while it already listens or records', async () => {
+    const h = hands();
+    h.session.start();
+    h.link.onListen!(); h.mics[0].onChunk!(quiet(0.1));
+    h.link.onListen!();
+    expect(h.mics).toHaveLength(1);
+    expect(h.link.pills.at(-1)).toBe('listening');   // not paused like a second tap would
+    h.session.onKey('down');
+    h.link.onListen!();
+    expect(h.mics).toHaveLength(1);
+  });
+});
 
 describe('tap: hands-free starts and pauses', () => {
   it('one tap opens the mic and keeps it open; the pill says Listening only once audio arrives', async () => {

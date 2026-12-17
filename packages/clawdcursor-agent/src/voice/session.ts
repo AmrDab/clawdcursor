@@ -204,6 +204,7 @@ export class VoiceSession {
     link.onCardEnd = id => this.cardDown(id);
     link.onStep = text => { this.thread?.add('step', text.split(/\s+/).slice(0, MAX_STEP_WORDS).join(' ')); this.step = text; this.refreshMenu(); };
     link.onChoose = id => this.choose(id);
+    link.onListen = () => this.listenNow();
     link.onHeld = on => { this.held = on; this.refreshMenu(); };
   }
 
@@ -688,6 +689,16 @@ export class VoiceSession {
   /** A short press of the hotkey: hands-free starts, or pauses. */
   private tap(): void {
     if (this.state === 'listening') { this.takeRecording(); this.goDormant('tapped'); return; }
+    this.beginListening();
+  }
+
+  /** The pill's play button: the same as a tap that starts hands-free, and nothing when it already listens or records. */
+  private listenNow(): void {
+    if (this.closed || this.state === 'listening' || this.recording || this.armed) return;
+    this.beginListening();
+  }
+
+  private beginListening(): void {
     this.state = 'listening';   // before the recording is dropped, so that the mic it holds stays open
     this.takeRecording();
     this.startListening();

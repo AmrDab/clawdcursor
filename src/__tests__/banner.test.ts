@@ -763,6 +763,17 @@ describe('the pill\'s Pause and Resume', () => {
     expect(chosen).toEqual(['quit']);
   });
 
+  it.runIf(process.platform === 'win32')('the play button: LISTEN reaches realtime only while realtime runs', async () => {
+    controlBanner.pin();
+    let n = 0;
+    controlBanner.onListenClick(() => n++);
+    await fromPill(spawned[0], 'LISTEN');       // no realtime state yet: dropped
+    controlBanner.realtimeMic('dormant');
+    await fromPill(spawned[0], 'LISTEN');
+    await fromPill(spawned[0], 'LISTEN now');   // not the line
+    expect(n).toBe(1);
+  });
+
   it('both pills have it: Pause prints BANNER_PAUSE, HELD ON makes it Resume (BANNER_RESUME), and a click never closes the pill', () => {
     const read = (...p: string[]) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', ...p), 'utf8');
     const ps = read('banner.ps1');

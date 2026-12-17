@@ -607,6 +607,9 @@ class ControlBanner {
     else if (id === 'resume') releaseHold('pill');
     else this.onChoose?.(id);
   }
+  private onListen: (() => void) | undefined;
+  /** Told when the person clicks the pill's play button (only drawn in realtime mode): realtime then listens, as for a tap of the hotkey. */
+  onListenClick(fn: () => void): void { this.onListen = fn; }
   private onHeld: ((on: boolean) => void) | undefined;
   /** Told when the user's hold (the pill's Pause) goes on or off, so realtime's menu offers the other one (realtime-link.ts). */
   onHeldChange(fn: (on: boolean) => void): void { this.onHeld = fn; }
@@ -835,6 +838,7 @@ class ControlBanner {
             if (msg === 'BANNER_PAUSE') holdControl('pill');
             else if (msg === 'BANNER_RESUME') releaseHold('pill');
             else if (msg.startsWith('CHOOSE ')) this.menuChoice(msg.slice(7));
+            else if (msg === 'LISTEN' && this.rtMic) this.onListen?.();
             return;
           }
           if (this.paused?.id !== forPause) return;
@@ -1004,7 +1008,7 @@ class ControlBanner {
     this.userHold = null;
     this.turnLabel = null;
     this.hostPillOff = false;
-    this.rtMic = ''; this.rtLines = ''; this.rtMenu = ''; this.rtMenuIds = new Set(); this.onChoose = undefined; this.onHeld = undefined;
+    this.rtMic = ''; this.rtLines = ''; this.rtMenu = ''; this.rtMenuIds = new Set(); this.onChoose = undefined; this.onHeld = undefined; this.onListen = undefined;
   }
 }
 

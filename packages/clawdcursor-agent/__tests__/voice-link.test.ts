@@ -67,6 +67,15 @@ describe('the pill menu on the link', () => {
     expect(link.onHeld).toHaveBeenCalledTimes(1);
     expect(link.onHeld).toHaveBeenCalledWith(true);
   });
+  it('the play button comes in with the token only', () => {
+    const x = wire();
+    const link = createLink(x.w, TOKEN);
+    link.onListen = vi.fn();
+    x.push('realtime/listen', { token: TOKEN });
+    x.push('realtime/listen', { token: 'z'.repeat(64) });
+    x.push('realtime/listen', {});
+    expect(link.onListen).toHaveBeenCalledTimes(1);
+  });
   it('before the server is up the last menu is kept and sent when it is; the handlers follow', async () => {
     const x = wire();
     let up!: (l: Link) => void;
