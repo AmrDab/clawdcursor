@@ -55,7 +55,7 @@ function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: bo
     setup,
     detect: { claude: async () => cli('claude', o.claude ?? true), codex: async () => cli('codex', o.codex ?? false) },
     load: load as never, newAgent: newAgent as never, startServer: startServer as never,
-    wakeProbe: false, stopped: () => false, resume: async () => true, watchStop: () => () => {},
+    wakeProbe: false, locale: () => 'de-DE', downloadSpeech: async () => { throw new Error('a test must not download'); }, stopped: () => false, resume: async () => true, watchStop: () => () => {},
     untilQuit: shutdown => new Promise(resolve => { quit = () => { shutdown(); resolve(); }; if (!o.hold) setImmediate(() => quit()); }),
   };
   return { die: (e: Error) => death(e), dataDir, lines, events, deps, load, newAgent, startServer, bridge, closed, sent, keys, callsMade, quit: () => quit(), cleanup: () => fs.rmSync(dataDir, { recursive: true, force: true }) };
@@ -648,5 +648,109 @@ describe('the speech model, as run.ts wires it', () => {
     await new Promise(res => setTimeout(res, 50));
     expect(probed).toHaveLength(2);
     r.quit(); await done; r.cleanup();
+  });
+});
+
+describe('the faster English model, when the default is too slow', () => {
+  const NAME = 'sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2';
+  const plant110 = (dataDir: string) => {
+    const dir = path.join(dataDir, 'voice', 'models', 'sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8');
+    fs.mkdirSync(dir, { recursive: true });
+    for (const n of ['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt']) fs.writeFileSync(path.join(dir, n), 'x');
+  };
+  /** The default model probes slow; the 110M probes as `fast` says. Nothing is fetched but through the stub. */
+  const setup = (o: { locale?: string; fast?: boolean; saved?: Record<string, unknown>; downloadFails?: boolean; have110?: boolean } = {}) => {
+    const r = rig({ hold: true });
+    r.deps.locale = () => o.locale ?? 'en-US';
+    const probed: unknown[] = [];
+    const slow = { transcribe: async () => '' };
+    r.deps.wakeProbe = async rec => { probed.push(rec); return rec === slow ? { ok: false, ms: 1500, at: 'x' } : { ok: o.fast !== false, ms: o.fast === false ? 1200 : 150, at: 'y' }; };
+    const orig = r.deps.load!;
+    const made: string[] = [];
+    r.deps.load = ((...a: Parameters<typeof orig>) => ({ ...orig(...a), recognizer: Promise.resolve(slow), loadRecognizer: async (p: { encoder: string }) => { made.push(p.encoder); return { transcribe: async () => 'fast model' }; } })) as never;
+    const got: string[] = [];
+    r.deps.downloadSpeech = async (dataDir, asset, onProgress) => {
+      got.push(asset.name);
+      if (o.downloadFails) throw new Error('HTTP 503 from github.com.');
+      onProgress(50, 100); plant110(dataDir); onProgress(100, 100);
+    };
+    if (o.have110) plant110(r.dataDir);
+    if (o.saved) fs.writeFileSync(path.join(r.dataDir, 'realtime.json'), JSON.stringify(o.saved));
+    return { r, got, made, probed };
+  };
+  const run = async (t: ReturnType<typeof setup>) => {
+    const done = runVoice({}, ctx(t.r.dataDir), t.r.deps);
+    await new Promise(res => setTimeout(res, 80));
+    t.r.quit(); await done;
+  };
+
+  it('English and too slow: the 110M is fetched without asking, tried, used when it passes, and says so once', async () => {
+    const t = setup();
+    await run(t);
+    expect(t.got).toEqual([NAME]);
+    expect(t.made).toHaveLength(1);
+    expect(t.probed).toHaveLength(2);
+    expect(readWakeStatus(t.r.dataDir)).toMatchObject({ ok: true, ms: 150 });
+    expect(readRealtimeConfig(t.r.dataDir)).toEqual({ speechAuto: 'parakeet-110m' });
+    expect(t.r.lines.filter(l => /slow with the accurate speech model/.test(l))).toHaveLength(1);
+    expect(t.r.lines.some(l => /^Wake word off/.test(l))).toBe(false);
+  });
+  it('the next start uses the one it picked, and the default is probed first no more', async () => {
+    const t = setup({ saved: { speechAuto: 'parakeet-110m' }, have110: true });
+    await run(t);
+    expect(t.r.load.mock.calls[0][2]).toMatchObject({ encoder: expect.stringContaining('110m') });
+    expect(t.got).toEqual([]);
+  });
+  it('not English: the default is kept, nothing is fetched, the wake word is off as before', async () => {
+    const t = setup({ locale: 'de-DE' });
+    await run(t);
+    expect(t.got).toEqual([]);
+    expect(t.r.lines).toContain('Wake word off: this PC is too slow for it; tap Ctrl+Win.');
+  });
+  it('a model the person chose is never replaced', async () => {
+    const t = setup({ saved: { speech: 'parakeet-0.6b' } });
+    await run(t);
+    expect(t.got).toEqual([]);
+    expect(readRealtimeConfig(t.r.dataDir)).toEqual({ speech: 'parakeet-0.6b' });
+    expect(t.r.lines).toContain('Wake word off: this PC is too slow for it; tap Ctrl+Win.');
+  });
+  it('already downloaded: nothing is fetched, it is only tried', async () => {
+    const t = setup({ have110: true });
+    await run(t);
+    expect(t.got).toEqual([]);
+    expect(readRealtimeConfig(t.r.dataDir)).toEqual({ speechAuto: 'parakeet-110m' });
+  });
+  it('the 110M is no quicker: the default is kept, said so, and nothing is saved', async () => {
+    const t = setup({ fast: false });
+    await run(t);
+    expect(t.r.lines).toContain('The faster model is no quicker on this PC: keeping the accurate one.');
+    expect(t.r.lines).toContain('Wake word off: this PC is too slow for it; tap Ctrl+Win.');
+    expect(readRealtimeConfig(t.r.dataDir)).toEqual({});
+  });
+  it('a download that fails is said plainly and the default is kept', async () => {
+    const t = setup({ downloadFails: true });
+    await run(t);
+    expect(t.r.lines).toContain('Could not get the faster speech model: HTTP 503 from github.com.');
+    expect(t.made).toEqual([]);
+    expect(readRealtimeConfig(t.r.dataDir)).toEqual({});
+  });
+  it('a fast PC: the default is used and nothing else happens', async () => {
+    const r = rig({ hold: true });
+    r.deps.locale = () => 'en-US';
+    r.deps.wakeProbe = async () => ({ ok: true, ms: 100, at: 'x' });
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await new Promise(res => setTimeout(res, 50));
+    r.quit(); await done;
+    expect(readRealtimeConfig(r.dataDir)).toEqual({});
+  });
+  it('the setup line says once that Ctrl+C cancels, unless the command already did', async () => {
+    const a = rig({ ready: false });
+    a.deps.setup!.npm = async () => 1;
+    await runVoice({ yes: true }, ctx(a.dataDir), a.deps);
+    expect(a.lines.filter(l => /Ctrl\+C cancels/.test(l))).toHaveLength(1);
+    const b = rig({ ready: false });
+    b.deps.setup!.npm = async () => 1;
+    await runVoice({ yes: true, announced: true }, ctx(b.dataDir), b.deps);
+    expect(b.lines.filter(l => /Ctrl\+C cancels/.test(l))).toHaveLength(0);
   });
 });

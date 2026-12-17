@@ -447,11 +447,12 @@ describe('the speech model row, in the session', () => {
   const mk = (o: Partial<Speech> & { have?: string[] } = {}) => {
     const have = o.have ?? ['parakeet-0.6b'];
     const calls: string[] = [];
+    let current = 'parakeet-0.6b';
     const speech: Speech = {
-      current: 'parakeet-0.6b', models, installed: () => have,
-      switchTo: async id => { calls.push(`switch ${id}`); return {}; },
+      get current() { return current; }, models, installed: () => have,
       download: async id => { calls.push(`download ${id}`); have.push(id); },
       ...o,
+      switchTo: async id => { calls.push(`switch ${id}`); const r = o.switchTo ? await o.switchTo(id) : {}; current = id; return r; },
     };
     return { speech, calls, have };
   };

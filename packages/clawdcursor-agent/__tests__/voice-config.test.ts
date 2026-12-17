@@ -47,3 +47,12 @@ describe('the speech model choice', () => {
     expect(readRealtimeConfig(dir)).toEqual({});
   });
 });
+
+describe('the speech model realtime picked itself', () => {
+  it('is kept apart from the person\'s choice', () => {
+    writeRealtimeConfig(dir, { speech: 'parakeet-0.6b', speechAuto: 'parakeet-110m' });
+    expect(readRealtimeConfig(dir)).toEqual({ speech: 'parakeet-0.6b', speechAuto: 'parakeet-110m' });
+    writeRealtimeConfig(dir, { speechAuto: ' ' });
+    expect(readRealtimeConfig(dir)).toEqual({});
+  });
+});

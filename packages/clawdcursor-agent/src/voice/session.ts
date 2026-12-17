@@ -81,7 +81,12 @@ export interface MenuDeps {
   mic?: string;
   /** The speech models (models.ts), most accurate first, and the one in use. Unset: no such section in the menu. */
   speech?: {
-    current: string;
+    /** The model in use now (it may change by itself: the faster one when the default is too slow). */
+    readonly current: string;
+    /** What is happening to the speech model on its own ("Downloading speech model 45%"), or null. */
+    busy?(): string | null;
+    /** Set by the session: called when `current` or `busy` changed. */
+    changed?: () => void;
     models: { id: string; label: string; hint: string; size: number }[];
     /** The ids in place now. */
     installed(): string[];
@@ -206,7 +211,6 @@ export class VoiceSession {
   private micList: MicDevice[] = [];
   private micListAt = -Infinity;
   private wakeCheckP: Promise<boolean> | undefined;
-  private speechCurrent = '';
   private speechIds: string[] = [];
   private speechIdsAt = -Infinity;
   private speechBusy: string | null = null;           // "Downloading speech model 45%" / "Loading speech model": one at a time
@@ -215,7 +219,8 @@ export class VoiceSession {
 
   constructor(private readonly d: SessionDeps) {
     this.agentKind = d.menu?.agent ?? 'claude'; this.modelName = d.menu?.model; this.avail = d.menu?.avail ?? { claude: 'ok', codex: 'ok' };
-    this.wakeCheckP = d.wakeCheck; this.speechCurrent = d.menu?.speech?.current ?? '';
+    this.wakeCheckP = d.wakeCheck;
+    if (d.menu?.speech) d.menu.speech.changed = () => this.refreshMenu();
     this.wakeWanted = d.menu?.wake ?? true; this.micName = d.menu?.mic; this.hotkeyLabel = d.hotkeyLabel;
     this.detectedAt = (d.clock ?? Date.now)();
     const link = d.link;
@@ -947,7 +952,7 @@ export class VoiceSession {
       keyCapture: this.keyCapture !== null,
       agent: this.agentKind, model: this.modelName, avail: this.avail,
       wakeOn: this.wakes(), wakeCan: !!this.wakeCheckP && !this.wakeOff, wakeTooSlow: this.wakeOff,
-      speech, speechCurrent: this.speechCurrent, speechBusy: this.speechBusy,
+      speech, speechCurrent: (this.d.menu?.speech?.current ?? ''), speechBusy: this.speechBusy ?? sp?.busy?.() ?? null,
       hotkey: this.hotkeyLabel ?? 'the hotkey', mics: this.micList, mic: this.micName,
     });
     const json = JSON.stringify(menu);
@@ -1026,9 +1031,9 @@ export class VoiceSession {
   /** Another installed speech model, from the next decode on. The new one is loaded and warmed first; the old one is let go once nothing is decoding with it. */
   private chooseSpeech(id: string): void {
     const sp = this.d.menu?.speech;
-    if (!sp || id === this.speechCurrent || !sp.models.some(x => x.id === id)) return;
+    if (!sp || id === (this.d.menu?.speech?.current ?? '') || !sp.models.some(x => x.id === id)) return;
     if (!sp.installed().includes(id)) { this.say('That speech model is not downloaded yet.'); return; }
-    if (this.speechBusy) { this.say('Wait for the speech model to finish.'); return; }
+    if (this.speechBusy || sp.busy?.()) { this.say('Wait for the speech model to finish.'); return; }
     void this.switchSpeech(id);
   }
 
@@ -1040,7 +1045,6 @@ export class VoiceSession {
     try {
       const r = await sp.switchTo(id);
       if (this.closed) return;
-      this.speechCurrent = id;
       this.d.menu!.save({ speech: id });
       this.say(`Speech model: ${label}.`);
       if (r.wake) this.recheckWake(r.wake);
@@ -1054,7 +1058,7 @@ export class VoiceSession {
     const sp = this.d.menu?.speech;
     if (!sp || !sp.models.some(x => x.id === id)) return;
     if (sp.installed().includes(id)) { this.chooseSpeech(id); return; }
-    if (this.speechBusy) { this.say(this.speechBusy.startsWith('Downloading') ? 'A speech model is already downloading.' : 'Wait for the speech model to finish.'); return; }
+    if (this.speechBusy || sp.busy?.()) { this.say((this.speechBusy ?? sp.busy?.() ?? '').startsWith('Downloading') ? 'A speech model is already downloading.' : 'Wait for the speech model to finish.'); return; }
     const label = this.speechLabel(id);
     let last = -1;
     const show = (pct: number) => { if (pct === last) return; last = pct; this.speechBusy = `Downloading speech model ${pct}%`; this.refreshMenu(); };

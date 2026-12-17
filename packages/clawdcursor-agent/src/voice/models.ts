@@ -37,9 +37,9 @@ export const PARAKEET: ModelAsset = {
 export const PARAKEET_DISK_MB = 640;
 
 /**
- * The 110M English Parakeet (transducer, NeMo). Unverified, as this was written without downloading it: its folder is assumed
- * to carry the archive's name, and its files are found by pattern (speechPaths), not by name; the recognizer type is the same
- * as the 0.6b's (nemo_transducer).
+ * The 110M English Parakeet (transducer, NeMo): faster, a little less accurate (Open ASR average WER 7.49 against the 0.6b's 6.34).
+ * Its folder carries the archive's name and holds encoder.int8.onnx, decoder.int8.onnx, joiner.int8.onnx and tokens.txt (plus an
+ * empty test_wavs); it loads as nemo_transducer, like the 0.6b. Files are still found by pattern (speechPaths).
  */
 export const PARAKEET_110M_DIR = 'sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8';
 export const PARAKEET_110M: ModelAsset = {
@@ -56,6 +56,13 @@ export const SPEECH_MODELS: SpeechModel[] = [
   { id: 'parakeet-0.6b', label: 'Parakeet 0.6B v3', hint: '25 languages, most accurate', asset: PARAKEET },
   { id: 'parakeet-110m', label: 'Parakeet 110M', hint: 'English only, smaller, faster', asset: PARAKEET_110M },
 ];
+/** The model used when the default is too slow on this PC (English only). */
+export const FASTER_MODEL_ID = 'parakeet-110m';
+export const DEFAULT_MODEL_ID = 'parakeet-0.6b';
+/** Is the system language English? (Intl locale "en", "en-US" ...) The 110M model understands English only. */
+export function isEnglishLocale(locale: string = Intl.DateTimeFormat().resolvedOptions().locale): boolean {
+  return /^en(?:[-_]|$)/i.test(locale);
+}
 export const speechModel = (id: string): SpeechModel | undefined => SPEECH_MODELS.find(m => m.id === id);
 
 export interface ModelPaths { encoder: string; decoder: string; joiner: string; tokens: string }
