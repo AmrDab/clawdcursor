@@ -101,6 +101,8 @@ export const bannerTarget: RealtimeTarget = {
   async ask(message, choices) {
     if (pauseGate.current()) return null;   // one card at a time: another is up
     const r = await pauseGate.requestWithReply({ message, choices });
+    // The pause card's own buttons are Resume and End task: Resume is the first choice (yes), End task or no answer is none.
+    if (r.outcome === 'resumed') return choices[0];
     return r.outcome === 'replied' && r.choice !== undefined ? r.choice : null;
   },
   answer(id, a) {

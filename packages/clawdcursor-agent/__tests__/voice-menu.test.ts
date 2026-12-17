@@ -230,9 +230,9 @@ describe('the Lessons row', () => {
 });
 
 describe('the Send report row', () => {
-  const card = 'Send a report to the clawdcursor team? It has what you asked realtime, each step\'s name, time and error code, and its lessons. No screenshots or screen text.';
+  const card = 'Send a report to the clawdcursor team? Resume sends it. It has what you asked realtime, each step\'s name, time and error code, and its lessons. No screenshots or screen text.';
   it('is there when reports can be sent; choosing it asks first and sends only on Send; the line is shown', async () => {
-    const report = vi.fn(async () => 'Report sent, thank you (id abcdef12)');
+    const report = vi.fn(async () => '✓ Report sent. Thank you! (id abcdef12)');
     const t = setup({ report });
     t.session.start();
     expect(find(t.link.last, 'report:send').label).toBe('Send report…');
@@ -240,7 +240,7 @@ describe('the Send report row', () => {
     await new Promise(r => setTimeout(r, 5));
     expect(t.link.asked).toEqual([[card, ['Send', 'Cancel']]]);
     expect(report).toHaveBeenCalledTimes(1);
-    expect(t.lines).toContain('Report sent, thank you (id abcdef12)');
+    expect(t.lines).toEqual(['Sending report…', '✓ Report sent. Thank you! (id abcdef12)']);
   });
   it('Cancel, or a card that was ended, sends nothing', async () => {
     const report = vi.fn(async () => 'x');
@@ -249,6 +249,7 @@ describe('the Send report row', () => {
     t.link.pick = 'Cancel'; t.choose('report:send'); await new Promise(r => setTimeout(r, 5));
     t.link.pick = null; t.choose('report:send'); await new Promise(r => setTimeout(r, 5));
     expect(report).not.toHaveBeenCalled();
+    expect(t.lines).toEqual(['Report not sent.', 'Report not sent.']);
   });
   it('no row without the feature; a second press while the card is up does nothing', async () => {
     const none = setup(); none.session.start();
@@ -261,6 +262,10 @@ describe('the Send report row', () => {
     expect(t.link.asked).toHaveLength(1);
     open('Send'); await new Promise(r => setTimeout(r, 5));
     expect(t.lines).toContain('sent');
+    // a failed send shows the cross line
+    const f = setup({ report: async () => "✗ Couldn't send the report (timed out). Saved at /x/y.json." });
+    f.session.start(); f.choose('report:send'); await new Promise(r => setTimeout(r, 5));
+    expect(f.lines).toEqual(['Sending report…', "✗ Couldn't send the report (timed out). Saved at /x/y.json."]);
   });
 });
 

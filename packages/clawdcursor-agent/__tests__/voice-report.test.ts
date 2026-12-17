@@ -62,7 +62,7 @@ describe('sendReport', () => {
     const d = tmp(); seed(d);
     const f = vi.fn(async () => resp(201, { id: 'abcdef12-0000-4000-8000-000000000000' }));
     const line = await sendReport(d, info, { url: 'http://test.invalid/v1/report', fetch: f as never, now: new Date(2026, 11, 17, 10, 5, 9) });
-    expect(line).toBe('Report sent, thank you (id abcdef12)');
+    expect(line).toBe('✓ Report sent. Thank you! (id abcdef12)');
     const [url, init] = f.mock.calls[0] as unknown as [string, { method: string; body: string; headers: Record<string, string> }];
     expect(url).toBe('http://test.invalid/v1/report');
     expect(init.method).toBe('POST');
@@ -80,7 +80,7 @@ describe('sendReport', () => {
   it('a failure says why and where the copy is saved; it never throws', async () => {
     const d = tmp();
     const a = await sendReport(d, info, { fetch: (async () => resp(500)) as never, now: new Date(2026, 11, 17, 10, 5, 9) });
-    expect(a).toBe(`Couldn't send the report (the server said 500). It's saved at ${path.join(d, 'realtime', 'reports', '20261217-100509.json')}.`);
+    expect(a).toBe(`✗ Couldn't send the report (the server said 500). Saved at ${path.join(d, 'realtime', 'reports', '20261217-100509.json')}.`);
     expect(await sendReport(d, info, { fetch: (async () => resp(429)) as never })).toMatch(/too many reports today/);
     expect(await sendReport(d, info, { fetch: (async () => { throw Object.assign(new Error('x'), { name: 'TimeoutError' }); }) as never })).toMatch(/timed out/);
     expect(await sendReport(d, info, { fetch: (async () => { throw new Error('getaddrinfo ENOTFOUND'); }) as never })).toMatch(/ENOTFOUND/);
