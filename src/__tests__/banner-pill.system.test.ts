@@ -109,6 +109,14 @@ describe.runIf(process.platform === 'win32')('banner.ps1 (Windows only)', () => 
     expect(r.code).toBe(0);
   }, 40_000);
 
+  it('the play button: visible while dormant, a click writes LISTEN, hidden while working', async () => {
+    const r = await runPill({ activity: 'Working' }, ['MIC dormant', 'TESTPROBE', 'TESTLISTEN', 'MIC working', 'TESTPROBE'], 1000);
+    expect(r.out.split(/\r?\n/).filter(l => l.startsWith('PROBE ') || l === 'LISTEN')).toEqual(
+      ['PROBE listen=True hold=False', 'LISTEN', 'PROBE listen=False hold=True']);
+    expect(r.err).toBe('');
+    expect(r.code).toBe(0);
+  }, 40_000);
+
   it('the pause card, plain, with choices and with a reply box', async () => {
     const modes: OverlayMode[] = [
       { app: 'Edge', paused: { id: 1, since: 0, message: 'Sign in, then press Resume.' } },

@@ -180,7 +180,7 @@ public class NoActivateBannerForm : Form {
                     } else if (line.StartsWith("MENU ") && MenuChanged != null) {
                         string json = line.Substring(5);
                         try { BeginInvoke((Action)(() => MenuChanged(json))); } catch { }
-                    } else if ((line == "MENUOPEN" || line.StartsWith("MENUPICK ")) && MenuCommand != null) {
+                    } else if ((line == "MENUOPEN" || line == "TESTLISTEN" || line == "TESTPROBE" || line.StartsWith("MENUPICK ")) && MenuCommand != null) {
                         string cmd = line;
                         try { BeginInvoke((Action)(() => MenuCommand(cmd))); } catch { }
                     } else if (line.StartsWith("MIC ") && MicChanged != null) {
@@ -966,6 +966,7 @@ public class PillButton : Control {
         SetStyle(ControlStyles.Selectable, false);
         Cursor = Cursors.Hand;
     }
+    public void PerformClickTest() { OnClick(EventArgs.Empty); }   // the pill's own tests
     MouseButtons lastButton = MouseButtons.Left;
     protected override void OnMouseDown(MouseEventArgs e) { lastButton = e.Button; base.OnMouseDown(e); }
     // A right-click is the pill's menu, never a press of Pause or Stop.
@@ -1468,6 +1469,14 @@ $hold.Ink = $ink; $hold.Fill = $ghost; $hold.HoverFill = $ghostHover
 $hold.Tag       = 'BANNER_PAUSE'
 $hold.Add_Click({ [Console]::Out.WriteLine([string]$hold.Tag); [Console]::Out.Flush() })
 
+# Play: shown only while the mic is dormant or idle (realtime), in the slot Pause uses; it asks the session to listen now,
+# the same as saying the wake word. It writes LISTEN and nothing else.
+$listen = New-Object PillButton
+$listen.Text = 'Listen'; $listen.Glyph = 'play'; $listen.BackColor = $panel
+$listen.Ink = $blue; $listen.Fill = Rgb 137 182 255 51; $listen.HoverFill = Rgb 137 182 255 77
+$listen.Visible = $false
+$listen.Add_Click({ [Console]::Out.WriteLine('LISTEN'); [Console]::Out.Flush() })
+
 # clawdcursor realtime (MIC / LEVEL / LINES on stdin): the orb is the mic's state, a text for each state, and the thread of
 # the last lines under the bar. Until the first MIC line ($script:mic is null) the pill is the plain running one: the orb at work.
 $script:mic = $null
@@ -1476,7 +1485,7 @@ $script:threadRows = @()
 $hair = New-Object System.Windows.Forms.Panel      # the 1 px line between the bar and the thread
 $hair.BackColor = Rgb 41 46 57
 $hair.Visible = $false
-foreach ($c in @($dot, $status, $brand, $track, $elapsed, $hold, $stop, $hair)) { $form.Controls.Add($c) }
+foreach ($c in @($dot, $status, $brand, $track, $elapsed, $hold, $listen, $stop, $hair)) { $form.Controls.Add($c) }
 
 # The right-click menu: the session sends what it says ("MENU <json>", protocol: title, state, kind ok|busy|warn, items), the
 # pill draws it (class PillMenu) and answers a choice with "CHOOSE <id>" on stdout. Until a MENU line arrives it shows only
@@ -1536,6 +1545,7 @@ function Apply-Scale {
     $dot.Size = New-Object System.Drawing.Size((Px 44), (Px 44)); $dot.Px = Px 30
     $status.Size = New-Object System.Drawing.Size((Px 6), (Px 6))
     $hold.Size = New-Object System.Drawing.Size((Px 28), (Px 28))
+    $listen.Size = $hold.Size
     $stop.Size = New-Object System.Drawing.Size((Px 28), (Px 28))
     $script:trackDefault = [System.Windows.Forms.TextRenderer]::MeasureText('running in background', $activity.Font).Width
     $script:trackDormant = [System.Windows.Forms.TextRenderer]::MeasureText($dormantText, $activity.Font).Width
@@ -1550,6 +1560,8 @@ function Update-Layout {
     if (Sync-Dpi) { Apply-Scale }
     $busy = ($null -eq $script:mic) -or ($script:mic -eq 'working')   # the clock and Pause belong to work in progress
     $elapsed.Visible = $busy; $hold.Visible = $busy
+    $canListen = ($script:mic -eq 'dormant') -or ($script:mic -eq 'idle')
+    $listen.Visible = $canListen
     $h = Px 44
     $blank = ($script:actText -eq '')                                # idle: the brand line stands alone, centred
     $dot.Location = New-Object System.Drawing.Point(0, 0)
@@ -1569,7 +1581,7 @@ function Update-Layout {
         $x += $elapsed.Width + (Px 8)
     }
     $holdX = $x
-    if ($busy) { $x += $hold.Width + (Px 6) }
+    if ($busy -or $canListen) { $x += $hold.Width + (Px 6) }
     $stopX = $x
     $x += $stop.Width + (Px 8)                                       # the same 8 DIP from the edge as from the top: round and level with the cap
     # The thread needs room: the pill is then as wide as 340 DIP, with Pause and Stop at its right edge.
@@ -1577,6 +1589,7 @@ function Update-Layout {
     if ($rows -gt 0 -and $x -lt (Px 340)) { $shift = (Px 340) - $x; $holdX += $shift; $stopX += $shift; $x = Px 340 }
     $btnY = [int](($h - $stop.Height) / 2)
     $hold.Location = New-Object System.Drawing.Point($holdX, $btnY)
+    $listen.Location = $hold.Location
     $stop.Location = New-Object System.Drawing.Point($stopX, $btnY)
     $hairH = [Math]::Max(1, [int][Math]::Round($script:scale))
     $hair.Visible = $rows -gt 0
@@ -1643,6 +1656,8 @@ $form.add_MenuChanged([Action[string]]{ param($j) Set-Menu $j })
 $form.add_MenuCommand([Action[string]]{
     param($c)
     if ($c -eq 'MENUOPEN') { if (-not $menu.IsOpen) { Show-Menu } }
+    elseif ($c -eq 'TESTLISTEN') { $listen.PerformClickTest() }
+    elseif ($c -eq 'TESTPROBE') { [Console]::Out.WriteLine('PROBE listen=' + $listen.Visible + ' hold=' + $hold.Visible); [Console]::Out.Flush() }
     elseif ($c.StartsWith('MENUPICK ')) { [void]$menu.Pick($c.Substring(9).Trim()) }
 })
 $menu.add_Chosen([Action[string]]{ param($id) [Console]::Out.WriteLine('CHOOSE ' + $id); [Console]::Out.Flush() })
@@ -1675,6 +1690,6 @@ $form.Add_MouseDoubleClick($stopHandler)
 foreach ($c in @($dot, $status, $brand, $track, $activity, $elapsed)) { $c.Add_MouseDoubleClick($stopHandler) }
 
 foreach ($c in @($form, $dot, $status, $brand, $track, $activity, $elapsed, $hair)) { Enable-Drag $c }
-foreach ($c in @($form, $dot, $status, $brand, $track, $activity, $elapsed, $hair, $hold, $stop)) { Enable-Menu $c }
+foreach ($c in @($form, $dot, $status, $brand, $track, $activity, $elapsed, $hair, $hold, $listen, $stop)) { Enable-Menu $c }
 $form.Add_Shown({ $form.StartStdinCommands() })
 [System.Windows.Forms.Application]::Run($form)

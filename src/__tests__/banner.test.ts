@@ -938,6 +938,14 @@ describe('the full-screen glow is the foreground-mode drawer only', () => {
     expect(ps).toContain('$stop.Add_Click($stopHandler)');
   });
 
+  it('the Windows pill has a play button while the mic is dormant or idle, which writes LISTEN and nothing else', () => {
+    const ps = read('scripts', 'banner.ps1');
+    expect(ps).toContain("$listen.Add_Click({ [Console]::Out.WriteLine('LISTEN'); [Console]::Out.Flush() })");
+    expect(ps).toContain("$canListen = ($script:mic -eq 'dormant') -or ($script:mic -eq 'idle')");
+    expect(ps).toContain('$listen.Visible = $canListen');
+    expect(ps).toContain('$listen.Location = $hold.Location');      // the slot Pause uses
+  });
+
   it('the Windows outline is click-through, never activates, and stays out of captures', () => {
     const ps = read('scripts', 'window-outline.ps1');
     for (const style of ['0x00080000', '0x00000020', '0x08000000', '0x00000080']) expect(ps).toContain(style);
