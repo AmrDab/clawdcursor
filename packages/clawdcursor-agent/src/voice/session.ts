@@ -11,7 +11,7 @@ import * as path from 'path';
 import type { VoiceAgent } from './agent';
 import { SAMPLE_RATE, type Hook, type Mic, type MicDevice, type Recognizer } from './engine';
 import { checkHotkey } from './hotkey-cmd';
-import { buildMenu, CLAUDE_ALIASES, modelText, type AgentAvail } from './menu';
+import { buildMenu, CLAUDE_ALIASES, modelText, type AgentAvail, type SpeechOption } from './menu';
 import type { RealtimeConfig } from './config';
 import type { HotkeyEvent } from './hotkey';
 import { describeAnswer, isInstruction, isLoneWord, matchCard, matchWake, startsMedia, stripWake } from './gate';
@@ -79,6 +79,17 @@ export interface MenuDeps {
   /** The wake word is wanted (the saved choice), and the microphone chosen by name. */
   wake: boolean;
   mic?: string;
+  /** The speech models (models.ts), most accurate first, and the one in use. Unset: no such section in the menu. */
+  speech?: {
+    current: string;
+    models: { id: string; label: string; hint: string; size: number }[];
+    /** The ids in place now. */
+    installed(): string[];
+    /** Load that model and use it from the next decode on (never in the middle of one); the wake-word check for it comes back with it. */
+    switchTo(id: string): Promise<{ wake?: Promise<boolean> }>;
+    /** Download it, checked against its published hash, and put it in place. Throws a plain sentence. */
+    download(id: string, onProgress: (pct: number) => void): Promise<void>;
+  };
 }
 
 /** The menu's lists are looked up again after this long (a device plugged in, a CLI installed). */
@@ -194,11 +205,17 @@ export class VoiceSession {
   private detecting = false;
   private micList: MicDevice[] = [];
   private micListAt = -Infinity;
+  private wakeCheckP: Promise<boolean> | undefined;
+  private speechCurrent = '';
+  private speechIds: string[] = [];
+  private speechIdsAt = -Infinity;
+  private speechBusy: string | null = null;           // "Downloading speech model 45%" / "Loading speech model": one at a time
   private keyCapture: (() => void) | null = null;
   private keyCaptureTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly d: SessionDeps) {
     this.agentKind = d.menu?.agent ?? 'claude'; this.modelName = d.menu?.model; this.avail = d.menu?.avail ?? { claude: 'ok', codex: 'ok' };
+    this.wakeCheckP = d.wakeCheck; this.speechCurrent = d.menu?.speech?.current ?? '';
     this.wakeWanted = d.menu?.wake ?? true; this.micName = d.menu?.mic; this.hotkeyLabel = d.hotkeyLabel;
     this.detectedAt = (d.clock ?? Date.now)();
     const link = d.link;
@@ -726,20 +743,32 @@ export class VoiceSession {
 
   /** Realtime starts dormant when the wake word is on: the mic must be open for "hey realtime" to be heard at all. */
   private startDormant(): void {
-    if (!this.d.wakeCheck || !this.openMic()) return;   // no wake word, or no mic: push-to-talk only, mic closed
+    if (!this.wakeCheckP || !this.openMic()) return;   // no wake word, or no mic: push-to-talk only, mic closed
     this.state = 'dormant';
     this.rewake();
   }
 
   /** Whether this computer can afford the wake word comes in once the speech model is loaded and timed. Too slow: it is off, and the mic that was opened only for it is closed. */
   private watchWakeCheck(): void {
-    void this.d.wakeCheck?.then(ok => {
-      if (this.closed) return;
-      if (ok) { this.wakeReady = true; return; }
+    const p = this.wakeCheckP;
+    void p?.then(ok => {
+      if (this.closed || p !== this.wakeCheckP) return;   // closed, or a newer check (another speech model) took over
+      if (ok) {
+        this.wakeReady = true; this.wakeOff = false; this.refreshMenu();
+        if (this.wakeWanted && this.state === 'idle' && !this.mic && !this.recording && !this.armed) { this.startDormant(); this.showPill(); }   // it was off for the last model
+        return;
+      }
       this.wakeOff = true; this.refreshMenu();
       this.d.out(`Wake word off: this PC is too slow for it; tap ${this.key()}.`);
       if (this.state === 'dormant' && !this.card) { this.state = 'idle'; this.closeMic(); this.showPill(); }
-    }, () => { this.wakeOff = true; this.refreshMenu(); if (this.state === 'dormant') { this.state = 'idle'; this.closeMic(); this.showPill(); } });
+    }, () => { if (p !== this.wakeCheckP) return; this.wakeOff = true; this.refreshMenu(); if (this.state === 'dormant') { this.state = 'idle'; this.closeMic(); this.showPill(); } });
+  }
+
+  /** Another speech model is in use: whether this computer can afford the wake word with it is asked again (it is not heard meanwhile). */
+  private recheckWake(p: Promise<boolean>): void {
+    this.wakeCheckP = p; this.wakeReady = false; this.wakeOff = false;
+    this.watchWakeCheck();
+    this.refreshMenu();
   }
 
   /** The mic stays open, but only the wake word is listened for. */
@@ -765,7 +794,7 @@ export class VoiceSession {
 
   private key(): string { return this.hotkeyLabel ?? 'the hotkey'; }
   /** The wake word is on: wanted, and this PC can afford it. */
-  private wakes(): boolean { return !!this.d.wakeCheck && !this.wakeOff && this.wakeWanted; }
+  private wakes(): boolean { return !!this.wakeCheckP && !this.wakeOff && this.wakeWanted; }
 
   private wakeUp(): void {
     if (this.state !== 'dormant') return;
@@ -910,11 +939,15 @@ export class VoiceSession {
       void m.detect().then(a => { this.avail = a; }, () => undefined).finally(() => { this.detecting = false; this.refreshMenu(); });
     }
     if (this.d.mics && now - this.micListAt >= MICS_REFRESH_MS) { try { this.micList = this.d.mics(); } catch { this.micList = []; } this.micListAt = now; }
+    const sp = m.speech;
+    if (sp && now - this.speechIdsAt >= MICS_REFRESH_MS) { try { this.speechIds = sp.installed(); } catch { this.speechIds = []; } this.speechIdsAt = now; }
+    const speech: SpeechOption[] = (sp?.models ?? []).map(x => ({ ...x, installed: this.speechIds.includes(x.id) }));
     const menu = buildMenu({
       mode: this.state, working: this.running ? this.step ?? '' : null, card: !!this.card, held: this.held, micLost: this.micGone,
       keyCapture: this.keyCapture !== null,
       agent: this.agentKind, model: this.modelName, avail: this.avail,
-      wakeOn: this.wakes(), wakeCan: !!this.d.wakeCheck && !this.wakeOff, wakeTooSlow: this.wakeOff,
+      wakeOn: this.wakes(), wakeCan: !!this.wakeCheckP && !this.wakeOff, wakeTooSlow: this.wakeOff,
+      speech, speechCurrent: this.speechCurrent, speechBusy: this.speechBusy,
       hotkey: this.hotkeyLabel ?? 'the hotkey', mics: this.micList, mic: this.micName,
     });
     const json = JSON.stringify(menu);
@@ -934,6 +967,8 @@ export class VoiceSession {
     else if (id === 'wake:toggle') this.toggleWake();
     else if (kind === 'mic' && a) this.chooseMic(Number(a));
     else if (id === 'hotkey:change') this.changeHotkey();
+    else if (kind === 'speech' && a) this.chooseSpeech(a);
+    else if (kind === 'speech-get' && a) void this.downloadSpeech(a);
     else if (id === 'fix:mic') { if (this.micGone) { if (this.micRetry) { clearTimeout(this.micRetry); this.micRetry = null; } this.retryMic(0, true); } }
     else if (id === 'quit') m.quit();
     this.refreshMenu();
@@ -961,7 +996,7 @@ export class VoiceSession {
       if (this.state === 'dormant' && !this.card) { this.state = 'idle'; this.addressed = false; this.resetHf(); this.closeMic(); }
       return;
     }
-    if (!this.d.wakeCheck || this.wakeOff) { this.say('The wake word is not available on this PC.'); return; }
+    if (!this.wakeCheckP || this.wakeOff) { this.say('The wake word is not available on this PC.'); return; }
     this.wakeWanted = true;
     m.save({ wake: undefined });
     this.say("Wake word on. Say 'hey realtime'.");
@@ -984,6 +1019,59 @@ export class VoiceSession {
     this.micGone = true;
     this.d.out('Microphone lost (could not open it), retrying.');
     this.retryMic(0);
+  }
+
+  private speechLabel(id: string): string { return this.d.menu?.speech?.models.find(x => x.id === id)?.label ?? id; }
+
+  /** Another installed speech model, from the next decode on. The new one is loaded and warmed first; the old one is let go once nothing is decoding with it. */
+  private chooseSpeech(id: string): void {
+    const sp = this.d.menu?.speech;
+    if (!sp || id === this.speechCurrent || !sp.models.some(x => x.id === id)) return;
+    if (!sp.installed().includes(id)) { this.say('That speech model is not downloaded yet.'); return; }
+    if (this.speechBusy) { this.say('Wait for the speech model to finish.'); return; }
+    void this.switchSpeech(id);
+  }
+
+  private async switchSpeech(id: string): Promise<void> {
+    const sp = this.d.menu!.speech!, label = this.speechLabel(id);
+    this.speechBusy = 'Loading speech model';
+    this.say(`Loading ${label} ...`);
+    this.refreshMenu();
+    try {
+      const r = await sp.switchTo(id);
+      if (this.closed) return;
+      this.speechCurrent = id;
+      this.d.menu!.save({ speech: id });
+      this.say(`Speech model: ${label}.`);
+      if (r.wake) this.recheckWake(r.wake);
+    } catch (e) {
+      if (!this.closed) this.say(`Could not load ${label}: ${(e as Error).message}`);
+    } finally { this.speechBusy = null; this.refreshMenu(); }
+  }
+
+  /** The confirmed download of a speech model that is not in place: in the background, one at a time, then it is used. */
+  private async downloadSpeech(id: string): Promise<void> {
+    const sp = this.d.menu?.speech;
+    if (!sp || !sp.models.some(x => x.id === id)) return;
+    if (sp.installed().includes(id)) { this.chooseSpeech(id); return; }
+    if (this.speechBusy) { this.say(this.speechBusy.startsWith('Downloading') ? 'A speech model is already downloading.' : 'Wait for the speech model to finish.'); return; }
+    const label = this.speechLabel(id);
+    let last = -1;
+    const show = (pct: number) => { if (pct === last) return; last = pct; this.speechBusy = `Downloading speech model ${pct}%`; this.refreshMenu(); };
+    this.say(`Downloading ${label} ...`);
+    show(0);
+    try {
+      await sp.download(id, show);
+    } catch (e) {
+      this.speechBusy = null;
+      if (!this.closed) this.say(`Could not download ${label}: ${(e as Error).message}`);
+      this.refreshMenu();
+      return;
+    }
+    this.speechBusy = null; this.speechIdsAt = -Infinity;
+    if (this.closed) return;
+    this.say(`Downloaded ${label}.`);
+    await this.switchSpeech(id);
   }
 
   private endKeyCapture(): void {
