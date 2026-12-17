@@ -18,6 +18,7 @@ import { killTree } from '../src/hosts';
 import { SYSTEM_PROMPT, mcpEntry } from '../src/runners';
 import { ClaudeVoiceAgent, CodexVoiceAgent, VOICE_PROMPT, claudeVoiceCommand, codexVoiceCommand, pickAgent } from '../src/voice/agent';
 import type { CliStatus } from '../src/detect';
+import { agentTrace } from '../src/voice/agent-trace';
 
 const status = (id: 'claude' | 'codex', o: Partial<CliStatus> = {}): CliStatus =>
   ({ id, exe: `/bin/${id}`, version: '1', signedIn: true, detail: null, fix: null, ...o });
@@ -313,6 +314,62 @@ describe('the conversation is rotated after 10 minutes idle', () => {
     void a.send('hello');
     await tick();
     expect(spawn).toHaveBeenCalledTimes(1);
+    a.close();
+  });
+});
+
+describe('CLAWD_AGENT_TRACE', () => {
+  const os = require('os') as typeof import('os');
+  const path = require('path') as typeof import('path');
+  const mk = () => fs.mkdtempSync(path.join(os.tmpdir(), 'cc-trace-'));
+  const read = (dir: string) => {
+    const logs = path.join(dir, 'logs');
+    const files = fs.existsSync(logs) ? fs.readdirSync(logs) : [];
+    return { files, recs: files.flatMap(f => fs.readFileSync(path.join(logs, f), 'utf8').trim().split('\n').map(l => JSON.parse(l))) };
+  };
+
+  it('off by default: nothing is written, nothing is created', () => {
+    const dir = mk();
+    expect(agentTrace(dir, {}, 'codex')).toBeUndefined();
+    expect(agentTrace(dir, { CLAWD_AGENT_TRACE: '0' }, 'codex')).toBeUndefined();
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+  it('Codex: the request, the raw event lines and the end with its duration go to realtime-agent-YYYYMMDD.jsonl', async () => {
+    const dir = mk();
+    let t = 5_000;
+    const trace = agentTrace(dir, { CLAWD_AGENT_TRACE: '1' }, 'codex', () => t)!;
+    const made: ReturnType<typeof fakeChild>[] = [];
+    const spawn = vi.fn((..._a: unknown[]) => { const f = fakeChild(); made.push(f); return f.child as never; });
+    const a = new CodexVoiceAgent({ cli: { ...status('codex'), exe: '/bin/codex' }, node: 'node', coreEntry: '/c/cli.js', spawn: spawn as never, trace });
+    const p = a.send('open notepad');
+    await tick();
+    const ev = JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Opened Notepad.' } });
+    made[0].child.stdout.write(`${JSON.stringify({ type: 'thread.started' })}\n${ev}\n`);
+    t += 7_000;
+    made[0].child.emit('close', 0);
+    await p;
+    const { files, recs } = read(dir);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(/^realtime-agent-\d{8}\.jsonl$/);
+    expect(recs.map(r => r.kind)).toEqual(['request', 'event', 'event', 'end']);
+    expect(recs[0]).toMatchObject({ agent: 'codex', text: 'open notepad' });
+    expect(recs[2].line).toBe(ev);
+    expect(recs[3]).toMatchObject({ ok: true, ms: 7000, text: 'Opened Notepad.' });
+  });
+  it('Claude: the request, each raw stream-json line and the end', async () => {
+    const dir = mk();
+    const trace = agentTrace(dir, { CLAWD_AGENT_TRACE: '1' }, 'claude')!;
+    const made: ReturnType<typeof fakeChild>[] = [];
+    const spawn = vi.fn((..._a: unknown[]) => { const f = fakeChild(); made.push(f); return f.child as never; });
+    const a = new ClaudeVoiceAgent({ cli: { ...status('claude'), exe: '/bin/claude' }, node: 'node', coreEntry: '/c/cli.js', spawn: spawn as never, trace });
+    const p = a.send('open paint');
+    await tick();
+    made[0].child.stdout.write(resultLine('Opened Paint.'));
+    await p;
+    const { recs } = read(dir);
+    expect(recs.map(r => r.kind)).toEqual(['request', 'event', 'end']);
+    expect(JSON.parse(recs[1].line)).toMatchObject({ type: 'result' });
+    expect(recs[2]).toMatchObject({ ok: true, text: 'Opened Paint.' });
     a.close();
   });
 });
