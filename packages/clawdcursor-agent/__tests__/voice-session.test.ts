@@ -9,6 +9,7 @@ vi.mock('fs', async importOriginal => {
 });
 import type { AgentReply, VoiceAgent } from '../src/voice/agent';
 import { SAMPLE_RATE, floatsOf, type Hook, type Mic } from '../src/voice/engine';
+import type { RunRecord } from '../src/voice/learn';
 import { MAX_REPLY_CHARS, MAX_SECONDS, MIN_SECONDS, VoiceSession, isStopWord, wholeReply } from '../src/voice/session';
 import { Certainty } from '../src/voice/certainty';
 import type { ToolCaller } from '../src/voice/instant-runner';
@@ -38,7 +39,7 @@ class FakeAgent implements VoiceAgent {
   close() { this.closed = true; }
 }
 
-function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; media?: ToolCaller; link?: Link; wakeCheck?: Promise<boolean>; startDormant?: boolean; resume?: () => Promise<boolean>; idleMs?: number; followMs?: number; joinMs?: number; clock?: () => number; certainty?: { reset(): void; describe(): string }; instantRetryMs?: number } = {}) {
+function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; media?: ToolCaller; link?: Link; wakeCheck?: Promise<boolean>; startDormant?: boolean; resume?: () => Promise<boolean>; idleMs?: number; followMs?: number; joinMs?: number; learn?: LearnDeps; clock?: () => number; certainty?: { reset(): void; describe(): string }; instantRetryMs?: number } = {}) {
   const lines: string[] = [];
   const mics: FakeMic[] = [];
   const agent = new FakeAgent();
@@ -46,7 +47,7 @@ function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolC
   const hook: Hook & { stopped: boolean } = { stopped: false, start() { /* the test calls onKey */ }, stop() { this.stopped = true; } };
   const recognizer = { transcribe: vi.fn(async () => heard.shift() ?? '') };
   const session = new VoiceSession({ postRollMs: 0,
-    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, wakeCheck: opts.wakeCheck, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, micRetryMs: opts.micRetryMs, turnMaxMs: opts.turnMaxMs, instantRetryMs: opts.instantRetryMs ?? 5, followMs: opts.followMs, joinMs: opts.joinMs ?? 0, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
+    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, wakeCheck: opts.wakeCheck, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, micRetryMs: opts.micRetryMs, turnMaxMs: opts.turnMaxMs, instantRetryMs: opts.instantRetryMs ?? 5, followMs: opts.followMs, joinMs: opts.joinMs ?? 0, learn: opts.learn, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
     saveAudio: opts.saveAudio, now: () => new Date('2026-12-15T12:00:00Z'),
   });
   /** hold, speak `s` seconds, release */
@@ -791,10 +792,11 @@ class FakeLink implements Link {
 const loud = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE)).fill(0.1);
 const quiet = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE));
 
-function hands(opts: { transcripts?: string[]; wake?: boolean; wakeCheck?: Promise<boolean>; idleMs?: number; instant?: ToolCaller; media?: ToolCaller; followMs?: number; joinMs?: number; startDormant?: boolean; resume?: () => Promise<boolean>; certainty?: { reset(): void; describe(): string } } = {}) {
+type LearnDeps = NonNullable<ConstructorParameters<typeof VoiceSession>[0]['learn']>;
+function hands(opts: { learn?: LearnDeps; transcripts?: string[]; wake?: boolean; wakeCheck?: Promise<boolean>; idleMs?: number; instant?: ToolCaller; media?: ToolCaller; followMs?: number; joinMs?: number; startDormant?: boolean; resume?: () => Promise<boolean>; certainty?: { reset(): void; describe(): string } } = {}) {
   const link = new FakeLink();
   let t = 1_000_000;
-  const r = rig({ transcripts: opts.transcripts, link, wakeCheck: opts.wake === false ? undefined : opts.wakeCheck ?? Promise.resolve(true), startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, followMs: opts.followMs, joinMs: opts.joinMs, instant: opts.instant, media: opts.media, certainty: opts.certainty, clock: () => t });
+  const r = rig({ transcripts: opts.transcripts, link, wakeCheck: opts.wake === false ? undefined : opts.wakeCheck ?? Promise.resolve(true), startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, followMs: opts.followMs, joinMs: opts.joinMs, instant: opts.instant, media: opts.media, certainty: opts.certainty, learn: opts.learn, clock: () => t });
   const advance = (ms: number) => { t += ms; };
   /** a quick tap of the hotkey */
   const tap = async () => { r.session.onKey('down'); advance(100); r.session.onKey('up'); await tick(); };
@@ -888,6 +890,99 @@ describe('tap: hands-free starts and pauses', () => {
     expect(h.link.levels).toHaveLength(2);
     expect(h.link.levels[0]).toBeGreaterThan(0);
     expect(Math.max(...h.link.levels)).toBeLessThanOrEqual(1);
+  });
+});
+
+describe('learning from a troubled run', () => {
+  const bad = [{ tool: 'computer', action: 'click', ok: false, ms: 40, fail: 'USER_ACTIVE' }];
+  function rigL(transcripts: string[]) {
+    const saved: [RunRecord, string | null][] = [];
+    const reviewed: RunRecord[] = [];
+    const cancels: ReturnType<typeof vi.fn>[] = [];
+    let answer: (s: string | null) => void = () => undefined;
+    const learn: LearnDeps = {
+      count: () => saved.length, open: () => undefined,
+      save: (r, l) => saved.push([r, l]),
+      review: r => { reviewed.push(r); const cancel = vi.fn(); cancels.push(cancel); return { done: new Promise<string | null>(res => { answer = res; }), cancel }; },
+    };
+    const h = hands({ transcripts, learn });
+    return { h, saved, reviewed, cancels, answer: (s: string | null) => answer(s) };
+  }
+  const start = async (h: ReturnType<typeof hands>) => { h.session.start(); await h.tap(); h.mics[0].onChunk!(quiet(0.1)); await h.say(); };
+
+  it('a failed call: after the Done line, one review; its sentence is shown under the pill and in the terminal, then saved', async () => {
+    const l = rigL(['open the invoice folder']);
+    await start(l.h);
+    l.h.agent.settle({ ok: true, text: 'Opened it.', calls: bad } as never);
+    await tick(); await tick();
+    expect(l.reviewed).toHaveLength(1);
+    expect(l.reviewed[0]).toMatchObject({ request: 'open the invoice folder', calls: bad });
+    expect(l.saved).toEqual([]);
+    l.answer("That failed once; next time I'll wait for the person to let go first.");
+    await tick(); await tick();
+    expect(l.h.lines.findIndex(x => /^Done in/.test(x))).toBeLessThan(l.h.lines.findIndex(x => /^Note to self: That failed once/.test(x)));
+    expect(l.h.link.thread.at(-1)).toBe("That failed once; next time I'll wait for the person to let go first.");
+    expect(l.saved).toEqual([[expect.objectContaining({ request: 'open the invoice folder' }), "That failed once; next time I'll wait for the person to let go first."]]);
+  });
+  it('over 60 s is troubled; a clean quick run is not reviewed at all', async () => {
+    const slow = rigL(['open the invoice folder']);
+    await start(slow.h);
+    slow.h.advance(61_000);
+    slow.h.agent.settle({ ok: true, text: 'Done.' });
+    await tick(); await tick();
+    expect(slow.reviewed).toHaveLength(1);
+    const fast = rigL(['open the invoice folder']);
+    await start(fast.h);
+    fast.h.agent.settle({ ok: true, text: 'Done.', calls: [{ tool: 'window', ok: true, ms: 10 }] } as never);
+    await tick(); await tick();
+    expect(fast.reviewed).toEqual([]);
+    expect(fast.saved).toEqual([]);
+  });
+  it('a Stop alone is not a trouble sign', async () => {
+    const l = rigL(['open the invoice folder', 'stop']);
+    await start(l.h);
+    l.h.advance(90_000);
+    l.h.session.pillStop();
+    await tick(); await tick();
+    expect(l.reviewed).toEqual([]);
+    expect(l.saved).toEqual([]);
+  });
+  it('a correction in the follow-up window makes the earlier run troubled; it is reviewed once the new request is done', async () => {
+    const l = rigL(['open the invoice folder', 'no that is wrong open the other folder']);
+    await start(l.h);
+    l.h.agent.settle({ ok: true, text: 'Opened it.' });
+    await tick(); await tick();
+    expect(l.reviewed).toEqual([]);
+    await l.h.say();
+    expect(l.h.agent.sent).toHaveLength(2);
+    expect(l.reviewed).toEqual([]);                  // the new request goes first
+    l.h.agent.settle({ ok: true, text: 'Opened the other.' });
+    await tick(); await tick();
+    expect(l.reviewed).toHaveLength(1);
+    expect(l.reviewed[0]).toMatchObject({ request: 'open the invoice folder', correction: 'no that is wrong open the other folder' });
+  });
+  it('a request while the review runs drops it, and the run is still recorded without a lesson', async () => {
+    const l = rigL(['open the invoice folder', 'open the other folder']);
+    await start(l.h);
+    l.h.agent.settle({ ok: true, text: 'Opened it.', calls: bad } as never);
+    await tick(); await tick();
+    expect(l.reviewed).toHaveLength(1);
+    await l.h.say();
+    expect(l.cancels[0]).toHaveBeenCalled();
+    expect(l.saved).toEqual([[expect.objectContaining({ calls: bad }), null]]);
+    l.answer('Too late to matter, I will do it later.');
+    await tick();
+    expect(l.saved).toHaveLength(1);
+    expect(l.h.link.thread).not.toContain('Too late to matter, I will do it later.');
+  });
+  it('a review that gives nothing still records the run, with no lesson', async () => {
+    const l = rigL(['open the invoice folder']);
+    await start(l.h);
+    l.h.agent.settle({ ok: false, text: 'It broke.', calls: bad } as never);
+    await tick(); await tick();
+    l.answer(null);
+    await tick(); await tick();
+    expect(l.saved).toEqual([[expect.objectContaining({ request: 'open the invoice folder' }), null]]);
   });
 });
 

@@ -152,7 +152,7 @@ class Link1 implements Link {
 }
 const agentFake: VoiceAgent = { followUps: true, runId: 'r', send: () => new Promise(() => undefined), abort() { /* */ }, close() { /* */ } };
 
-function setup(over: { menu?: Partial<MenuDeps>; mics?: MicDevice[]; hook?: Partial<Hook>; wakeCheck?: Promise<boolean> | null; startDormant?: boolean } = {}) {
+function setup(over: { menu?: Partial<MenuDeps>; mics?: MicDevice[]; hook?: Partial<Hook>; wakeCheck?: Promise<boolean> | null; startDormant?: boolean; learn?: ConstructorParameters<typeof VoiceSession>[0]['learn'] } = {}) {
   const link = new Link1();
   const lines: string[] = [];
   const mics: Mic1[] = [];
@@ -164,7 +164,7 @@ function setup(over: { menu?: Partial<MenuDeps>; mics?: MicDevice[]; hook?: Part
     switchAgent: (a, m) => { switched.push([a, m]); return true; }, save: p => saved.push(p), quit, ...over.menu };
   const hook: Hook = { start() { /* */ }, stop() { /* */ }, ...over.hook };
   const session = new VoiceSession({ hook, newMic: device => { const m = new Mic1(); m.device = device; mics.push(m); return m; }, mics: () => devices,
-    recognizer: { transcribe: async () => '' }, agent: agentFake, link, menu, out: l => lines.push(l), hotkeyLabel: 'Ctrl+Win', platform: 'win32',
+    recognizer: { transcribe: async () => '' }, agent: agentFake, link, menu, learn: over.learn, out: l => lines.push(l), hotkeyLabel: 'Ctrl+Win', platform: 'win32',
     wakeCheck: over.wakeCheck === null ? undefined : over.wakeCheck ?? Promise.resolve(true), startDormant: over.startDormant ?? true, postRollMs: 0 });
   return { session, link, lines, mics, saved, switched, quit, devices, choose: (id: string) => link.onChoose!(id) };
 }
@@ -209,6 +209,20 @@ describe('the session sends the menu', () => {
     expect(t.mics).toHaveLength(2);
     expect(t.link.last.state).not.toBe('Microphone lost');
     expect(t.lines.some(l => /Microphone is back/.test(l))).toBe(true);
+  });
+});
+
+describe('the Lessons row', () => {
+  it('shows how many lessons there are and opens the file when chosen; it is not there without the feature', () => {
+    const open = vi.fn();
+    const t = setup({ learn: { count: () => 3, open, save: () => undefined, review: () => ({ done: new Promise(() => undefined), cancel: () => undefined }) } });
+    t.session.start();
+    expect(find(t.link.last, 'lessons:open').label).toBe('Lessons (3)');
+    t.choose('lessons:open');
+    expect(open).toHaveBeenCalledTimes(1);
+    const none = setup();
+    none.session.start();
+    expect(rows(none.link.last.items).map(r => r.id)).not.toContain('lessons:open');
   });
 });
 
