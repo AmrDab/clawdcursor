@@ -231,6 +231,27 @@ const RULES: Rule[] = [
   { code: 'ACTION_FAILED', outcome: 'failed', test: /^Could not focus ""/,
     hint: 'that name could not be focused as an element; to focus an app, use the window tool',
     next: { mcp: 'window {"action":"focus","processName":"<your app>"}' } },
+
+  // Refusals the tools write themselves, grouped by what the caller does next (table: __tests__/result-code-refusals.test.ts).
+  // A call the tool could not take: the arguments are wrong, nothing ran.
+  { code: 'INVALID_ARGS', outcome: 'failed',
+    test: /`(?:steps|path)` (?:must|needs)|path must be an array|every (?:point|step) needs|need at least 2 points|needs at least 2|a path is at most|must be (?:a )?(?:valid )?(?:JSON|non-empty|whole number|string|lowercase|a URI|an array)|must start with http|argument must be a URI|scheme must be|offset \S+ is past the end|provide (?:text|selector)|cannot be combined|already true, so the pause|name the field|nothing is paused/i,
+    hint: 'fix the arguments as the text says; nothing ran' },
+  // The platform layer is not up.
+  { code: 'NOT_CONNECTED', outcome: 'failed', test: /platform adapter (?:not initialized|unavailable)|no platform adapter is available|accessibility bridge did not answer|could not read screen via any method/i,
+    hint: 'the desktop layer is not ready; call the tool again in a moment, or check `clawdcursor doctor`' },
+  // This platform or machine cannot do it: a different tool or route is the next call.
+  { code: 'UNSUPPORTED_ACTION', outcome: 'failed', test: /not available on this platform|on this platform, so nothing was read|no on-screen prompt is available|delegate "" not registered/i,
+    hint: 'not available here; use another route (desktop_screenshot + read_screen for OCR, or ask in your own chat when there is no prompt)', next: REREAD },
+  // A thing the call named is not there.
+  { code: 'NOT_FOUND', outcome: 'failed', test: /\(no focused element\)|parent \S* ?not found|No tab matching|No shortcut matched|no such file or folder|no registered Windows handler|Could not find element/i,
+    hint: 'nothing matched what the call named; list what exists (windows, tabs, shortcuts) and name one of those', next: REREAD },
+  { code: 'ELEMENT_HIDDEN', outcome: 'failed', test: /has zero bounds \(scrolled out of view\)/i,
+    hint: 'the parent is scrolled out of view; scroll it into view, then list again', next: REREAD },
+  // It ran into an error on the way: read the screen before repeating.
+  { code: 'ACTION_FAILED', outcome: 'failed',
+    test: /(?:Failed to launch|Navigation failed|Screenshot failed|Read failed|Select failed|Set failed|JS error|failed to launch handler|(?:open_url|open_uri|open_file|relaunch_with_cdp|cdp_\w+) failed|accessibility search FAILED|could not write|but the focus is not in a text field|threw:|^(?:submit_report|open_app|pause_for_user|resume_task|wait): )/i,
+    hint: 'it ran into an error and may have done part of it; read the screen before repeating', next: REREAD },
 ];
 
 /**
