@@ -3,7 +3,7 @@ import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { PARAKEET, PARAKEET_DIR, downloadAsset, fetchModels, missingModels, modelPaths, modelsDir, wakePaths, KWS, type ModelAsset } from '../src/voice/models';
+import { PARAKEET, PARAKEET_DIR, downloadAsset, fetchModels, missingModels, modelPaths, modelsDir, wakePaths, KWS, unpackFailure, type ModelAsset } from '../src/voice/models';
 import { LOCK_DIR, VOICE_PACKAGES, depsDir, ensureVoiceModels, ensureVoicePackages, installArgs, installCommandText, missingPackages, npmOnPath, unsupportedReason, type SetupDeps } from '../src/voice/setup';
 
 let dataDir: string;
@@ -270,4 +270,17 @@ describe('npm when it is not next to this Node (npmOnPath)', () => {
     expect(npmOnPath({ PATH: 'C:/Volta' }, 'win32', has('C:/Volta/npm.cmd'))).toBeNull();
   });
   it('nothing found: null', () => expect(npmOnPath({ PATH: '/a:/b' }, 'linux', () => false)).toBeNull());
+});
+
+describe('unpackFailure: a missing bzip2 is said in words', () => {
+  it('tar that cannot find bzip2 (Linux): install bzip2, the archive is kept', () => {
+    const m = unpackFailure('model.tar.bz2', '/h/model.tar.bz2', 'Command failed: tar -xjf\ntar (child): bzip2: Cannot exec: No such file or directory', 'linux');
+    expect(m).toMatch(/needs the bzip2 program/);
+    expect(m).toMatch(/apt install bzip2/);
+    expect(m).toMatch(/archive is kept: \/h\/model\.tar\.bz2/);
+  });
+  it('any other failure keeps the tar message', () => {
+    expect(unpackFailure('m.tar.bz2', '/a', 'Command failed: tar\nunexpected EOF', 'linux')).toMatch(/with tar \(Command failed: tar\)/);
+    expect(unpackFailure('m.tar.bz2', '/a', 'bzip2 something', 'win32')).toMatch(/with tar/);
+  });
 });

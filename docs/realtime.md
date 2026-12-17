@@ -24,10 +24,10 @@ Nothing is installed globally. The packages go into `~/.clawdcursor/voice/deps` 
 
 ```
 clawdcursor
-Ready (claude): hold Ctrl+Win to talk, release to send. Escape while held, or saying "stop", cancels. Ctrl+C to quit.
+Ready (claude, Sonnet 5.5): tap Ctrl+Win to talk hands-free, or hold it to talk and release to send, or say 'hey realtime'. "stop" cancels. Ctrl+C to quit.
 ```
 
-`clawdcursor realtime` prints Ready as soon as the hotkey and the microphone are live. The speech model, clawdcursor and your agent keep loading in the background, in parallel (no request is sent to the model until you speak). If you talk before they are up, it says `Still loading the speech model ...` or `Still starting clawdcursor ...` once, and your request waits and then runs, in order. If one of them cannot start, it says why and stops. Hold the hotkey, speak, release. The transcript is printed in the terminal (`You: ...  (0.4 s)`, the time from release to text), the request goes to the agent, and the agent's one-line result is printed when it finishes (`Done in 12.3 s: ...`).
+`clawdcursor realtime` prints Ready as soon as the hotkey is live. When the wake-word model is installed, the microphone is opened at the start too, so that "hey realtime" can be heard at once (realtime starts dormant: see below); without it the microphone opens when you first hold or tap the hotkey. The speech model, clawdcursor and your agent keep loading in the background, in parallel (no request is sent to the model until you speak). If you talk before they are up, it says `Still loading the speech model ...` or `Still starting clawdcursor ...` once, and your request waits and then runs, in order. If one of them cannot start, it says why and stops. Hold the hotkey, speak, release. The transcript is printed in the terminal (`You: ...  (0.4 s)`, the time from release to text), the request goes to the agent, and the agent's one-line result is printed when it finishes (`Done in 12.3 s: ...`).
 
 - **Follow-ups work.** With Claude Code every request goes to one long-running conversation, so "now the second one" refers to what you just did. Codex takes one prompt per run, so with Codex each request starts a new run and has no memory of the last one; the ready line says so.
 - **One request at a time.** If you hold the hotkey while a request is running, your next request is recorded and queued (`queued`), then runs when the first one finishes.
@@ -40,8 +40,12 @@ Ready (claude): hold Ctrl+Win to talk, release to send. Escape while held, or sa
 |---|---|
 | `--hotkey <keys>` | The hold-to-talk keys. Either two or more modifiers held together, for example `Ctrl+Win`, or at least one modifier plus one key, for example `Ctrl+Alt+Space` or `Ctrl+Shift+F9` (modifiers: Ctrl, Alt/Option, Shift, Cmd/Win/Super; keys: Space, F1-F24, A-Z, 0-9 and so on). Default: `Ctrl+Win` on Windows, `Ctrl+Cmd` on macOS, `Ctrl+Super` on Linux. |
 | `--agent claude\|codex` | Which agent to use. |
+| `--model <model>` | The model for this run (Claude: `sonnet`, `opus`, `haiku` or a full name; Codex: its model name). The saved choice is the one `clawdcursor doctor --setup` picked. |
+| `--no-instant` | Send every request to the agent: no instant commands (below). |
 | `--save-audio <dir>` | Debugging only: also write each recording to `<dir>` as a WAV file. By default no audio is saved. |
 | `--yes` | Download the add-on, packages and model without asking. |
+
+`clawdcursor hotkey` chooses the keys once and saves them; `--hotkey` overrides the saved choice for one run.
 
 The hotkey is only observed, not swallowed: the key press also reaches the program that has focus. That is why the default is held modifiers alone: a chord such as Ctrl+Win types nothing, and some apps already own combinations like Ctrl+Alt+Space (the Claude desktop app does). While you hold a modifier-only chord, pressing any other key (for example Windows' own Ctrl+Win+D) abandons the recording without sending it, and Shift or Alt held as well are ignored. `clawdcursor realtime` sends no keys of its own while you hold the chord.
 
@@ -54,9 +58,10 @@ The hotkey is only observed, not swallowed: the key press also reaches the progr
 Holding the hotkey is push-to-talk, as above. A **tap** (a press shorter than a third of a second) starts hands-free listening instead: the microphone stays open, you speak when you like, and a pause of about a second ends what you said.
 
 - **What it acts on.** Hands-free hears everything near the microphone (a call, a video, a song), so it acts only on what is clearly for it, decided on your computer with no model: an instant or media command; a short sentence that starts with a command verb ("open", "write", "search", "play", "send" ...) or a question word; a short follow-up to the last request ("make it bigger", "and the second one too") shortly after it; anything that starts with "hey realtime"; or your answer to an open question on the pill. Anything else is not sent to the agent: realtime goes dormant instead.
-- **Dormant.** After about 20 seconds with nothing said to it, or when what it heard was not for it, realtime goes dormant: the microphone stays open, but only the wake word is listened for (a 17.6 MB local model; nothing is transcribed and nothing is kept). Say **"hey realtime"** or tap the hotkey to wake it. A tap while it listens makes it dormant. Windows shows the microphone as in use while it is open.
+- **Always for you after a tap or a wake.** When you tap the hotkey or say "hey realtime", the next thing you say is taken as meant for realtime, whatever it is, without the check above. Only one lone word ("okay", "um", "yes", "no") right after is ignored, and it keeps listening for you. While a request is running, hands-free speech needs to be "stop", the answer to an open question, or a clear instruction; "and then..." or "it..." alone is not enough.
+- **Dormant.** After about 20 seconds with nothing said to it, or when what it heard was not for it, realtime goes dormant: the microphone stays open, but only the wake word is listened for (a 17.6 MB local model; nothing is transcribed and nothing is kept). Say **"hey realtime"** or tap the hotkey to wake it. A tap while it listens makes it dormant. Windows shows the microphone as in use while it is open. When the wake-word model hears something like the phrase, the speech model checks the last two and a half seconds, kept in memory only while dormant, and wakes only if it really was "hey realtime" (or "real time", "in real time", "hey ritan" and the like). To tune it on your own voice, set `CLAWD_WAKE_TRACE=1`: realtime then appends one line per hit (the time, what was heard as text, confirmed or not) to `~/.clawdcursor/logs/realtime-wake.log`. No audio is written, and with it unset nothing is.
 - **Media.** When realtime itself starts audio (play, next track, previous track, or a request to play something), it goes dormant, so what plays is not taken for speech. Say "hey realtime" or tap to get it back.
-- **Answering a question by voice.** When clawdcursor asks a question on its pause card, say the answer: "yes", "no", the number ("the second one") or the name of an option. Only if it cannot tell which, it says so once and waits. The card can still be clicked.
+- **Answering a question by voice.** When clawdcursor asks a question on its pause card, say the answer, short and clear: one to four words. Yes is "yes", "yeah", "yep", "yup", "do it", "go ahead", "approve" or "confirm"; no is "no", "nope", "cancel" or "don't"; or say the number ("the second one") or the name of an option. Anything longer or looser is not taken as an answer ("yes, but only the first one" is not a yes). If it cannot tell which, it says so once and waits. A card that asks you to type a reply takes a spoken one only while you hold the hotkey (it says so once: `Hold Ctrl+Win to dictate your reply.`). The card can still be clicked.
 - **The pill** shows what it is doing: a microphone with level bars while it really records (Listening), "Transcribing..." after you let go, a dimmed microphone with "Dormant - say 'hey realtime'", and under it the last three lines: what you said, "On it.", short steps from clawdcursor's own activity text, and the one-sentence result. A finished result fades after 8 seconds (an instant command's answer after 3).
 
 Low token use: the steps shown on the pill come from clawdcursor itself and "On it." is local, so the agent only writes the final reply and any question.
@@ -91,9 +96,17 @@ One clawdcursor serves both the instant commands and the agent: realtime starts 
 ## How to stop
 
 - **Quit realtime:** Ctrl+C in the terminal, or close the terminal window. This ends the agent process it started and its clawdcursor server cleanly, and releases the microphone and keyboard hook.
-- **Stop what the agent is doing:** hold the hotkey and press **Escape**, or say just "stop" or "cancel". The running request is killed and anything queued is dropped; the next request starts a fresh agent conversation.
+- **Stop what the agent is doing:** hold the hotkey and press **Escape**, or say just "stop" or "cancel". The running request is killed, what it was waiting on is cancelled, an open question is closed, and anything queued is dropped; the next request starts a fresh agent conversation.
 - **Stop on the pill (the square button, or a double-click on the pill):** stops the work and keeps realtime. The running request is killed, anything queued is dropped, an open question is closed, and realtime goes dormant (`Stopped. Say 'hey realtime' or tap Ctrl+Win.`). The pill stays up. Stop halts all clawdcursor control (other agents too) until your next request, which gives control back before it runs; if that fails it says to run `clawdcursor resume` and drops the request.
 - **End realtime itself:** `clawdcursor stop` in a terminal, or Ctrl+C. Realtime then prints `Stopped. Goodbye.` and exits. Starting `clawdcursor` again gives control back, as `clawdcursor resume` does, and says so in one line.
+
+## When something fails
+
+- **One realtime at a time.** A second `clawdcursor realtime` prints `Realtime is already running (pid N).` and exits. A lock left by a crash is taken over.
+- **Microphone lost** (unplugged, or taken by another app): the pill and the terminal say `Microphone lost, retrying`, it tries again after 1, 2, 5, 10 and then every 30 seconds, and says `Microphone is back.` when it works.
+- **clawdcursor's own server stops:** it is started once more. If it stops again within a minute, realtime says so and ends with an error.
+- **A request that takes more than 10 minutes** is stopped: `That took too long, so I stopped.`
+- **A conversation left alone for 10 minutes** is not continued: the next request starts a new one (Claude Code).
 
 ## Safety
 
@@ -107,9 +120,11 @@ clawdcursor waits a few seconds after you last touched the keyboard or mouse bef
 
 ## Privacy
 
-- Speech recognition runs entirely on your computer. Audio never leaves it, and nothing in `clawdcursor realtime` listens on the network.
+- Speech recognition runs entirely on your computer. Audio never leaves it. The only thing `clawdcursor realtime` listens on is a local port on `127.0.0.1` (this computer alone), where your agent reaches clawdcursor; it needs a token made for the run.
 - Hands-free and dormant keep the microphone open (Windows shows it in use). While dormant the audio goes only to the small wake-word model and is dropped at once. Audio is otherwise held in memory only while you hold the key or while an utterance is being heard, and is not saved (unless you pass `--save-audio`). The microphone opens briefly as soon as the first key of the chord (Ctrl or Win) goes down, so the start of your sentence is not lost while you press the second key. Nothing from that moment is kept unless the chord is held: if you let go, press another key (Ctrl+C) or the chord does not form within 1.5 s, the microphone closes and what it heard is thrown away. Only the last second before the chord is ever kept. It stays open for about 0.25 s after you release, so a last syllable is not cut. Windows may show the microphone indicator briefly when you press Ctrl or Win.
 - The only network use is the one-time download of the packages (npm) and the model (GitHub), after you say yes. The model is checked against its published size and SHA-256.
+- **Telemetry.** The speech and wake-word models run on ONNX Runtime, Microsoft's open-source engine. On Windows, ONNX Runtime can send one diagnostic event about the process (not audio or text) through Windows' own tracing system; the microphone package's documentation (decibri) describes this for its own use of the engine, and says it cannot be fully switched off there. The sherpa-onnx packages say nothing either way, so treat it as possible on Windows. Separately, clawdcursor's own anonymous usage telemetry is on by default: see [telemetry.md](telemetry.md); `clawdcursor optout` turns it off.
+- **Linux:** unpacking the downloaded model needs the `bzip2` program (`sudo apt install bzip2`); without it, setup says so and keeps the download.
 - The **text** of your request goes to your own agent (Claude Code or Codex), under that product's own terms, like anything you type to it.
 
 ## macOS permissions
