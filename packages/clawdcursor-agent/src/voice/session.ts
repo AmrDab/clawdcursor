@@ -1116,7 +1116,9 @@ export class VoiceSession {
     this.reporting = true;
     try {
       const choice = await link.ask(`${REPORT_QUESTION} ${REPORT_DETAIL}`, ['Send', 'Cancel']);
-      if (choice !== 'Send' || this.closed) return;
+      if (this.closed) return;
+      if (choice !== 'Send') { this.say('Report not sent.'); return; }
+      this.say('Sending report…');
       this.say(await this.d.report());
     } catch { /* a report must never matter */ } finally { this.reporting = false; }
   }

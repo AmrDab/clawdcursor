@@ -14,7 +14,7 @@ export const REPORT_RUNS = 20;
 const SEND_TIMEOUT_MS = 10_000;
 const RUN_CHARS = 7_500;   // the receiver refuses a run over 8000
 
-export const REPORT_QUESTION = 'Send a report to the clawdcursor team?';
+export const REPORT_QUESTION = 'Send a report to the clawdcursor team? Resume sends it.';
 export const REPORT_DETAIL = "It has what you asked realtime, each step's name, time and error code, and its lessons. No screenshots or screen text.";
 
 export interface ReportInfo { clawdcursor: string; addon: string; agent: string; model?: string; speech?: string; wake: boolean }
@@ -83,10 +83,10 @@ export async function sendReport(dataDir: string, info: ReportInfo, o: { url?: s
     });
     if (res.status !== 201) throw new Error(res.status === 429 ? 'too many reports today' : `the server said ${res.status}`);
     const id = String(((await res.json().catch(() => ({}))) as { id?: unknown }).id ?? '').replace(/[^0-9a-f]/g, '').slice(0, 8);
-    return `Report sent, thank you${id ? ` (id ${id})` : ''}`;
+    return `✓ Report sent. Thank you!${id ? ` (id ${id})` : ''}`;
   } catch (e) {
     const err = e as Error;
     const why = err.name === 'TimeoutError' || err.name === 'AbortError' ? 'timed out' : err.message.slice(0, 60);
-    return `Couldn't send the report (${why}). It's saved at ${file}.`;
+    return `✗ Couldn't send the report (${why}). Saved at ${file}.`;
   }
 }

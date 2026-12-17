@@ -89,6 +89,8 @@ describe('realtime/ask: a card of realtime\'s own', () => {
     const spy = vi.spyOn(pauseGate, 'requestWithReply').mockResolvedValue({ outcome: 'replied', choice: 'Cancel' });
     expect(await bannerTarget.ask!('Q?', ['Send', 'Cancel'])).toBe('Cancel');
     expect(spy).toHaveBeenCalledWith({ message: 'Q?', choices: ['Send', 'Cancel'] });
+    spy.mockResolvedValue({ outcome: 'resumed' });
+    expect(await bannerTarget.ask!('Q?', ['Send', 'Cancel'])).toBe('Send');   // the card's Resume button
     spy.mockResolvedValue({ outcome: 'ended' });
     expect(await bannerTarget.ask!('Q?', ['Send', 'Cancel'])).toBeNull();
     spy.mockRestore();
