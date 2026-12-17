@@ -191,3 +191,10 @@ describe('review fixes', () => {
     expect(classifyResult('VERIFIED:\n✓ x', false, true)?.outcome).toBe('confirmed');
   });
 });
+
+describe('a batch over the step cap', () => {
+  it('has its own code, not UNKNOWN', () => {
+    const c = classifyResult('batch: 41 steps is over the cap of 40 steps per batch, so none ran. Split it into batches of at most 40 steps.', true, true);
+    expect(c).toMatchObject({ code: 'BATCH_TOO_LONG', outcome: 'failed' });
+  });
+});

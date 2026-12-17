@@ -892,7 +892,7 @@
               },
               "maxSteps": {
                 "type": "number",
-                "description": "Most steps one batch may hold; a longer one is refused before step 1 (default 12)."
+                "description": "Most steps one batch may hold; a longer one is refused before step 1 (default 40)."
               }
             },
             "required": [
@@ -1585,7 +1585,7 @@
               },
               "maxSteps": {
                 "type": "number",
-                "description": "Most steps one batch may hold; a longer one is refused before step 1 (default 12)."
+                "description": "Most steps one batch may hold; a longer one is refused before step 1 (default 40)."
               }
             },
             "required": [

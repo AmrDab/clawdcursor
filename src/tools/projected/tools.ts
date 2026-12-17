@@ -804,7 +804,8 @@ export function buildUnifiedTools(): UnifiedTool[] {
           await ctx.platform.mouseMove(scaled[0].x, scaled[0].y);
           await ctx.platform.mouseDown('left');
           try {
-            for (let i = 1; i < scaled.length; i++) {
+            if (ctx.platform.mouseMovePath) await ctx.platform.mouseMovePath(scaled.slice(1));   // one bridge call on Windows
+            else for (let i = 1; i < scaled.length; i++) {
               await ctx.platform.mouseMove(scaled[i].x, scaled[i].y);
               await sleep(16);   // let the app register the motion between segments
             }
