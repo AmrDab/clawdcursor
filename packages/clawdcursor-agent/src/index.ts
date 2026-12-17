@@ -10,3 +10,4 @@ export { ANTHROPIC_DEFAULT_MODEL } from './api';
 export { runVoice, type VoiceOptions } from './voice/run';
 export { readRealtimeConfig, writeRealtimeConfig, realtimeConfigPath, modelLabel, CLAUDE_MODELS, type RealtimeConfig } from './voice/config';
 export { runHotkey } from './voice/hotkey-cmd';
+export { readWakeStatus, WAKE_MAX_DECODE_MS } from './voice/wake';

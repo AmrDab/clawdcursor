@@ -7,7 +7,8 @@ import type { VoiceAgent } from '../src/voice/agent';
 import { realtimeEntry, runVoice, wakeTraceWriter, type VoiceDeps } from '../src/voice/run';
 import { VOICE_PACKAGES, depsDir, type SetupDeps } from '../src/voice/setup';
 import { TAP_MS } from '../src/voice/session';
-import { modelPaths, wakePaths } from '../src/voice/models';
+import { readWakeStatus } from '../src/voice/wake';
+import { modelPaths } from '../src/voice/models';
 
 const ctx = (dataDir: string) => ({ coreVersion: '2.5.0', coreEntry: '/c/cli.js', node: 'node', dataDir });
 const cli = (id: 'claude' | 'codex', ok = true): CliStatus => ok
@@ -25,9 +26,6 @@ function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: bo
     const m = modelPaths(dataDir);
     fs.mkdirSync(path.dirname(m.encoder), { recursive: true });
     for (const f of [m.encoder, m.decoder, m.joiner, m.tokens]) fs.writeFileSync(f, 'x');
-    const w = wakePaths(dataDir);
-    fs.mkdirSync(path.dirname(w.encoder), { recursive: true });
-    for (const f of [w.encoder, w.decoder, w.joiner, w.tokens]) fs.writeFileSync(f, 'x');
   }
   const lines: string[] = [];
   const events: string[] = [];
@@ -55,7 +53,7 @@ function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: bo
     setup,
     detect: { claude: async () => cli('claude', o.claude ?? true), codex: async () => cli('codex', o.codex ?? false) },
     load: load as never, newAgent: newAgent as never, startServer: startServer as never,
-    stopped: () => false, resume: async () => true, watchStop: () => () => {},
+    wakeProbe: false, stopped: () => false, resume: async () => true, watchStop: () => () => {},
     untilQuit: shutdown => new Promise(resolve => { quit = () => { shutdown(); resolve(); }; if (!o.hold) setImmediate(() => quit()); }),
   };
   return { die: (e: Error) => death(e), dataDir, lines, events, deps, load, newAgent, startServer, bridge, closed, sent, keys, callsMade, quit: () => quit(), cleanup: () => fs.rmSync(dataDir, { recursive: true, force: true }) };
@@ -64,6 +62,7 @@ function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: bo
 describe('clawdcursor realtime', () => {
   it('prints one ready line with the hotkey, runs until quit, and releases hook and agent', async () => {
     const r = rig();
+    r.deps.wakeProbe = async () => ({ ok: true, ms: 100, at: '' });
     const res = await runVoice({}, ctx(r.dataDir), r.deps);
     expect(res.exitCode).toBe(0);
     const ready = r.lines.filter(l => l.startsWith('Ready'));
@@ -437,6 +436,27 @@ describe('the realtime entry', () => {
     expect(e.env.CLAWDCURSOR_RT_TOKEN).toBe('tok'.repeat(12));
     expect(e.env.CLAWDCURSOR_RUN_ID).toBe('run1');
     expect(realtimeEntry({ node: 'node', coreEntry: '/c/cli.js', coreVersion: '1', dataDir: '/d' }, 'run1').env.CLAWDCURSOR_RT_TOKEN).toBeUndefined();
+  });
+});
+
+describe('the wake word is only for a computer that can afford it', () => {
+  it('a decode over the limit: the wake word is off, said once, and doctor can read why', async () => {
+    const r = rig({ hold: true });
+    r.deps.wakeProbe = async () => ({ ok: false, ms: 1500, at: '2026-12-16T00:00:00.000Z' });
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await vi.waitFor(() => expect(r.lines).toContain('Wake word off: this PC is too slow for it; tap Ctrl+Win.'));
+    expect(readWakeStatus(r.dataDir)).toEqual({ ok: false, ms: 1500, at: '2026-12-16T00:00:00.000Z' });
+    r.quit(); await done;
+    r.cleanup();
+  });
+  it('a fast one: nothing is said, and the status says on', async () => {
+    const r = rig({ hold: true });
+    r.deps.wakeProbe = async () => ({ ok: true, ms: 120, at: 'x' });
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await vi.waitFor(() => expect(readWakeStatus(r.dataDir)?.ok).toBe(true));
+    expect(r.lines.some(l => /Wake word off/.test(l))).toBe(false);
+    r.quit(); await done;
+    r.cleanup();
   });
 });
 

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { describeRealtime, realtimeStep, type RealtimeApi } from '../src/realtime';
+import { describeRealtime, describeWake, realtimeStep, type RealtimeApi } from '../src/realtime';
 
 let dir: string;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-doctor-')); });
@@ -66,5 +66,18 @@ describe('realtime step of doctor', () => {
   it('an out-of-range model number means the default', async () => {
     await realtimeStep(api, dir, io(['y', '1', '9']).io);
     expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ agent: 'claude' });
+  });
+});
+
+describe('doctor reports the wake word', () => {
+  const withStatus = (s: { ok: boolean; ms: number } | null): RealtimeApi => ({ ...api, readWakeStatus: () => s, WAKE_MAX_DECODE_MS: 700 });
+  it('on: the timing it was allowed on', () => expect(describeWake(withStatus({ ok: true, ms: 310 }), dir)).toBe('on (2.5 s of speech decoded in 310 ms, limit 700 ms)'));
+  it('off: too slow, with the timing, and what to do', () => expect(describeWake(withStatus({ ok: false, ms: 1500 }), dir)).toMatch(/^off: this PC is too slow for it \(2.5 s of speech took 1500 ms to decode, limit 700 ms\); tap the hotkey/));
+  it('never run yet: says when it is checked', () => expect(describeWake(withStatus(null), dir)).toMatch(/not checked yet/));
+  it('an older add-on without the status: nothing is said', () => expect(describeWake(api, dir)).toBeNull());
+  it('it is a line of the realtime step', async () => {
+    const t = io([], false);
+    await realtimeStep(withStatus({ ok: false, ms: 1500 }), dir, t.io);
+    expect(t.lines.join('\n')).toMatch(/Wake word \("hey realtime"\): off: this PC is too slow/);
   });
 });

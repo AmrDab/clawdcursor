@@ -13,7 +13,6 @@ import { pipeline } from 'stream/promises';
 import { system32 } from '../hosts';
 
 const RELEASE = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models';
-const KWS_RELEASE = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models';
 
 export interface ModelAsset {
   name: string;
@@ -34,19 +33,6 @@ export const PARAKEET: ModelAsset = {
   dir: PARAKEET_DIR,
 };
 
-/**
- * The wake-word model ("hey realtime"): sherpa-onnx's streaming keyword spotter, a 3.3M-parameter zipformer trained on
- * GigaSpeech (Apache-2.0 per its model card), English, from the same GitHub release family. The SHA-256 is the one in the release's checksum.txt.
- */
-export const KWS_DIR = 'sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01';
-export const KWS: ModelAsset = {
-  name: `${KWS_DIR}.tar.bz2`,
-  url: `${KWS_RELEASE}/${KWS_DIR}.tar.bz2`,
-  size: 17_626_723,
-  sha256: 'f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a',
-  dir: KWS_DIR,
-};
-export const KWS_DISK_MB = 25;
 /** What the extracted Parakeet folder takes on disk, about. */
 export const PARAKEET_DISK_MB = 640;
 
@@ -63,22 +49,11 @@ export function modelPaths(dataDir: string): ModelPaths {
   };
 }
 
-export interface WakePaths { encoder: string; decoder: string; joiner: string; tokens: string }
-export function wakePaths(dataDir: string): WakePaths {
-  const dir = path.join(modelsDir(dataDir), KWS_DIR);
-  return {
-    encoder: path.join(dir, 'encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx'), decoder: path.join(dir, 'decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx'),
-    joiner: path.join(dir, 'joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx'), tokens: path.join(dir, 'tokens.txt'),
-  };
-}
-
 /** Whether the model is not in place (an extracted folder is moved in only once it is whole, so presence is enough). */
 export function missingModels(dataDir: string): ModelAsset[] {
   const p = modelPaths(dataDir);
   const missing: ModelAsset[] = [];
   if (![p.encoder, p.decoder, p.joiner, p.tokens].every(f => fs.existsSync(f))) missing.push(PARAKEET);
-  const w = wakePaths(dataDir);
-  if (![w.encoder, w.decoder, w.joiner, w.tokens].every(f => fs.existsSync(f))) missing.push(KWS);
   return missing;
 }
 

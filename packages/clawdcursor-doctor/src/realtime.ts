@@ -11,6 +11,9 @@ export interface RealtimeApi {
   realtimeConfigPath(dataDir: string): string;
   modelLabel(model: string): string;
   CLAUDE_MODELS: { alias: string; label: string }[];
+  /** What the last `clawdcursor realtime` start found about the wake word (a timed decode); absent in an older add-on. */
+  readWakeStatus?(dataDir: string): { ok: boolean; ms: number } | null;
+  WAKE_MAX_DECODE_MS?: number;
 }
 export interface RealtimeIo { ask(question: string): Promise<string>; out(line: string): void; isTTY: boolean }
 
@@ -22,9 +25,20 @@ export function describeRealtime(api: RealtimeApi, dataDir: string): string {
   return `${AGENTS[c.agent]}, ${c.model ? api.modelLabel(c.model) : 'its default model'}`;
 }
 
+/** The wake word runs on the speech model; whether this computer can afford it is timed at each start. */
+export function describeWake(api: RealtimeApi, dataDir: string): string | null {
+  if (!api.readWakeStatus) return null;
+  const s = api.readWakeStatus(dataDir);
+  if (!s) return 'not checked yet: realtime times a decode on this computer each time it starts';
+  const limit = api.WAKE_MAX_DECODE_MS ?? 700;
+  return s.ok ? `on (2.5 s of speech decoded in ${s.ms} ms, limit ${limit} ms)` : `off: this PC is too slow for it (2.5 s of speech took ${s.ms} ms to decode, limit ${limit} ms); tap the hotkey instead`;
+}
+
 export async function realtimeStep(api: RealtimeApi, dataDir: string, io: RealtimeIo): Promise<void> {
   io.out('');
   io.out(`Realtime (clawdcursor realtime): ${describeRealtime(api, dataDir)}`);
+  const wake = describeWake(api, dataDir);
+  if (wake) io.out(`  Wake word ("hey realtime"): ${wake}`);
   if (!io.isTTY) { io.out('  Change it in a terminal with `clawdcursor doctor --setup`.'); return; }
   if (!/^y(es)?$/i.test(await io.ask('Change it? [y/N] '))) return;
 
