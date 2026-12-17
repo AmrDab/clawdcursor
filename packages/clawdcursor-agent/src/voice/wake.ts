@@ -15,7 +15,7 @@ export const WAKE_PHRASE = 'hey realtime';
 const PIECES = ['▁HE Y ▁RE AL TI ME', '▁HE Y ▁RE AL ▁TIME'];
 /** Boost for each token of the keyword, and the score the whole phrase needs. Tuned on a live run; these came from synthesized speech. */
 export const WAKE_BOOST = 2.0;
-export const WAKE_THRESHOLD = 0.25;
+export const WAKE_THRESHOLD = 0.15;
 
 export function keywordsText(boost = WAKE_BOOST, threshold = WAKE_THRESHOLD): string {
   return `${PIECES.map(p => `${p} :${boost} #${threshold} @${WAKE_LABEL}`).join('\n')}\n`;

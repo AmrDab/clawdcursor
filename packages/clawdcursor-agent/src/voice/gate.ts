@@ -17,6 +17,15 @@ export function stripWake(text: string): { text: string; woke: boolean } {
   return m ? { text: text.slice(m[0].length).trim(), woke: true } : { text, woke: false };
 }
 
+/**
+ * Was the wake phrase said, anywhere in these few seconds of speech? The spotter heard something like it; this is the second
+ * opinion, from the transcriber. Looser than stripWake (which wants the phrase at the start): the audio has some lead-in, and
+ * a transcriber writes "hey realtime" as "in real time", "hey real-time", "hey ritan" and the like.
+ */
+export function saidWakePhrase(text: string): boolean {
+  return /\b(?:(?:hey|hay|hi|okay|ok|a)[\s,.!-]+)?(?:in[\s-]+)?(?:real|reel|rio)[\s-]?(?:time|tine|tyme|thyme)\b|\b(?:hey|hay|hi|okay|ok|a)[\s,.!-]+(?:ri|rye|rai|ray|re)[\s-]?(?:tan|ten|tin|tun)\b|\b(?:hey|hay|hi|ok|okay)[\s,.!-]+(?:realty|reality|realtor)\b/i.test(text);
+}
+
 /** Verbs that start an instruction. */
 const IMPERATIVES = new Set([
   'open', 'close', 'launch', 'start', 'quit', 'exit', 'switch', 'focus', 'minimize', 'maximize', 'show', 'hide', 'go', 'navigate', 'scroll',

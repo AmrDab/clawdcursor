@@ -29,8 +29,8 @@ describe('the keywords', () => {
   it('two spellings of "hey realtime", one label, boost and threshold', () => {
     const lines = keywordsText().trim().split('\n');
     expect(lines).toEqual([
-      `▁HE Y ▁RE AL TI ME :2 #0.25 @${WAKE_LABEL}`,
-      `▁HE Y ▁RE AL ▁TIME :2 #0.25 @${WAKE_LABEL}`,
+      `▁HE Y ▁RE AL TI ME :2 #0.15 @${WAKE_LABEL}`,
+      `▁HE Y ▁RE AL ▁TIME :2 #0.15 @${WAKE_LABEL}`,
     ]);
   });
 });

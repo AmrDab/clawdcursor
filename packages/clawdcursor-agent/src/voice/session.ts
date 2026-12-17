@@ -11,7 +11,7 @@ import * as path from 'path';
 import type { VoiceAgent } from './agent';
 import { SAMPLE_RATE, type Hook, type Mic, type Recognizer } from './engine';
 import type { HotkeyEvent } from './hotkey';
-import { describeAnswer, isInstruction, matchCard, startsMedia, stripWake } from './gate';
+import { describeAnswer, isInstruction, matchCard, startsMedia, saidWakePhrase, stripWake } from './gate';
 import { matchInstant, matchMedia, type InstantCommand } from './instant';
 import type { CardInfo, Link, PillState } from './link';
 import { Thread } from './thread';
@@ -32,6 +32,8 @@ export const POSTROLL_MS = 250;
 export const TAP_MS = 300;
 /** Hands-free: nothing said to realtime for this long, and it goes dormant. */
 export const IDLE_MS = 20_000;
+/** The transcriber hears this much of the audio before a wake-word hit. */
+export const WAKE_CONFIRM_SECONDS = 2.5;
 /** One agent turn may take this long; then it is stopped and the person is told. */
 export const TURN_MAX_MS = 10 * 60_000;
 /** ...and a short remark within this long of the last answer may be about it. */
@@ -84,6 +86,8 @@ export interface SessionDeps {
   stopInForce?: () => boolean;
   /** The wake model is installed: realtime starts dormant (mic open, wake word only) and returns to dormant after a request. */
   startDormant?: boolean;
+  /** One line per wake-word event for the trace file (CLAWD_WAKE_TRACE=1): the time, what the spotter heard, what the transcriber made of it. No audio. */
+  wakeTrace?: (line: string) => void;
   /** Overrides, for tests. */
   turnMaxMs?: number;
   micRetryMs?: number[];
@@ -238,7 +242,7 @@ export class VoiceSession {
         this.retrying = false;
         this.d.out('Microphone is back.');
         this.thread?.add('ack', 'Microphone is back');
-        this.wake?.reset();
+        this.rewake();
         this.showPill();
       } else this.retryMic(attempt + 1);
     }, waits[Math.min(attempt, waits.length - 1)]);
@@ -255,7 +259,44 @@ export class VoiceSession {
     }
     if (this.recording) { this.level(c); this.append(c); return; }
     if (this.state === 'listening') { this.level(c); this.hfFeed(c); }
-    else if (this.state === 'dormant' && this.wake?.accept(c)) this.wakeUp();
+    else if (this.state === 'dormant') this.dormantAudio(c);
+  }
+
+  // ── the wake word: the spotter hears it, the transcriber confirms it on the last couple of seconds ──
+
+  private ring: Float32Array[] = [];
+  private ringSamples = 0;
+  private confirming = false;
+  private afterHit: Float32Array[] = [];
+
+  private rewake(): void { this.wake?.reset(); this.ring = []; this.ringSamples = 0; this.afterHit = []; this.confirming = false; }
+
+  private dormantAudio(c: Float32Array): void {
+    this.ring.push(c); this.ringSamples += c.length;
+    while (this.ring.length > 1 && this.ringSamples - this.ring[0].length >= WAKE_CONFIRM_SECONDS * SAMPLE_RATE) this.ringSamples -= this.ring.shift()!.length;
+    if (this.confirming) { this.afterHit.push(c); return; }   // what is said right after the phrase is kept, to be heard once it is confirmed
+    if (this.wake?.accept(c)) this.confirmWake();
+  }
+
+  private confirmWake(): void {
+    this.confirming = true; this.afterHit = [];
+    const audio = new Float32Array(this.ringSamples);
+    let at = 0; for (const r of this.ring) { audio.set(r, at); at += r.length; }
+    const trace = (what: string) => { try { this.d.wakeTrace?.(`${new Date(this.clock()).toISOString()} ${what}`); } catch { /* a trace must never matter */ } };
+    trace('kws-hit');
+    const p = this.decoding.then(() => this.d.recognizer.transcribe(audio));
+    this.decoding = p.catch(() => undefined);
+    p.then(t => t, () => null).then(text => {
+      const failed = text === null;
+      const ok = failed || saidWakePhrase(text);   // no transcript to judge by: the spotter's word stands
+      trace(`${failed ? 'confirmed (no transcript)' : ok ? 'confirmed' : 'rejected'}${failed ? '' : ` text=${JSON.stringify(text.trim())}`}`);
+      const after = this.afterHit;
+      this.confirming = false; this.afterHit = [];
+      if (this.closed || this.state !== 'dormant') return;
+      if (!ok) { this.wake?.reset(); return; }
+      this.wakeUp();
+      for (const c of after) { this.level(c); this.hfFeed(c); }
+    });
   }
 
   private append(c: Float32Array): void {
@@ -577,7 +618,7 @@ export class VoiceSession {
     this.ensureWake();
     if (!this.wake || !this.openMic()) return;   // no wake word, or no mic: push-to-talk only, mic closed
     this.state = 'dormant';
-    this.wake.reset();
+    this.rewake();
   }
 
   /** The mic stays open, but only the wake word is listened for. */
@@ -588,7 +629,7 @@ export class VoiceSession {
     if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
     this.resetHf();
     this.ensureWake();
-    this.wake?.reset();
+    this.rewake();
     const wakes = !!this.wake || (!!this.d.makeWake && !this.wakeTried);
     if (!quiet) this.d.out(`Dormant (${why}). ${wakes ? "Say 'hey realtime' or tap" : 'Tap'} ${this.key()}${wakes ? '' : ' (wake word off)'}.`);
     this.showPill();
@@ -713,7 +754,7 @@ export class VoiceSession {
       this.state = 'dormant'; this.addressed = false;
       if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
       this.resetHf();
-      this.wake?.reset();
+      this.rewake();
     }
     this.resumeNeeded = true;
     this.d.out(`Stopped. ${wakes ? "Say 'hey realtime' or tap" : 'Tap'} ${this.key()}.`);

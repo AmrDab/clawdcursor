@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { CliStatus } from '../src/detect';
 import type { VoiceAgent } from '../src/voice/agent';
-import { realtimeEntry, runVoice, type VoiceDeps } from '../src/voice/run';
+import { realtimeEntry, runVoice, wakeTraceWriter, type VoiceDeps } from '../src/voice/run';
 import { VOICE_PACKAGES, depsDir, type SetupDeps } from '../src/voice/setup';
 import { TAP_MS } from '../src/voice/session';
 import { modelPaths, wakePaths } from '../src/voice/models';
@@ -437,5 +437,22 @@ describe('the realtime entry', () => {
     expect(e.env.CLAWDCURSOR_RT_TOKEN).toBe('tok'.repeat(12));
     expect(e.env.CLAWDCURSOR_RUN_ID).toBe('run1');
     expect(realtimeEntry({ node: 'node', coreEntry: '/c/cli.js', coreVersion: '1', dataDir: '/d' }, 'run1').env.CLAWDCURSOR_RT_TOKEN).toBeUndefined();
+  });
+});
+
+describe('CLAWD_WAKE_TRACE', () => {
+  it('off: no writer, and no file or folder is created', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-trace-'));
+    expect(wakeTraceWriter(dir, {})).toBeUndefined();
+    expect(wakeTraceWriter(dir, { CLAWD_WAKE_TRACE: '0' })).toBeUndefined();
+    expect(fs.readdirSync(dir)).toEqual([]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  it('on: lines are appended to logs/realtime-wake.log in the data dir', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-trace-'));
+    const w = wakeTraceWriter(dir, { CLAWD_WAKE_TRACE: '1' })!;
+    w('2026-12-16T00:00:00.000Z kws-hit'); w('2026-12-16T00:00:01.000Z rejected text="hello"');
+    expect(fs.readFileSync(path.join(dir, 'logs', 'realtime-wake.log'), 'utf8')).toBe('2026-12-16T00:00:00.000Z kws-hit\n2026-12-16T00:00:01.000Z rejected text="hello"\n');
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

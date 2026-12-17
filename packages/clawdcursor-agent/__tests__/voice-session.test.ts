@@ -883,12 +883,13 @@ describe('hands-free: what it acts on', () => {
     expect(h.link.pills.at(-1)).toBe('dormant');
   });
   it('"hey realtime" wakes it from dormant; "hey realtime, <request>" is acted on without the gate', async () => {
-    const h = hands({ transcripts: ['hey realtime, the weather has been nice'] });
+    const h = hands({ transcripts: ['hey realtime', 'hey realtime, the weather has been nice'] });
     h.session.start();
     await h.tap(); h.mics[0].onChunk!(quiet(0.1)); await h.tap();
     expect(h.link.pills.at(-1)).toBe('dormant');
     h.wake.hit = true;
     h.mics[0].onChunk!(quiet(0.1));
+    await tick(); await tick();
     expect(h.link.pills.at(-1)).toBe('listening');
     expect(h.wake.fed).toBeGreaterThan(0);
     await h.say();
@@ -1022,13 +1023,14 @@ describe('the thread under the pill', () => {
 
 describe('starts dormant when the wake word is on', () => {
   it('the mic is open from the start, for "hey realtime", and the pill shows dormant', async () => {
-    const h = hands({ startDormant: true });
+    const h = hands({ startDormant: true, transcripts: ['hey realtime'] });
     h.session.start();
     expect(h.mics).toHaveLength(1);
     expect(h.mics[0].stopped).toBe(false);
     expect(h.link.pills.at(-1)).toBe('dormant');
     h.wake.hit = true;
     h.mics[0].onChunk!(quiet(0.1));
+    await tick(); await tick();
     expect(h.link.pills.at(-1)).toBe('listening');
   });
   it('a hold works from dormant on the same mic, and it is dormant again after the request', async () => {
@@ -1109,10 +1111,11 @@ describe('a tap or a wake addresses the next utterance', () => {
     expect(h.link.pills.at(-1)).toBe('dormant');
   });
   it('a wake (the wake word), then an utterance: submitted', async () => {
-    const h = hands({ transcripts: [chatter] });
+    const h = hands({ transcripts: ['hey realtime', chatter] });
     h.session.start();
     await h.tap(); h.mics[0].onChunk!(quiet(0.1)); await h.tap();
     h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));
+    await tick(); await tick();
     await h.say();
     expect(h.agent.sent).toEqual([chatter]);
   });
@@ -1131,7 +1134,7 @@ describe('a tap or a wake addresses the next utterance', () => {
 
 describe("the pill's Stop (pillStop)", () => {
   it('kills the running request, drops the queue, closes an open card, goes dormant, keeps the mic, says Stopped.', async () => {
-    const h = hands({ startDormant: true, transcripts: ['open paint'] });
+    const h = hands({ startDormant: true, transcripts: ['open paint', 'hey realtime'] });
     h.session.start();
     await h.tap(); h.mics[0].onChunk!(quiet(0.1));
     await h.say();
@@ -1145,6 +1148,7 @@ describe("the pill's Stop (pillStop)", () => {
     expect(h.link.thread).toContain('Stopped.');
     expect(h.link.answers).toEqual([[3, { end: true }]]);   // the open card ends, as End task
     h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));          // and it wakes again
+    await tick(); await tick();
     expect(h.link.pills.at(-1)).toBe('listening');
   });
   it('with no wake word: idle, and it says to tap', () => {
@@ -1385,5 +1389,61 @@ describe('every hands-free request is stamped as the person\'s own input', () =>
     m.onChunk!(loud(0.6)); m.onChunk!(quiet(1)); await tick(); await tick(); await tick();
     expect(r.agent.sent).toEqual(['open paint']);       // gated: not sent, not stamped
     expect(stamps).toEqual([5_000_000]);
+  });
+});
+
+describe('the wake word is confirmed by the transcriber on the last 2.5 seconds', () => {
+  it('a spotter hit the transcriber does not hear as the phrase is rejected, and the audio is not kept', async () => {
+    const trace: string[] = [];
+    const h = hands({ startDormant: true, transcripts: ['the real estate market is slow'] });
+    (h.session as unknown as { d: { wakeTrace?: (l: string) => void } }).d.wakeTrace = l => trace.push(l);
+    h.session.start();
+    h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));
+    await tick(); await tick();
+    expect(h.link.pills.at(-1)).toBe('dormant');
+    expect(trace.map(l => l.split(' ').slice(1).join(' '))).toEqual(['kws-hit', 'rejected text="the real estate market is slow"']);
+    expect(trace.join('\n')).not.toMatch(/Float32|samples/);
+  });
+  it.each(['Hey realtime.', 'hey real time', 'In real time.', 'Hey, ritan.', 'okay real-time', 'hay realtime, open paint'])('"%s" confirms', async said => {
+    const h = hands({ startDormant: true, transcripts: [said] });
+    h.session.start();
+    h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));
+    await tick(); await tick();
+    expect(h.link.pills.at(-1)).toBe('listening');
+  });
+  it('only the last 2.5 seconds are sent to the transcriber', async () => {
+    const h = hands({ startDormant: true, transcripts: ['hey realtime'] });
+    h.session.start();
+    for (let i = 0; i < 20; i++) h.mics[0].onChunk!(quiet(1));
+    h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));
+    await tick(); await tick();
+    const sent = (h.recognizer.transcribe.mock.calls[0] as unknown as [Float32Array])[0];
+    expect(sent.length / SAMPLE_RATE).toBeLessThanOrEqual(3.6);   // 2.5 s plus the chunk that tips it over
+    expect(sent.length / SAMPLE_RATE).toBeGreaterThanOrEqual(2.5);
+  });
+  it('what is said while it is being confirmed is not lost: it is heard once the wake is confirmed', async () => {
+    const h = hands({ startDormant: true, transcripts: ['hey realtime', 'open paint'] });
+    h.session.start();
+    h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));
+    h.mics[0].onChunk!(loud(0.6));                    // the instruction starts right after the phrase, before the transcriber has answered
+    await tick(); await tick();
+    h.mics[0].onChunk!(quiet(1));
+    await tick(); await tick(); await tick();
+    expect(h.agent.sent).toEqual(['open paint']);
+  });
+  it('a second hit while one is being confirmed is not started twice', async () => {
+    const h = hands({ startDormant: true, transcripts: ['hey realtime'] });
+    h.session.start();
+    h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));
+    h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));
+    await tick(); await tick();
+    expect(h.recognizer.transcribe).toHaveBeenCalledTimes(1);
+  });
+  it('without a trace function nothing is written', async () => {
+    const h = hands({ startDormant: true, transcripts: ['hey realtime'] });
+    h.session.start();
+    h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));
+    await tick(); await tick();
+    expect(h.link.pills.at(-1)).toBe('listening');
   });
 });

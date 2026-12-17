@@ -3,6 +3,7 @@
  * text goes to the person's own Claude Code or Codex, which acts on the desktop through clawdcursor; clawdcursor's
  * on-screen pill shows the work. No spoken reply, no cloud speech API, no key. Exit: 0 on Ctrl+C, 1 when it cannot start.
  */
+import * as path from 'path';
 import { detectClaude, detectCodex, type CliStatus } from '../detect';
 import { mcpEntry } from '../runners';
 import type { CoreContext } from '../task';
@@ -81,6 +82,16 @@ const REAL: Omit<VoiceDeps, 'setup'> = {
   stopped: isStoppedNow,
   resume: ctx => resumeControl(ctx.node, ctx.coreEntry),
 };
+
+/**
+ * CLAWD_WAKE_TRACE=1: one line per wake-word event (the time, the spotter's hit, the transcriber's text, confirmed or not) appended to
+ * <dataDir>/logs/realtime-wake.log, to tune the wake word on a real voice. Text only, no audio. Off: nothing is written, nothing created.
+ */
+export function wakeTraceWriter(dataDir: string, env: NodeJS.ProcessEnv): ((line: string) => void) | undefined {
+  if (env.CLAWD_WAKE_TRACE !== '1') return undefined;
+  const file = path.join(dataDir, 'logs', 'realtime-wake.log');
+  return line => { try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.appendFileSync(file, `${line}\n`); } catch { /* a trace must never matter */ } };
+}
 
 /** One realtime at a time (lock.ts); the lock is let go however this ends. */
 export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Partial<VoiceDeps> = {}): Promise<{ exitCode: number }> {
@@ -224,7 +235,7 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   try {
     sweepStaleHandoffs(ctx.dataDir);
     session = new VoiceSession({ hook: native.hook, newMic: native.newMic, recognizer, agent: lazyAgent, out, saveAudio: opts.saveAudio,
-      instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId), link: deferredLink(serverP.then(b => b.link)), makeWake: wakeOn ? native.makeWake : undefined, startDormant: wakeOn, resume: () => d.resume(ctx), stopInForce: () => d.stopped(ctx.dataDir), hotkeyLabel: describeHotkey(hotkey, setup.platform) });
+      instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId), link: deferredLink(serverP.then(b => b.link)), makeWake: wakeOn ? native.makeWake : undefined, startDormant: wakeOn, wakeTrace: wakeTraceWriter(ctx.dataDir, process.env), resume: () => d.resume(ctx), stopInForce: () => d.stopped(ctx.dataDir), hotkeyLabel: describeHotkey(hotkey, setup.platform) });
     session.start();
   } catch (e) {
     stopping = true;
