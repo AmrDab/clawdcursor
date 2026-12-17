@@ -328,7 +328,7 @@ describe('the hotkey row', () => {
     expect(t.saved).toEqual([]);
     expect(t.lines).toContain('Hotkey unchanged.');
   });
-  it('the refusals of `clawdcursor hotkey` apply: a bare key, one modifier, Ctrl+Alt+Space, a letter with one modifier', () => {
+  it('the refusals of `clawdcursor hotkey` apply: a bare key, one modifier, Ctrl+Alt+Space, a letter with one modifier; it keeps listening for the next chord', () => {
     for (const spec of ['A', 'Ctrl', 'Ctrl+Alt+Space', 'Ctrl+C', '']) {
       const { t, rebind, press } = withCapture();
       t.choose('hotkey:change'); press(spec);
@@ -336,15 +336,37 @@ describe('the hotkey row', () => {
       expect(t.saved).toEqual([]);
       expect(t.lines.some(l => l.startsWith('That cannot be the hotkey:'))).toBe(true);
       expect(find(t.link.last, 'hotkey:change').hint).toBe('Ctrl+Win');
+      expect(t.link.last.state).toBe('Press the new hotkey (Esc cancels)');   // still waiting
+      press('Ctrl+Alt+F9');                                                   // the next chord is taken
+      expect(rebind).toHaveBeenCalledWith('Ctrl+Alt+F9');
+      expect(t.saved).toEqual([{ hotkey: 'Ctrl+Alt+F9' }]);
     }
   });
+  it('after a refusal Escape still cancels, and the 15 s start over', () => {
+    vi.useFakeTimers();
+    try {
+      const { t, cancelled, press } = withCapture();
+      t.choose('hotkey:change');
+      vi.advanceTimersByTime(HOTKEY_CAPTURE_MS - 1000);
+      press('A');
+      vi.advanceTimersByTime(HOTKEY_CAPTURE_MS - 1000);   // 29 s after the start, 14 s after the refusal
+      expect(t.lines).not.toContain('Hotkey unchanged.');
+      press(null);
+      expect(t.lines).toContain('Hotkey unchanged.');
+      expect(t.link.last.state).toBe('Ready');
+      vi.advanceTimersByTime(HOTKEY_CAPTURE_MS * 2);
+      expect(t.lines.filter(l => l === 'Hotkey unchanged.')).toHaveLength(1);
+      void cancelled;
+    } finally { vi.useRealTimers(); }
+  });
   it('a chord the hook has no key for is refused and the old one stays', () => {
-    const t = setup({ hook: { capture: d => { setTimeout(() => d('Ctrl+Alt+F9')); return () => undefined; }, rebind() { throw new Error('This keyboard hook has no key named F9.'); } }, startDormant: false });
+    let asked = 0;
+    const t = setup({ hook: { capture: d => { if (!asked++) setTimeout(() => d('Ctrl+Alt+F9')); return () => undefined; }, rebind() { throw new Error('This keyboard hook has no key named F9.'); } }, startDormant: false });
     t.session.start();
     t.choose('hotkey:change');
     return new Promise<void>(res => setTimeout(() => {
       expect(t.saved).toEqual([]);
-      expect(t.lines.at(-1)).toBe('That cannot be the hotkey: This keyboard hook has no key named F9.');
+      expect(t.lines.at(-1)).toBe('That cannot be the hotkey: This keyboard hook has no key named F9. Press another.');
       res();
     }, 5));
   });

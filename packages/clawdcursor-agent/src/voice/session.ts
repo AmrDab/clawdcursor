@@ -988,19 +988,30 @@ export class VoiceSession {
     if (this.keyCapture) return;
     if (!this.d.hook.capture || !this.d.hook.rebind) { this.say('Change the hotkey with `clawdcursor hotkey`.'); return; }
     this.say('Press the new hotkey (Esc cancels).');
-    this.keyCapture = this.d.hook.capture(spec => { this.endKeyCapture(); this.hotkeyPressed(spec); this.refreshMenu(); });
+    this.armKeyCapture();
+  }
+
+  /** Waits for a chord, for HOTKEY_CAPTURE_MS. A chord that is refused says why and waits again (the time starts over); Escape or the time ends it. */
+  private armKeyCapture(): void {
+    this.keyCapture = this.d.hook.capture!(spec => {
+      this.endKeyCapture();
+      if (!this.hotkeyPressed(spec)) this.armKeyCapture();
+      this.refreshMenu();
+    });
     this.keyCaptureTimer = setTimeout(() => { this.endKeyCapture(); this.say('Hotkey unchanged.'); this.refreshMenu(); }, HOTKEY_CAPTURE_MS);
     this.keyCaptureTimer.unref?.();
   }
 
-  private hotkeyPressed(spec: string | null): void {
-    if (spec === null) { this.say('Hotkey unchanged.'); return; }
+  /** True when that settles it (the hotkey is changed, or Escape cancelled); false when the chord was refused and another is wanted. */
+  private hotkeyPressed(spec: string | null): boolean {
+    if (spec === null) { this.say('Hotkey unchanged.'); return true; }
     const r = checkHotkey(spec, this.d.platform ?? process.platform);
-    if ('error' in r) { this.say(`That cannot be the hotkey: ${r.error}`); return; }
-    try { this.d.hook.rebind!(spec); } catch (e) { this.say(`That cannot be the hotkey: ${(e as Error).message}`); return; }
+    if ('error' in r) { this.say(`That cannot be the hotkey: ${r.error} Press another.`); return false; }
+    try { this.d.hook.rebind!(spec); } catch (e) { this.say(`That cannot be the hotkey: ${(e as Error).message} Press another.`); return false; }
     this.hotkeyLabel = r.ok;
     this.d.menu!.save({ hotkey: spec });
     this.say(`Hotkey: ${r.ok}.`);
+    return true;
   }
 
   /** Release the keyboard hook and the microphone, and kill the agent process. */
