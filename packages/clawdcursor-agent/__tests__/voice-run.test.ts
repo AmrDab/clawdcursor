@@ -122,6 +122,41 @@ describe('clawdcursor realtime', () => {
     expect(r.sent).toEqual(['draw a clock', 'write a poem']);
     r.quit(); await done; r.cleanup();
   });
+  describe('the local test feed', () => {
+    const withFeed = async (on: boolean) => {
+      const r = rig({ hold: true });
+      let feed: ((l: string) => void) | null = null;
+      const watch = vi.fn((_f: string, cb: (l: string) => void) => { feed = cb; return () => {}; });
+      r.deps.watchFeed = watch as never;
+      if (on) process.env.CLAWD_REALTIME_TEST_FEED = 'C:/tmp/feed.txt'; else delete process.env.CLAWD_REALTIME_TEST_FEED;
+      const done = runVoice({}, ctx(r.dataDir), r.deps);
+      await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true));
+      return { r, watch, say: (l: string) => feed!(l), done };
+    };
+    it('an appended line reaches the agent like a tapped utterance', async () => {
+      const t = await withFeed(true);
+      expect(t.watch).toHaveBeenCalledWith('C:/tmp/feed.txt', expect.any(Function));
+      t.say('please summarize my inbox for today');
+      await vi.waitFor(() => expect(t.r.sent).toEqual(['please summarize my inbox for today']));
+      expect(t.r.lines).toContain('You: please summarize my inbox for today');
+      delete process.env.CLAWD_REALTIME_TEST_FEED;
+      t.r.quit(); await t.done; t.r.cleanup();
+    });
+    it('"open paint" still runs as an instant command', async () => {
+      const t = await withFeed(true);
+      t.say('open paint');
+      await vi.waitFor(() => expect(t.r.callsMade[0]).toEqual(['window', { action: 'open_app', name: 'paint' }]));
+      expect(t.r.sent).toEqual([]);
+      delete process.env.CLAWD_REALTIME_TEST_FEED;
+      t.r.quit(); await t.done; t.r.cleanup();
+    });
+    it('with the variable unset, no watcher is started', async () => {
+      const t = await withFeed(false);
+      expect(t.watch).not.toHaveBeenCalled();
+      t.r.quit(); await t.done; t.r.cleanup();
+    });
+  });
+
   it('an instant command needs only the server, not the agent', async () => {
     const r = rig({ hold: true, model: Promise.resolve({ transcribe: async () => 'open paint' }), warm: () => new Promise(() => {}) });
     const done = runVoice({}, ctx(r.dataDir), r.deps);

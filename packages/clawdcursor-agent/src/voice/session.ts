@@ -837,6 +837,15 @@ export class VoiceSession {
   }
 
   /** The pill's play button: the same as a tap that starts hands-free, and nothing when it already listens or records. */
+  /** Local test hook (test-feed.ts): a line of text handled as an utterance said right after a tap. */
+  feedLine(text: string): void {
+    if (this.closed) return;
+    if (this.state !== 'listening') this.listenNow();
+    this.addressed = true;
+    this.d.out(`You: ${text}`);
+    this.dispatch(text, 'hf', this.clock());
+  }
+
   private listenNow(): void {
     if (this.closed || this.state === 'listening' || this.recording || this.armed) return;
     this.beginListening();

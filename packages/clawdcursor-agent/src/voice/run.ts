@@ -26,6 +26,7 @@ import { isStoppedNow, resumeControl, watchStop } from './stop-watch';
 import { defaultSetupDeps, ensureVoiceModels, ensureVoicePackages, missingPackages, unsupportedReason, type SetupDeps } from './setup';
 import { missingModels } from './models';
 import { addLesson, ensureLessonsFile, lessonCount, recordRun, relevantLessons, reviewPrompt } from './learn';
+import { watchTestFeed } from './test-feed';
 import { openInDefaultApp, startReview, type Review } from './review';
 
 /** Half a second of silence at the model's 16 kHz. */
@@ -68,6 +69,7 @@ export interface VoiceDeps {
   /** Test hooks: the review call after a troubled run (review.ts) and opening lessons.md. */
   review?(which: 'claude' | 'codex', o: { exe: string; model?: string; prompt: string }): Review;
   openFile?(file: string): void;
+  watchFeed?(file: string, onLine: (line: string) => void): () => void;
 }
 
 /** How realtime starts its clawdcursor: core's PowerShell bridge stops after 10 idle minutes and the next call pays a cold start of seconds, so it is kept for a day. */
@@ -368,6 +370,8 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
     session = new VoiceSession({ learn, hook: native.hook, newMic: native.newMic, mics: native.mics, menu, platform: setup.platform, recognizer, agent: lazyAgent, out, saveAudio: opts.saveAudio,
       instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId), link: deferredLink(serverP.then(b => b.link)), wakeCheck, startDormant: !!wakeCheck && wakeWanted, wakeTrace: wakeTraceWriter(ctx.dataDir, process.env), resume: () => d.resume(ctx), stopInForce: () => d.stopped(ctx.dataDir), hotkeyLabel: describeHotkey(hotkey, setup.platform) });
     session.start();
+    const feed = process.env.CLAWD_REALTIME_TEST_FEED;
+    if (feed) { const live = session; (d.watchFeed ?? watchTestFeed)(feed, line => live.feedLine(line)); }
   } catch (e) {
     stopping = true;
     await closeServer();
