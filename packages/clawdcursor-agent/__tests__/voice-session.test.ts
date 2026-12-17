@@ -1383,16 +1383,6 @@ describe('every hands-free request is stamped as the person\'s own input', () =>
 
 describe('what keeps the wake check cheap', () => {
   const dormant = (transcripts: string[], clock?: () => number) => { const h = hands({ startDormant: true, transcripts }); h.session.start(); return h; };
-  it('uses the wake decode (hotword) for the head, and the plain one for the whole utterance', async () => {
-    const h = hands({ startDormant: true });
-    const wake = vi.fn(async () => 'hey realtime open'); const plain = vi.fn(async () => 'hey realtime open paint and then a clock');
-    (h.session as unknown as { d: { recognizer: unknown } }).d.recognizer = { transcribe: plain, transcribeWake: wake };
-    h.session.start(); await tick();
-    h.mics[0].onChunk!(loud(8)); h.mics[0].onChunk!(quiet(1)); await tick(); await tick(); await tick(); await tick();
-    expect(wake).toHaveBeenCalledTimes(1);
-    expect(plain).toHaveBeenCalledTimes(1);
-    expect(h.agent.sent).toEqual(['open paint and then a clock']);
-  });
   it('at most one check per 3 s', async () => {
     const h = dormant(['nothing', 'hey realtime']);
     await tick();

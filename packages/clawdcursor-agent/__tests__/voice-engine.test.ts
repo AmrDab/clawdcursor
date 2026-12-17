@@ -3,19 +3,20 @@ import * as os from 'os';
 import * as path from 'path';
 import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'events';
-import { WAKE_HOTWORDS, createHook, createMicFactory, createRecognizer, recognizerThreads } from '../src/voice/engine';
+import { createHook, createMicFactory, createRecognizer, recognizerThreads } from '../src/voice/engine';
 
 const models = { encoder: 'e.onnx', decoder: 'd.onnx', joiner: 'j.onnx', tokens: 't.txt' };
 
 describe('recognizer threads', () => {
-  it('one thread: more spin-wait (3.0 s of CPU for a 2.5 s decode on 4 threads, 0.47 s on one)', () => {
-    expect([1, 2, 8, 22].map(c => recognizerThreads(c, {}))).toEqual([1, 1, 1, 1]);
+  it('two threads by default (one on a one- or two-core machine): more spin-wait than that costs more CPU than it saves', () => {
+    expect([1, 2, 3, 8, 22].map(c => recognizerThreads(c, {}))).toEqual([1, 1, 2, 2, 2]);
   });
-  it('CLAWD_VOICE_THREADS asks for more (2 to 4, and a core left free)', () => {
+  it('CLAWD_VOICE_THREADS sets 1 to 4 (and a core is left free)', () => {
     expect(recognizerThreads(22, { CLAWD_VOICE_THREADS: '3' })).toBe(3);
+    expect(recognizerThreads(22, { CLAWD_VOICE_THREADS: '1' })).toBe(1);
     expect(recognizerThreads(22, { CLAWD_VOICE_THREADS: '12' })).toBe(4);
     expect(recognizerThreads(2, { CLAWD_VOICE_THREADS: '4' })).toBe(1);
-    expect(recognizerThreads(22, { CLAWD_VOICE_THREADS: 'x' })).toBe(1);
+    expect(recognizerThreads(22, { CLAWD_VOICE_THREADS: 'x' })).toBe(2);
   });
   it('is what the recognizer is loaded with', async () => {
     const configs: any[] = [];
@@ -57,36 +58,6 @@ describe('recognizer (sherpa-onnx faked)', () => {
     expect(await r.transcribe(new Float32Array(16000))).toBe('');
     expect(await r.transcribe(new Float32Array(0))).toBe('');
     expect(f.decoded).toHaveLength(1);
-  });
-});
-
-describe('the wake check: beam search with a hotword on its own stream', () => {
-  function sherpaWithStreams() {
-    const streams: (string | undefined)[] = []; const configs: any[] = [];
-    class OfflineRecognizer {
-      constructor(c: unknown) { configs.push(c); }
-      createStream(hw?: string) { streams.push(hw); return { acceptWaveform() {} }; }
-      async decodeAsync() { return { text: 'hey realtime' }; }
-    }
-    return { mod: { OfflineRecognizer }, streams, configs };
-  }
-  it('with bpe.vocab beside the tokens: modified_beam_search; the wake stream gets the hotword, a command stream none', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-bpe-'));
-    fs.writeFileSync(path.join(dir, 'bpe.vocab'), 'x');
-    const f = sherpaWithStreams();
-    const r = await createRecognizer(() => f.mod, { ...models, tokens: path.join(dir, 'tokens.txt') });
-    await r.transcribe(new Float32Array(10));
-    await r.transcribeWake!(new Float32Array(10));
-    expect(f.configs[0]).toMatchObject({ decodingMethod: 'modified_beam_search', modelConfig: { modelingUnit: 'bpe', bpeVocab: path.join(dir, 'bpe.vocab') } });
-    expect(f.streams).toEqual([undefined, WAKE_HOTWORDS]);
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-  it('without bpe.vocab: greedy, and the wake check is a plain decode', async () => {
-    const f = sherpaWithStreams();
-    const r = await createRecognizer(() => f.mod, models);
-    await r.transcribeWake!(new Float32Array(10));
-    expect(f.configs[0].decodingMethod).toBeUndefined();
-    expect(f.streams).toEqual([undefined]);
   });
 });
 

@@ -299,11 +299,10 @@ export class VoiceSession {
     const trace = (what: string) => { try { this.d.wakeTrace?.(`${new Date(this.clock()).toISOString()} ${what}`); } catch { /* a trace must never matter */ } };
     const ended = this.clock();
     this.wakeBusy = true;
-    // The head is read with the hotword ("realtime" written as one word); the whole utterance, which holds the request, is not.
-    const decode = (a: Float32Array, wake = false) => { const r = this.d.recognizer; const p = this.decoding.then(() => (wake && r.transcribeWake ? r.transcribeWake(a) : r.transcribe(a))); this.decoding = p.catch(() => undefined); return p; };
+    const decode = (a: Float32Array) => { const p = this.decoding.then(() => this.d.recognizer.transcribe(a)); this.decoding = p.catch(() => undefined); return p; };
     const head = audio.length > WAKE_HEAD_SECONDS * SAMPLE_RATE ? audio.slice(0, WAKE_HEAD_SECONDS * SAMPLE_RATE) : audio;
     void (async () => {
-      let m = matchWake(await decode(head, true).then(t => { trace(`heard ${JSON.stringify(t.trim())}`); return t; }));
+      let m = matchWake(await decode(head).then(t => { trace(`heard ${JSON.stringify(t.trim())}`); return t; }));
       if (m.woke && head !== audio) {   // the utterance goes on past the head: what comes after the phrase is read from all of it
         const whole = await decode(audio);
         trace(`whole ${JSON.stringify(whole.trim())}`);

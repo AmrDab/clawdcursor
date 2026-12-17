@@ -207,12 +207,6 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
       await warmedUp;
       return r.transcribe(samples);
     },
-    async transcribeWake(samples) {
-      if (!modelUp) once('model', 'Still loading the speech model ...');
-      const r = await modelP;
-      await warmedUp;
-      return (r.transcribeWake ?? r.transcribe).call(r, samples);
-    },
   };
   const lazyAgent: VoiceAgent = {
     followUps: picked.agent === 'claude',
