@@ -46,6 +46,9 @@ const USER_BUSY = /USER_ACTIVE|the user is using the computer/i;
 export const TURN_MAX_MS = 10 * 60_000;
 /** ...and a short remark within this long of the last answer may be about it. */
 export const FOLLOW_MS = 20_000;
+/** A short hands-free request (this many words or fewer) waits this long for the rest of a sentence the person paused in, before it is sent. */
+export const JOIN_MS = 1200;
+export const JOIN_WORDS = 4;
 /** What counts as speech in hands-free (RMS of a mic chunk), how long a silence ends an utterance, and the shortest utterance worth decoding. */
 export const SPEECH_RMS = 0.015;
 export const UTTERANCE_END_MS = 900;
@@ -147,6 +150,7 @@ export interface SessionDeps {
   micRetryMs?: number[];
   idleMs?: number;
   followMs?: number;
+  joinMs?: number;
   postRollMs?: number;
   armTimeoutMs?: number;
 }
@@ -189,6 +193,8 @@ export class VoiceSession {
   private cardHinted = false;
   private resumeNeeded = false;                    // the pill's Stop is still in force: the next request gives control back first
   private resuming: Promise<boolean> | null = null;
+  /** A short hands-free request held back for the rest of the sentence (see holdShort). */
+  private joining: { text: string; endedAt?: number; timer: ReturnType<typeof setTimeout>; since: number } | null = null;
   private addressed = false;                         // a tap or a wake just now: the next hands-free utterance is for realtime, whatever it says
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private lastDoneAt = 0;
@@ -235,7 +241,7 @@ export class VoiceSession {
   }
 
   /** Something said is on its way (being recorded, transcribed or queued): it would be lost if realtime stopped now. */
-  busy(): boolean { return this.recording || this.inflight > 0 || this.hfDecoding > 0 || this.hf.speaking || this.queue.length > 0; }
+  busy(): boolean { return this.recording || this.inflight > 0 || this.hfDecoding > 0 || !!this.joining || this.hf.speaking || this.queue.length > 0; }
 
   start(): void {
     this.d.hook.start(ev => this.onKey(ev));
@@ -504,19 +510,56 @@ export class VoiceSession {
     if (!text) { if (woke.woke) this.thread?.add('ack', 'Listening.'); this.showPill(); return; }
     if (isStopWord(text)) { this.abortAll('Stopped.'); return; }
     if (this.card) { this.answerCard(text, source === 'ptt'); return; }
-    // The mic was opened for realtime (a tap, a wake) and a lone "okay" or "yes" came first: not a request. Keep listening, still addressed.
-    if (source === 'hf' && this.addressed && isLoneWord(text)) { this.showPill(); return; }
+    // A lone filler, "okay", "and" or "yes" (the start of a sentence, or said to oneself) is never a request, follow-up or not. Keep listening, still addressed if it was.
+    if (source === 'hf' && isLoneWord(text)) { this.showPill(); return; }
+    if (source === 'hf' && this.joining) { this.joinHeld(text, endedAt); return; }
     const addressed = source === 'hf' && this.addressed;
     if (source === 'hf') this.addressed = false;   // for this one utterance only
     if (source === 'hf' && !woke.woke && !addressed && !isInstruction(text, { followUp: !this.running && this.clock() - this.lastDoneAt < (this.d.followMs ?? FOLLOW_MS) })) {
       this.goDormant("that was not for me");
       return;
     }
+    if (source === 'hf' && this.holdShort(text, endedAt)) return;
+    this.sendHeard(text, source, endedAt);
+  }
+
+  private sendHeard(text: string, source: 'ptt' | 'hf', endedAt?: number): void {
     // A hands-free request has no key release to stamp: what the person did with the mouse and keys up to the end of what
     // they said is theirs, and must not make the agent's first act wait or be refused as user activity (core/handoff.ts).
     if (source === 'hf' && endedAt !== undefined) this.d.handoff?.stamp(endedAt);
     this.thread?.add('you', `You: ${text}`);
     this.submit(text);
+  }
+
+  /**
+   * A few words said hands-free may be half a sentence ("Can I call you ... something else?"): they wait JOIN_MS for more.
+   * Not held: an instant or media command, which is complete as it is. Whatever is said next is joined to them and sent as one request.
+   */
+  private holdShort(text: string, endedAt?: number): boolean {
+    const ms = this.d.joinMs ?? JOIN_MS;
+    if (ms <= 0 || text.split(/\s+/).length > JOIN_WORDS) return false;
+    if ((this.d.instant && matchInstant(text)) || (this.d.media && matchMedia(text))) return false;
+    const since = this.clock();
+    const fire = (): void => {
+      const h = this.joining;
+      if (!h || this.closed) return;
+      // Speech has started (or is being decoded): it joins this one when it arrives, so wait for it (up to a limit).
+      if ((this.hf.speaking || this.hfDecoding > 0) && this.clock() - h.since < 8000) { h.timer = setTimeout(fire, 100); h.timer.unref?.(); return; }
+      this.joining = null;
+      this.sendHeard(h.text, 'hf', h.endedAt);
+    };
+    const timer = setTimeout(fire, ms);
+    timer.unref?.();
+    this.joining = { text, endedAt, timer, since };
+    this.showPill();
+    return true;
+  }
+
+  private joinHeld(more: string, endedAt?: number): void {
+    const h = this.joining!;
+    clearTimeout(h.timer); this.joining = null;
+    const lower = /^I\b/.test(more) ? more : more.replace(/^[A-Z]/, c => c.toLowerCase());
+    this.sendHeard(`${h.text.replace(/[\s.,;:!?]+$/, '')} ${lower}`, 'hf', endedAt ?? h.endedAt);
   }
 
   private submit(text: string): void {
@@ -671,6 +714,7 @@ export class VoiceSession {
     this.stopEpoch++;
     const had = this.running || this.queue.length > 0 || !!this.card;
     this.queue = [];
+    if (this.joining) { clearTimeout(this.joining.timer); this.joining = null; }
     this.endCard();
     if (this.running) this.d.agent.abort();
     this.d.out(had ? message : 'Nothing is running.');
@@ -1129,6 +1173,7 @@ export class VoiceSession {
     this.endKeyCapture();
     safely(() => this.mic?.stop()); this.mic = null;
     safely(() => this.d.hook.stop());
+    if (this.joining) { clearTimeout(this.joining.timer); this.joining = null; }
     this.queue = [];
     this.state = 'idle';
     if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }

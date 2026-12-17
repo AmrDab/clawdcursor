@@ -38,7 +38,7 @@ class FakeAgent implements VoiceAgent {
   close() { this.closed = true; }
 }
 
-function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; media?: ToolCaller; link?: Link; wakeCheck?: Promise<boolean>; startDormant?: boolean; resume?: () => Promise<boolean>; idleMs?: number; followMs?: number; clock?: () => number; certainty?: { reset(): void; describe(): string }; instantRetryMs?: number } = {}) {
+function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; media?: ToolCaller; link?: Link; wakeCheck?: Promise<boolean>; startDormant?: boolean; resume?: () => Promise<boolean>; idleMs?: number; followMs?: number; joinMs?: number; clock?: () => number; certainty?: { reset(): void; describe(): string }; instantRetryMs?: number } = {}) {
   const lines: string[] = [];
   const mics: FakeMic[] = [];
   const agent = new FakeAgent();
@@ -46,7 +46,7 @@ function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolC
   const hook: Hook & { stopped: boolean } = { stopped: false, start() { /* the test calls onKey */ }, stop() { this.stopped = true; } };
   const recognizer = { transcribe: vi.fn(async () => heard.shift() ?? '') };
   const session = new VoiceSession({ postRollMs: 0,
-    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, wakeCheck: opts.wakeCheck, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, micRetryMs: opts.micRetryMs, turnMaxMs: opts.turnMaxMs, instantRetryMs: opts.instantRetryMs ?? 5, followMs: opts.followMs, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
+    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, wakeCheck: opts.wakeCheck, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, micRetryMs: opts.micRetryMs, turnMaxMs: opts.turnMaxMs, instantRetryMs: opts.instantRetryMs ?? 5, followMs: opts.followMs, joinMs: opts.joinMs ?? 0, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
     saveAudio: opts.saveAudio, now: () => new Date('2026-12-15T12:00:00Z'),
   });
   /** hold, speak `s` seconds, release */
@@ -791,10 +791,10 @@ class FakeLink implements Link {
 const loud = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE)).fill(0.1);
 const quiet = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE));
 
-function hands(opts: { transcripts?: string[]; wake?: boolean; wakeCheck?: Promise<boolean>; idleMs?: number; instant?: ToolCaller; media?: ToolCaller; followMs?: number; startDormant?: boolean; resume?: () => Promise<boolean>; certainty?: { reset(): void; describe(): string } } = {}) {
+function hands(opts: { transcripts?: string[]; wake?: boolean; wakeCheck?: Promise<boolean>; idleMs?: number; instant?: ToolCaller; media?: ToolCaller; followMs?: number; joinMs?: number; startDormant?: boolean; resume?: () => Promise<boolean>; certainty?: { reset(): void; describe(): string } } = {}) {
   const link = new FakeLink();
   let t = 1_000_000;
-  const r = rig({ transcripts: opts.transcripts, link, wakeCheck: opts.wake === false ? undefined : opts.wakeCheck ?? Promise.resolve(true), startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, followMs: opts.followMs, instant: opts.instant, media: opts.media, certainty: opts.certainty, clock: () => t });
+  const r = rig({ transcripts: opts.transcripts, link, wakeCheck: opts.wake === false ? undefined : opts.wakeCheck ?? Promise.resolve(true), startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, followMs: opts.followMs, joinMs: opts.joinMs, instant: opts.instant, media: opts.media, certainty: opts.certainty, clock: () => t });
   const advance = (ms: number) => { t += ms; };
   /** a quick tap of the hotkey */
   const tap = async () => { r.session.onKey('down'); advance(100); r.session.onKey('up'); await tick(); };
@@ -912,6 +912,60 @@ describe('hands-free: what it acts on', () => {
     expect(h.agent.sent).toEqual(['open the invoice folder']);
     expect(h.link.pills.at(-1)).toBe('dormant');
     expect(h.lines.some(l => /Dormant \(that was not for me\)/.test(l))).toBe(true);
+  });
+  it('a lone "And" or "Um" in the follow-up window is not sent, and listening goes on', async () => {
+    const h = hands({ transcripts: ['Um can you uh open the invoice folder?', 'And', 'Um'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    h.agent.settle({ ok: true, text: 'Opened.' });
+    await tick(); await tick();
+    await h.say(); await h.say();
+    expect(h.agent.sent).toEqual(['Um can you uh open the invoice folder?']);
+    expect(h.link.pills.at(-1)).toBe('listening');
+  });
+  describe('a short request waits for the rest of the sentence', () => {
+    const ok = { call: async () => ({ ok: true, text: 'ok' }) };
+    it('"Can I call you" then "Something else?" a moment later is one request, and does not go dormant', async () => {
+      const h = hands({ transcripts: ['Can I call you', 'Something else?'], joinMs: 300 });
+      h.session.start();
+      await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+      await h.say();
+      expect(h.agent.sent).toEqual([]);                  // held, not sent yet
+      await h.say();
+      expect(h.agent.sent).toEqual(['Can I call you something else?']);
+      expect(h.link.pills.at(-1)).not.toBe('dormant');
+      expect(h.lines.some(l => /Dormant/.test(l))).toBe(false);
+    });
+    it('alone, it is sent when the wait is over', async () => {
+      const h = hands({ transcripts: ['Can I call you'], joinMs: 40 });
+      h.session.start();
+      await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+      await h.say();
+      expect(h.agent.sent).toEqual([]);
+      await new Promise(r => setTimeout(r, 120));
+      expect(h.agent.sent).toEqual(['Can I call you']);
+    });
+    it('an instant command and a longer request go at once', async () => {
+      const h = hands({ transcripts: ['Open paint.'], joinMs: 5000, instant: ok });
+      h.session.start();
+      await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+      await h.say(); await tick();
+      expect(h.lines.some(l => /instant/.test(l))).toBe(true);
+      const g = hands({ transcripts: ['open the invoice folder for me'], joinMs: 5000 });
+      g.session.start();
+      await g.tap(); g.mics[0].onChunk!(quiet(0.1));
+      await g.say();
+      expect(g.agent.sent).toEqual(['open the invoice folder for me']);
+    });
+    it('"stop" while it waits drops it', async () => {
+      const h = hands({ transcripts: ['Can I call you', 'stop'], joinMs: 60 });
+      h.session.start();
+      await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+      await h.say(); await h.say();
+      await new Promise(r => setTimeout(r, 120));
+      expect(h.agent.sent).toEqual([]);
+    });
   });
   it('a sound too short to be speech is not decoded', async () => {
     const h = hands({ transcripts: ['open paint'] });

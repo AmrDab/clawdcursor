@@ -77,8 +77,9 @@ export function stripWake(text: string): { text: string; woke: boolean } {
   return m.woke ? { text: m.rest, woke: true } : { text, woke: false };
 }
 
-/** One filler, or one yes or no, and nothing else: what a person says to themselves, or to someone else, after the mic opened for them. */
-const LONE = new Set(['um', 'umm', 'uh', 'uhh', 'uhm', 'erm', 'hmm', 'mm', 'mhm', 'ah', 'oh', 'huh', 'okay', 'ok', 'so', 'well', 'right', 'alright', 'great', 'now', 'hey', 'hi', 'yes', 'yeah', 'yep', 'yup', 'no', 'nope', 'sure', 'thanks', 'thank you']);
+/** One filler, conjunction, yes or no, and nothing else: what a person says to themselves, or to someone else, after the mic opened for them. */
+const LONE = new Set(['um', 'umm', 'uh', 'uhh', 'uhm', 'erm', 'hmm', 'mm', 'mhm', 'ah', 'oh', 'huh', 'okay', 'ok', 'so', 'well', 'right', 'alright', 'great', 'now', 'hey', 'hi', 'yes', 'yeah', 'yep', 'yup', 'no', 'nope', 'sure', 'thanks', 'thank you',
+  'er', 'eh', 'and', 'but', 'or', 'then']);   // a conjunction alone is the start of a sentence that was cut, never a request
 export function isLoneWord(text: string): boolean {
   return LONE.has(text.toLowerCase().replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim());
 }

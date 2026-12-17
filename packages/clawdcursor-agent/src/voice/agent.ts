@@ -12,6 +12,7 @@ import { SERVER_NAME, killTree, start, type CliCommand } from '../hosts';
 import { claudeMcpConfig, claudeTaskCommand, codexTaskCommand, mcpEntry, streamJsonUser, type McpEntry, type McpHttp } from '../runners';
 import { claudeEvents, codexEvents, type TraceEvent } from '../trace';
 import type { CliStatus } from '../detect';
+import type { AgentTrace } from './agent-trace';
 
 export const VOICE_PROMPT = [
   'You are the voice assistant for clawdcursor, a desktop-automation MCP server.',
@@ -51,6 +52,8 @@ export type Spawn = typeof start;
 export const ROTATE_AFTER_MS = 10 * 60_000;
 
 export interface AgentOptions { cli: CliStatus & { exe: string }; node: string; coreEntry: string; model?: string; spawn?: Spawn; now?: () => number;
+  /** The opt-in run trace (agent-trace.ts). */
+  trace?: AgentTrace;
   /** Realtime's shared server (bridge.ts): the agent connects to it instead of starting a clawdcursor of its own; `runId` is the one that server runs under. */
   server?: McpHttp & { runId: string } }
 
@@ -106,7 +109,7 @@ export class ClaudeVoiceAgent implements VoiceAgent {
   private onData(d: Buffer): void {
     const lines = (this.rest + d.toString('utf8')).split('\n');
     this.rest = lines.pop() ?? '';
-    for (const line of lines) for (const ev of claudeEvents(line)) this.onEvent(ev);
+    for (const line of lines) { this.o.trace?.line(line); for (const ev of claudeEvents(line)) this.onEvent(ev); }
   }
 
   private onEvent(ev: TraceEvent): void {
@@ -158,11 +161,13 @@ export class ClaudeVoiceAgent implements VoiceAgent {
 
   send(text: string): Promise<AgentReply> {
     if (this.child && !this.pending && this.lastDoneAt !== null && (this.o.now ?? Date.now)() - this.lastDoneAt > ROTATE_AFTER_MS) this.rotate();
-    return new Promise(resolve => {
+    this.o.trace?.request(text);
+    const reply = new Promise<AgentReply>(resolve => {
       this.child ??= this.launch();
       this.pending = resolve;
       this.child.stdin!.write(streamJsonUser(text));
     });
+    return this.o.trace ? reply.then(r => { this.o.trace?.end(r.ok, r.text); return r; }) : reply;
   }
 
   /** End the idle process quietly: nothing is waiting on it, and the next send starts a new conversation. */
@@ -224,7 +229,8 @@ export class CodexVoiceAgent implements VoiceAgent {
     const entry = this.o.server ?? mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: this.runId });
     const c = codexVoiceCommand({ exe: this.o.cli.exe, model: this.o.model, entry, workDir, lastMessagePath, task: text });
     this.stopped = false;
-    return new Promise(resolve => {
+    this.o.trace?.request(text);
+    const reply = new Promise<AgentReply>(resolve => {
       let rest = '', lastText = '', lastError = '', stderr = '';
       const done = (r: AgentReply) => {
         this.child = null;
@@ -232,6 +238,7 @@ export class CodexVoiceAgent implements VoiceAgent {
         resolve(this.stopped ? { ok: false, text: 'stopped', stopped: true } : r);
       };
       const onLine = (line: string) => {
+        this.o.trace?.line(line);
         for (const ev of codexEvents(line)) {
           if (ev.kind === 'text') lastText = ev.text;
           if (ev.kind === 'error') lastError = ev.text;
@@ -252,6 +259,7 @@ export class CodexVoiceAgent implements VoiceAgent {
       });
       child.stdin!.end(c.stdin ?? '');
     });
+    return this.o.trace ? reply.then(r => { this.o.trace?.end(r.ok, r.text); return r; }) : reply;
   }
 
   abort(): void { if (this.child) { this.stopped = true; killTree(this.child.pid); } }

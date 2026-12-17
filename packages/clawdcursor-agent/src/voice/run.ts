@@ -8,6 +8,7 @@ import { detectClaude, detectCodex, type CliStatus } from '../detect';
 import { mcpEntry } from '../runners';
 import type { CoreContext } from '../task';
 import { createAgent, pickAgent, type VoiceAgent } from './agent';
+import { agentTrace } from './agent-trace';
 import { randomBytes } from 'crypto';
 import { connectUpstream, startBridge, type Bridge } from './bridge';
 import { createHook, createMicFactory, createMicList, createRecognizer, depsRequire, type Hook, type Mic, type MicDevice, type Recognizer } from './engine';
@@ -82,7 +83,7 @@ const REAL: Omit<VoiceDeps, 'setup'> = {
     const rtToken = randomBytes(32).toString('hex');
     return startBridge(await connectUpstream(realtimeEntry(ctx, runId, rtToken)), { rtToken });
   },
-  newAgent: (which, cli, ctx, server, model) => createAgent(which, { cli, node: ctx.node, coreEntry: ctx.coreEntry, server, model }),
+  newAgent: (which, cli, ctx, server, model) => createAgent(which, { cli, node: ctx.node, coreEntry: ctx.coreEntry, server, model, trace: agentTrace(ctx.dataDir, process.env, which) }),
   untilQuit(shutdown) {
     return new Promise(resolve => {
       // Ctrl+C, a kill, and the terminal window being closed (SIGHUP; SIGBREAK on Windows): all end it cleanly.
