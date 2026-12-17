@@ -143,6 +143,9 @@ const RULES: Rule[] = [
     hint: 'the control shows another option than the one asked for: the pick did not take; read its options, then pick again', next: REREAD },
   { code: 'REPEATED', outcome: 'failed', test: /repeat guard/i,
     hint: 'the same call kept repeating without progress; change the approach' },
+  // batch.ts: more steps than the cap; the refusal comes before step 1.
+  { code: 'BATCH_TOO_LONG', outcome: 'failed', test: /is over the cap of \d+ steps per batch/i,
+    hint: 'the batch was over the step cap and none of it ran; split it into batches within the cap' },
   // open_app was given a command line or a path (platform/app-aliases.ts): the call is wrong, and open_file is the one that runs it.
   { code: 'INVALID_ARGS', outcome: 'failed', test: /open_app takes an application name only/i,
     hint: 'open_app takes an app name only; nothing ran', next: { mcp: 'window {"action":"open_file","path":"<path>"}' } },

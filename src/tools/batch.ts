@@ -89,7 +89,7 @@ export interface BatchResult {
   imageStep?: number;
 }
 
-const DEFAULT_MAX_STEPS = 12;
+const DEFAULT_MAX_STEPS = 40;
 
 /** A halting step's text whole, ending with the `[failed · CODE · hint · next]` line the same call made directly would have. */
 function withResultLine(text: string, isError: boolean, acting: boolean): string {
@@ -286,7 +286,7 @@ export function getBatchTools(): ToolDefinition[] {
 
         // Once per batch: what the window in front did across all its steps (#357), by identity, never by title.
         const window = () => ctx.platform?.getActiveWindow().catch(() => null) ?? Promise.resolve(null);
-        // Refused before step 1, not after twelve steps have run.
+        // Refused before step 1, not after the first steps have run.
         const cap = typeof params.maxSteps === 'number' ? params.maxSteps : DEFAULT_MAX_STEPS;
         if (steps.length > cap) {
           return { text: `batch: ${steps.length} steps is over the cap of ${cap} steps per batch, so none ran. Split it into batches of at most ${cap} steps.`, isError: true };
