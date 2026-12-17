@@ -1496,3 +1496,30 @@ describe('the gate while a request is running', () => {
     expect(h.agent.sent).toEqual(['open paint', 'and the other one too']);
   });
 });
+
+describe('Stop while an instant command is working', () => {
+  it('the pill Stop during it: a refused instant command is not handed to the agent', async () => {
+    let release!: (r: { ok: boolean; text: string }) => void;
+    const c: ToolCaller = { call: () => new Promise(res => { release = res; }) };
+    const r = rig({ transcripts: ['close notepad'], instant: c });
+    await r.speak(1);
+    await tick();
+    r.session.pillStop();
+    release({ ok: false, text: 'No matching window found.' });
+    await tick(); await tick();
+    expect(r.agent.sent).toEqual([]);
+  });
+  it('a spoken stop during it does the same, and the next request still works', async () => {
+    let release!: (r: { ok: boolean; text: string }) => void;
+    const c: ToolCaller = { call: () => new Promise(res => { release = res; }) };
+    const r = rig({ transcripts: ['close notepad', 'draw a cat'], instant: c });
+    await r.speak(1);
+    await tick();
+    (r.session as unknown as { abortAll(m: string): void }).abortAll('Stopped.');
+    release({ ok: false, text: 'No matching window found.' });
+    await tick(); await tick();
+    expect(r.agent.sent).toEqual([]);
+    await r.speak(1);
+    expect(r.agent.sent).toEqual(['draw a cat']);
+  });
+});

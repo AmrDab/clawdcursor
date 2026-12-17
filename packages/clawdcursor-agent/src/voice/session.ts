@@ -463,7 +463,13 @@ export class VoiceSession {
     let next: string | undefined = first;
     while (next !== undefined && !this.closed) {
       const submitted = this.clock();
+      const epoch = this.stopEpoch;
       const direct = await this.tryInstant(next);
+      if (this.stopEpoch !== epoch) {   // Stop came while the instant command was working: the request is over, not handed to the agent
+        this.thread?.add('ack', 'Stopped.');
+        next = this.queue.shift();
+        continue;
+      }
       if (direct === 'done') { next = this.queue.shift(); continue; }
       this.thread?.add('ack', 'On it.');
       this.d.certainty?.reset();
@@ -545,7 +551,11 @@ export class VoiceSession {
     this.d.link?.answer(c.id, { end: true });
   }
 
+  /** Counts each Stop (spoken or the pill's): a request that was waiting on something else sees it changed and gives up. */
+  private stopEpoch = 0;
+
   private abortAll(message: string): void {
+    this.stopEpoch++;
     const had = this.running || this.queue.length > 0 || !!this.card;
     this.queue = [];
     this.endCard();
@@ -747,6 +757,7 @@ export class VoiceSession {
   pillStop(): void {
     if (this.closed) return;
     const wasRunning = this.running;
+    this.stopEpoch++;
     this.queue = [];
     if (this.running) this.d.agent.abort();
     if (this.card) { this.endCard(); if (this.cardForced) { this.cardForced = false; this.state = 'idle'; this.closeMic(); } }
