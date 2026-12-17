@@ -1077,3 +1077,13 @@ describe('starts dormant when the wake word is on', () => {
     expect(h.link.pills.at(-1)).toBe('working');
   });
 });
+
+describe('shutdown never fails halfway', () => {
+  it('an agent whose close throws (a folder that cannot be removed) does not stop the rest of shutdown, and nothing is thrown', () => {
+    const r = rig({});
+    r.session.start();
+    (r.agent as unknown as { close: () => void }).close = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };
+    expect(() => r.session.shutdown()).not.toThrow();
+    expect(r.hook.stopped).toBe(true);
+  });
+});

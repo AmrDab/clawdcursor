@@ -3,6 +3,16 @@ import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
 import * as fs from 'fs';
 
+// rmSync can be made to fail (EPERM) from a test; otherwise it is the real one.
+const rm = vi.hoisted(() => ({ fail: false }));
+vi.mock('fs', async importOriginal => {
+  const real = await importOriginal<typeof import('fs')>();
+  const rmSync = ((...a: Parameters<typeof real.rmSync>) => {
+    if (rm.fail) throw Object.assign(new Error('EPERM: operation not permitted, rmdir'), { code: 'EPERM' });
+    return real.rmSync(...a);
+  }) as typeof real.rmSync;
+  return { ...real, rmSync, default: { ...real, rmSync } };
+});
 vi.mock('../src/hosts', async importOriginal => ({ ...(await importOriginal<typeof import('../src/hosts')>()), killTree: vi.fn() }));
 import { killTree } from '../src/hosts';
 import { SYSTEM_PROMPT, mcpEntry } from '../src/runners';
@@ -156,7 +166,27 @@ describe('Claude Code as one long-running process', () => {
     expect(Object.keys(cfg.mcpServers)).toEqual(['clawdcursor']);
     expect(fs.existsSync(opts.cwd)).toBe(true);
     a.close();
+    expect(fs.existsSync(opts.cwd)).toBe(true);   // the process is killed first; its folder goes once it has let go
+    made[0].child.emit('exit', 1);
     expect(fs.existsSync(opts.cwd)).toBe(false);
+  });
+  it('a folder that cannot be removed (EPERM while the process still holds it) never throws: close, abort and the exit path', async () => {
+    rm.fail = true;
+    let left = '';
+    try {
+      const a = agent();
+      void a.send('x');
+      await tick();
+      const [, , opts] = spawn.mock.calls.at(-1) as [string, string[], { cwd: string }];
+      expect(() => a.close()).not.toThrow();
+      expect(() => made.at(-1)!.child.emit('exit', 1)).not.toThrow();
+      // the process ending by itself
+      const b = agent();
+      void b.send('y');
+      await tick();
+      expect(() => made.at(-1)!.child.emit('close', 1, null)).not.toThrow();
+      left = opts.cwd;
+    } finally { rm.fail = false; if (left) fs.rmSync(left, { recursive: true, force: true }); }
   });
 
   it('with the shared server: an http config with the bearer token, no server of its own, and the server\'s run id', async () => {

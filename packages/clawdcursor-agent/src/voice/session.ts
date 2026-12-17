@@ -604,17 +604,19 @@ export class VoiceSession {
     if (this.closed) return;
     this.closed = true;
     this.recording = false; this.armed = false; this.releasing = null;
-    this.clearArmTimer();
+    // Each step on its own: one that fails must not skip the rest (the server is closed after this returns).
+    const safely = (fn: () => void): void => { try { fn(); } catch { /* shutting down */ } };
+    safely(() => this.clearArmTimer());
     if (this.postTimer) { clearTimeout(this.postTimer); this.postTimer = null; }
-    this.mic?.stop(); this.mic = null;
-    this.d.hook.stop();
+    safely(() => this.mic?.stop()); this.mic = null;
+    safely(() => this.d.hook.stop());
     this.queue = [];
     this.state = 'idle';
     if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
-    this.thread?.clear();
-    this.d.link?.pill('idle');
-    this.d.agent.close();
-    this.d.handoff?.clear();
+    safely(() => this.thread?.clear());
+    safely(() => this.d.link?.pill('idle'));
+    safely(() => this.d.agent.close());
+    safely(() => this.d.handoff?.clear());
   }
 }
 

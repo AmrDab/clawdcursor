@@ -162,7 +162,7 @@ export async function runTask(opts: TaskOptions, ctx: CoreContext, io: TaskIo = 
     if (!interrupted) { const text = (e as Error).message; show({ kind: 'error', text }); log.write({ type: 'error', text }); }
   } finally {
     process.removeListener('SIGINT', onSigint);
-    fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 2 });
+    try { fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* a leftover temp folder is harmless; never fail the run for it */ }
   }
 
   const used = usage as Usage | null;   // set by `show`, which the compiler cannot follow
