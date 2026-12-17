@@ -11,11 +11,10 @@ import * as path from 'path';
 import type { VoiceAgent } from './agent';
 import { SAMPLE_RATE, type Hook, type Mic, type Recognizer } from './engine';
 import type { HotkeyEvent } from './hotkey';
-import { describeAnswer, isInstruction, isLoneWord, matchCard, startsMedia, saidWakePhrase, stripWake } from './gate';
+import { describeAnswer, isInstruction, isLoneWord, matchCard, matchWake, startsMedia, stripWake } from './gate';
 import { matchInstant, matchMedia, type InstantCommand } from './instant';
 import type { CardInfo, Link, PillState } from './link';
 import { Thread } from './thread';
-import type { WakeWord } from './wake';
 import { SCORE } from './certainty';
 import { runInstant, type ToolCaller } from './instant-runner';
 import { ChunkSplitter } from './splitter';
@@ -32,8 +31,8 @@ export const POSTROLL_MS = 250;
 export const TAP_MS = 300;
 /** Hands-free: nothing said to realtime for this long, and it goes dormant. */
 export const IDLE_MS = 20_000;
-/** The transcriber hears this much of the audio before a wake-word hit. */
-export const WAKE_CONFIRM_SECONDS = 2.5;
+/** Dormant: the first this much of each utterance is what is checked for the wake phrase. */
+export const WAKE_HEAD_SECONDS = 2.5;
 /** One agent turn may take this long; then it is stopped and the person is told. */
 export const TURN_MAX_MS = 10 * 60_000;
 /** ...and a short remark within this long of the last answer may be about it. */
@@ -76,17 +75,17 @@ export interface SessionDeps {
   handoff?: { stamp(at: number): void; clear(): void };
   /** The pill and the voice cards (link.ts). Unset: push-to-talk only, no hands-free, nothing drawn. */
   link?: Link;
-  /** Loads the wake-word spotter, the first time realtime goes dormant (wake.ts); it may throw. */
-  makeWake?: () => WakeWord;
+  /** The wake word is wanted: resolves true when this computer can afford it (wake.ts), false when it is too slow. Dormant listening starts once it is true. */
+  wakeCheck?: Promise<boolean>;
   /** The hotkey as the person knows it ("Ctrl+Win"), for the lines printed when it listens or goes dormant. */
   hotkeyLabel?: string;
   /** Gives control back (`clawdcursor resume`) after the pill's Stop: asked for at the next deliberate request, not before. */
   resume?: () => Promise<boolean>;
   /** Whether a stop is in force right now (stopped.json). After the pill's Stop, something else may already have lifted it. */
   stopInForce?: () => boolean;
-  /** The wake model is installed: realtime starts dormant (mic open, wake word only) and returns to dormant after a request. */
+  /** The wake word is on: realtime starts dormant (mic open, wake word only) and returns to dormant after a request. */
   startDormant?: boolean;
-  /** One line per wake-word event for the trace file (CLAWD_WAKE_TRACE=1): the time, what the spotter heard, what the transcriber made of it. No audio. */
+  /** One line per dormant utterance for the trace file (CLAWD_WAKE_TRACE=1): the time and what the transcriber heard, matched or not. No audio. Without it nothing said while dormant is kept. */
   wakeTrace?: (line: string) => void;
   /** Overrides, for tests. */
   turnMaxMs?: number;
@@ -122,8 +121,8 @@ export class VoiceSession {
   // Hands-free (a tap of the hotkey, or "hey realtime"): idle = push-to-talk only with the mic closed; listening = the mic stays
   // open and what is said is gated (gate.ts); dormant = the mic stays open for the wake word only.
   private state: 'idle' | 'listening' | 'dormant' = 'idle';
-  private wake: WakeWord | null = null;
-  private wakeTried = false;
+  private wakeReady = false;                        // the machine can afford the wake word (wakeCheck came back true)
+  private wakeOff = false;                          // ... or it cannot
   private recordedAt = 0;
   private micLive = false;                            // the mic has delivered audio since it was opened: only then does the pill say listening
   private pillState: PillState | null = null;
@@ -139,7 +138,7 @@ export class VoiceSession {
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private lastDoneAt = 0;
   private lastLevelAt = 0;
-  private hf = { pre: [] as Float32Array[], preSamples: 0, chunks: [] as Float32Array[], samples: 0, speaking: false, silent: 0 };
+  private hf: Utterance = freshUtterance();
   private hfDecoding = 0;
 
   constructor(private readonly d: SessionDeps) {
@@ -156,6 +155,7 @@ export class VoiceSession {
 
   start(): void {
     this.d.hook.start(ev => this.onKey(ev));
+    this.watchWakeCheck();
     if (this.d.startDormant) this.startDormant();
     this.showPill();   // the pill is up, and blank, while realtime runs
   }
@@ -262,41 +262,50 @@ export class VoiceSession {
     else if (this.state === 'dormant') this.dormantAudio(c);
   }
 
-  // ── the wake word: the spotter hears it, the transcriber confirms it on the last couple of seconds ──
+  // ── the wake word, heard by the speech model: each utterance while dormant is cut at a pause, as hands-free does ──
 
-  private ring: Float32Array[] = [];
-  private ringSamples = 0;
-  private confirming = false;
-  private afterHit: Float32Array[] = [];
+  private dz = freshUtterance();
+  private wakeBusy = false;                          // one wake decode at a time: speech that comes meanwhile is dropped, unheard
 
-  private rewake(): void { this.wake?.reset(); this.ring = []; this.ringSamples = 0; this.afterHit = []; this.confirming = false; }
+  private rewake(): void { this.dz = freshUtterance(); }
 
   private dormantAudio(c: Float32Array): void {
-    this.ring.push(c); this.ringSamples += c.length;
-    while (this.ring.length > 1 && this.ringSamples - this.ring[0].length >= WAKE_CONFIRM_SECONDS * SAMPLE_RATE) this.ringSamples -= this.ring.shift()!.length;
-    if (this.confirming) { this.afterHit.push(c); return; }   // what is said right after the phrase is kept, to be heard once it is confirmed
-    if (this.wake?.accept(c)) this.confirmWake();
+    if (!this.wakeReady || this.wakeBusy) return;   // no work until the machine is known to afford it, nor while one is being decoded
+    this.feedUtterance(this.dz, c, () => this.endDormant());
   }
 
-  private confirmWake(): void {
-    this.confirming = true; this.afterHit = [];
-    const audio = new Float32Array(this.ringSamples);
-    let at = 0; for (const r of this.ring) { audio.set(r, at); at += r.length; }
+  /** An utterance heard while dormant: its first 2.5 s are decoded; only if that starts with the phrase is the rest looked at. Nothing is kept or logged unless CLAWD_WAKE_TRACE is on. */
+  private endDormant(): void {
+    const h = this.dz;
+    const spoken = h.samples - h.silent;
+    const keep = Math.min(h.samples, spoken + Math.round(0.2 * SAMPLE_RATE));
+    const audio = new Float32Array(keep);
+    let at = 0;
+    for (const c of h.chunks) { if (at >= keep) break; const part = c.length > keep - at ? c.subarray(0, keep - at) : c; audio.set(part, at); at += part.length; }
+    this.rewake();
+    if (spoken < MIN_UTTERANCE_SECONDS * SAMPLE_RATE) return;
     const trace = (what: string) => { try { this.d.wakeTrace?.(`${new Date(this.clock()).toISOString()} ${what}`); } catch { /* a trace must never matter */ } };
-    trace('kws-hit');
-    const p = this.decoding.then(() => this.d.recognizer.transcribe(audio));
-    this.decoding = p.catch(() => undefined);
-    p.then(t => t, () => null).then(text => {
-      const failed = text === null;
-      const ok = failed || saidWakePhrase(text);   // no transcript to judge by: the spotter's word stands
-      trace(`${failed ? 'confirmed (no transcript)' : ok ? 'confirmed' : 'rejected'}${failed ? '' : ` text=${JSON.stringify(text.trim())}`}`);
-      const after = this.afterHit;
-      this.confirming = false; this.afterHit = [];
-      if (this.closed || this.state !== 'dormant') return;
-      if (!ok) { this.wake?.reset(); return; }
+    const ended = this.clock();
+    this.wakeBusy = true;
+    const decode = (a: Float32Array) => { const p = this.decoding.then(() => this.d.recognizer.transcribe(a)); this.decoding = p.catch(() => undefined); return p; };
+    const head = audio.length > WAKE_HEAD_SECONDS * SAMPLE_RATE ? audio.slice(0, WAKE_HEAD_SECONDS * SAMPLE_RATE) : audio;
+    void (async () => {
+      let m = matchWake(await decode(head).then(t => { trace(`heard ${JSON.stringify(t.trim())}`); return t; }));
+      if (m.woke && head !== audio) {   // the utterance goes on past the head: what comes after the phrase is read from all of it
+        const whole = await decode(audio);
+        trace(`whole ${JSON.stringify(whole.trim())}`);
+        const w = matchWake(whole);
+        if (w.woke) m = w;
+      }
+      trace(m.woke ? 'woke' : 'not the phrase');
+      if (!m.woke || this.closed || this.state !== 'dormant') return;
       this.wakeUp();
-      for (const c of after) { this.level(c); this.hfFeed(c); }
-    });
+      // "Hey realtime, open Paint": the rest is the request. After a phrase said without the calling word, only a clear instruction is.
+      if (m.rest && (m.called || isInstruction(m.rest, { followUp: false }))) {
+        this.d.out(`You: ${m.rest}`);
+        this.dispatch(m.rest, 'hf', ended);
+      }
+    })().catch(() => { /* a decode that failed hears nothing: still dormant */ }).finally(() => { this.wakeBusy = false; });
   }
 
   private append(c: Float32Array): void {
@@ -614,24 +623,27 @@ export class VoiceSession {
     if (!this.openMic()) { this.state = 'idle'; return; }
     this.state = 'listening';
     this.resetHf();
-    this.ensureWake();
     if (!quiet) { this.d.out(`Listening. Tap ${this.key()} to pause.`); this.thread?.add('ack', 'Listening.'); }
     this.armIdle();
     this.showPill();
   }
 
-  private ensureWake(): void {
-    if (this.wake || this.wakeTried || !this.d.makeWake) return;
-    this.wakeTried = true;
-    try { this.wake = this.d.makeWake(); } catch (e) { this.d.out(`Could not load the wake word (${(e as Error).message}): wake it with the hotkey.`); }
-  }
-
   /** Realtime starts dormant when the wake word is on: the mic must be open for "hey realtime" to be heard at all. */
   private startDormant(): void {
-    this.ensureWake();
-    if (!this.wake || !this.openMic()) return;   // no wake word, or no mic: push-to-talk only, mic closed
+    if (!this.d.wakeCheck || !this.openMic()) return;   // no wake word, or no mic: push-to-talk only, mic closed
     this.state = 'dormant';
     this.rewake();
+  }
+
+  /** Whether this computer can afford the wake word comes in once the speech model is loaded and timed. Too slow: it is off, and the mic that was opened only for it is closed. */
+  private watchWakeCheck(): void {
+    void this.d.wakeCheck?.then(ok => {
+      if (this.closed) return;
+      if (ok) { this.wakeReady = true; return; }
+      this.wakeOff = true;
+      this.d.out(`Wake word off: this PC is too slow for it; tap ${this.key()}.`);
+      if (this.state === 'dormant' && !this.card) { this.state = 'idle'; this.closeMic(); this.showPill(); }
+    }, () => { this.wakeOff = true; if (this.state === 'dormant') { this.state = 'idle'; this.closeMic(); this.showPill(); } });
   }
 
   /** The mic stays open, but only the wake word is listened for. */
@@ -641,9 +653,8 @@ export class VoiceSession {
     this.addressed = false;
     if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
     this.resetHf();
-    this.ensureWake();
     this.rewake();
-    const wakes = !!this.wake || (!!this.d.makeWake && !this.wakeTried);
+    const wakes = !!this.d.wakeCheck && !this.wakeOff;
     if (!quiet) this.d.out(`Dormant (${why}). ${wakes ? "Say 'hey realtime' or tap" : 'Tap'} ${this.key()}${wakes ? '' : ' (wake word off)'}.`);
     this.showPill();
   }
@@ -674,11 +685,12 @@ export class VoiceSession {
     this.idleTimer.unref?.();
   }
 
-  private resetHf(): void { this.hf = { pre: [], preSamples: 0, chunks: [], samples: 0, speaking: false, silent: 0 }; }
+  private resetHf(): void { this.hf = freshUtterance(); }
 
   /** Hands-free listening: cut the audio into utterances at pauses (an energy threshold), and decode each. */
-  private hfFeed(c: Float32Array): void {
-    const h = this.hf;
+  private hfFeed(c: Float32Array): void { this.feedUtterance(this.hf, c, () => this.endUtterance()); }
+
+  private feedUtterance(h: Utterance, c: Float32Array, end: () => void): void {
     const loud = rms(c) >= SPEECH_RMS;
     if (!h.speaking) {
       if (!loud) {
@@ -691,7 +703,7 @@ export class VoiceSession {
     }
     h.chunks.push(c); h.samples += c.length;
     h.silent = loud ? 0 : h.silent + c.length;
-    if (h.silent >= (UTTERANCE_END_MS / 1000) * SAMPLE_RATE || h.samples >= MAX_UTTERANCE_SECONDS * SAMPLE_RATE) this.endUtterance();
+    if (h.silent >= (UTTERANCE_END_MS / 1000) * SAMPLE_RATE || h.samples >= MAX_UTTERANCE_SECONDS * SAMPLE_RATE) end();
   }
 
   private endUtterance(): void {
@@ -762,8 +774,7 @@ export class VoiceSession {
     this.queue = [];
     if (this.running) this.d.agent.abort();
     if (this.card) { this.endCard(); if (this.cardForced) { this.cardForced = false; this.state = 'idle'; this.closeMic(); } }
-    this.ensureWake();
-    const wakes = !!this.wake;
+    const wakes = !!this.d.wakeCheck && !this.wakeOff;
     if (this.state !== 'idle') {
       this.state = 'dormant'; this.addressed = false;
       if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
@@ -800,6 +811,10 @@ export class VoiceSession {
 
 /** What the agent is told when a direct attempt failed. The reason stays in the terminal: tool text can hold a window title, which is screen text. */
 const TRIED_DIRECTLY = "(Tried directly first; it didn't go through. Do it yourself.)";
+
+/** Audio being cut into one utterance at a pause (feedUtterance). */
+interface Utterance { pre: Float32Array[]; preSamples: number; chunks: Float32Array[]; samples: number; speaking: boolean; silent: number }
+const freshUtterance = (): Utterance => ({ pre: [], preSamples: 0, chunks: [], samples: 0, speaking: false, silent: 0 });
 
 function rms(c: Float32Array): number {
   let sum = 0;

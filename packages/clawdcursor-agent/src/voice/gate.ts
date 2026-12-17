@@ -10,20 +10,64 @@ import type { CardInfo, CardAnswer } from './link';
 
 const norm = (t: string): string => t.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, ' ').replace(/\s+/g, ' ').trim();
 
-/** "hey realtime" (or "hey real time") at the start of what was heard: taken off; true when it was there. */
-export function stripWake(text: string): { text: string; woke: boolean } {
-  // "in real time." and "real time," are how a transcriber often writes "hey realtime"; those two count only before a comma or period.
-  const m = /^\s*(?:(?:hey|hay|hi|okay|ok)[\s,.!-]+real[\s-]?time\b|(?:in\s+)?real[\s-]?time(?=\s*[,.]))[\s,.!:-]*/i.exec(text);
-  return m ? { text: text.slice(m[0].length).trim(), woke: true } : { text, woke: false };
-}
+/** Words a transcriber puts before the phrase that mean nothing. */
+const WAKE_FILLERS = new Set(['um', 'uh', 'uhm', 'erm', 'so', 'well', 'and', 'oh', 'alright', 'all', 'right']);
+/** The word that calls: "hey", and what a transcriber hears in its place. */
+const WAKE_CALLS = new Set(['hey', 'hay', 'hi', 'ay', 'a', 'okay', 'ok', 'hello']);
+/** "realtime" as one word, as it is mis-heard (one letter off, or a spelling of the same sound), and "ritan". */
+const WAKE_ONE = new Set(['realtime', 'reeltime', 'realtine', 'realtyme', 'realtim', 'ritan', 'rytan', 'ritin', 'rytin', 'rietan', 'ryetan', 'rightan', 'rittan']);
+/** The first word of "real time" said as two, and the second. "rio" is here on purpose: see matchWake. */
+const WAKE_FIRST = new Set(['real', 'reel', 'rio']);
+const WAKE_SECOND = new Set(['time', 'tine', 'tyme', 'thyme']);
 
 /**
- * Was the wake phrase said, anywhere in these few seconds of speech? The spotter heard something like it; this is the second
- * opinion, from the transcriber. Looser than stripWake (which wants the phrase at the start): the audio has some lead-in, and
- * a transcriber writes "hey realtime" as "in real time", "hey real-time", "hey ritan" and the like.
+ * Is this the start of what was said "hey realtime"? Pure: the transcriber's text in, the phrase off the front and what
+ * followed it out. The product is called by its name, and a transcriber writes that as "hey realtime", "hey real time",
+ * "hey real-time", "A real time", "in real time", "hey Ritan".
+ *
+ *   - With a calling word first (hey, hay, hi, okay, a ...): the name follows (one word or two) and anything may come after
+ *     it: "hey realtime open paint" wakes and the request is "open paint".
+ *   - Without one ("In real time.", "Real time,", "Ritan"): only when nothing follows or the name ends a sentence or clause
+ *     ("In real time. Open paint"): "real time data is late" is speech about something else. What follows then comes back with
+ *     called=false, and the caller sends it on only if it is a clear instruction by itself.
+ *   - "Hey Rio time" is taken (the transcriber did write it for "hey real time"), but not across a comma ("Hey Rio, time to
+ *     go"), and "rio" is only accepted as the first of the two words, after "hey". Not taken: "hey there", "hey Ryan",
+ *     "hey Rita" (a name), "it's time", "in real life".
+ * The cost of a wrong match: realtime says Listening and waits 20 s, and the next thing said goes through the usual checks.
  */
-export function saidWakePhrase(text: string): boolean {
-  return /\b(?:(?:hey|hay|hi|okay|ok|a)[\s,.!-]+)?(?:in[\s-]+)?(?:real|reel|rio)[\s-]?(?:time|tine|tyme|thyme)\b|\b(?:hey|hay|hi|okay|ok|a)[\s,.!-]+(?:ri|rye|rai|ray|re)[\s-]?(?:tan|ten|tin|tun)\b|\b(?:hey|hay|hi|ok|okay)[\s,.!-]+(?:realty|reality|realtor)\b/i.test(text);
+export function matchWake(text: string): { woke: boolean; rest: string; called: boolean } {
+  const toks = text.replace(/(\p{L})-(\p{L})/gu, '$1 $2').trim().split(/\s+/).filter(Boolean)
+    .map(raw => ({ w: raw.toLowerCase().replace(/[^\p{L}\p{N}']/gu, ''), stop: /[,.!?;:]$/.test(raw), raw }));
+  let i = 0;
+  while (i < toks.length && WAKE_FILLERS.has(toks[i].w)) i++;
+  const rest = (n: number) => toks.slice(n).map(t => t.raw).join(' ').replace(/^[\s,.!?;:-]+/, '').trim();
+  const no = { woke: false, rest: text, called: false };
+  const called = i < toks.length && WAKE_CALLS.has(toks[i].w);
+  const start = called ? i + 1 : i;
+  const bareIn = !called && toks[start]?.w === 'in' && !toks[start].stop;   // "in real time"
+  const at = bareIn ? start + 1 : start;
+  const one = toks[at]?.w;
+  if (one && WAKE_ONE.has(one)) {
+    const n = at + 1;
+    return called || n >= toks.length || toks[n - 1].stop ? { woke: true, rest: rest(n), called } : no;
+  }
+  const two = toks[at + 1]?.w;
+  if (one && two && !toks[at].stop && WAKE_ONE.has(one + two)) {   // "Rye-tan", "real-time" written as two words
+    const n = at + 2;
+    return called || n >= toks.length || toks[n - 1].stop ? { woke: true, rest: rest(n), called } : no;
+  }
+  if (one && two && WAKE_FIRST.has(one) && !toks[at].stop && WAKE_SECOND.has(two)) {
+    if (one === 'rio' && !called) return no;
+    const n = at + 2;
+    return called || n >= toks.length || toks[n - 1].stop ? { woke: true, rest: rest(n), called } : no;
+  }
+  return no;
+}
+
+/** "hey realtime" (or a mis-hearing of it) at the start of what was heard: taken off; true when it was there. */
+export function stripWake(text: string): { text: string; woke: boolean } {
+  const m = matchWake(text);
+  return m.woke ? { text: m.rest, woke: true } : { text, woke: false };
 }
 
 /** One filler, or one yes or no, and nothing else: what a person says to themselves, or to someone else, after the mic opened for them. */

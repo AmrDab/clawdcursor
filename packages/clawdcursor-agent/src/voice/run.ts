@@ -15,8 +15,8 @@ import { defaultHotkey, describeHotkey, hotkeyClash, parseHotkey } from './hotke
 import { modelLabel, readRealtimeConfig } from './config';
 import { deferredLink } from './link';
 import { claimLock, realEnv, type Claim } from './lock';
-import { modelPaths, wakePaths } from './models';
-import { createWake, type WakeWord } from './wake';
+import { modelPaths } from './models';
+import { probeWake, writeWakeStatus, type WakeStatus } from './wake';
 import fs from 'fs';
 import { createHandoff, sweepStaleHandoffs } from './handoff';
 import { VoiceSession } from './session';
@@ -37,9 +37,11 @@ export interface VoiceDeps {
   setup: SetupDeps;
   detect: { claude(): Promise<CliStatus>; codex(): Promise<CliStatus> };
   /** Load the native pieces (after setup). */
-  load(dataDir: string, hotkey: string, modelsFor: ReturnType<typeof modelPaths>): { hook: Hook; newMic(): Mic; recognizer: Promise<Recognizer>; makeWake?: () => WakeWord };
+  load(dataDir: string, hotkey: string, modelsFor: ReturnType<typeof modelPaths>): { hook: Hook; newMic(): Mic; recognizer: Promise<Recognizer> };
   /** The one clawdcursor server both the instant commands and the agent use (bridge.ts); `runId` is its CLAWDCURSOR_RUN_ID. */
   startServer(ctx: CoreContext, runId: string): Promise<Bridge>;
+  /** Times a decode to decide whether the wake word is affordable (wake.ts); false: no wake word. */
+  wakeProbe?: ((r: Recognizer) => Promise<WakeStatus>) | false;
   /** Test hook: the single-instance lock (lock.ts). */
   claimLock?(ctx: CoreContext): Claim;
   newAgent(which: 'claude' | 'codex', cli: CliStatus & { exe: string }, ctx: CoreContext, server: { url: string; token: string; runId: string }, model?: string): VoiceAgent;
@@ -63,7 +65,7 @@ const REAL: Omit<VoiceDeps, 'setup'> = {
   detect: { claude: detectClaude, codex: detectCodex },
   load(dataDir, hotkey, models) {
     const req = depsRequire(dataDir);
-    return { hook: createHook(req, hotkey), newMic: createMicFactory(req), recognizer: createRecognizer(req, models), makeWake: () => createWake(req, wakePaths(dataDir), dataDir) };
+    return { hook: createHook(req, hotkey), newMic: createMicFactory(req), recognizer: createRecognizer(req, models) };
   },
   startServer: async (ctx, runId) => {
     const rtToken = randomBytes(32).toString('hex');
@@ -230,12 +232,13 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   };
   const certainty = { reset: () => (server as Bridge | null)?.certainty.reset(), describe: () => (server as Bridge | null)?.certainty.describe() ?? '' };
 
-  const wp = wakePaths(ctx.dataDir);
-  const wakeOn = [wp.encoder, wp.decoder, wp.joiner, wp.tokens].every(p => fs.existsSync(p));
+  // The wake word runs on the speech model: wanted unless this computer decodes too slowly (wake.ts). Known once the model is up.
+  const wakeCheck = d.wakeProbe === false ? undefined : warmedUp.then(() => modelP).then(r => (d.wakeProbe || probeWake)(r)).then(st => { writeWakeStatus(ctx.dataDir, st); return st.ok; }, () => false);
+  wakeCheck?.catch(() => undefined);
   try {
     sweepStaleHandoffs(ctx.dataDir);
     session = new VoiceSession({ hook: native.hook, newMic: native.newMic, recognizer, agent: lazyAgent, out, saveAudio: opts.saveAudio,
-      instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId), link: deferredLink(serverP.then(b => b.link)), makeWake: wakeOn ? native.makeWake : undefined, startDormant: wakeOn, wakeTrace: wakeTraceWriter(ctx.dataDir, process.env), resume: () => d.resume(ctx), stopInForce: () => d.stopped(ctx.dataDir), hotkeyLabel: describeHotkey(hotkey, setup.platform) });
+      instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId), link: deferredLink(serverP.then(b => b.link)), wakeCheck, startDormant: !!wakeCheck, wakeTrace: wakeTraceWriter(ctx.dataDir, process.env), resume: () => d.resume(ctx), stopInForce: () => d.stopped(ctx.dataDir), hotkeyLabel: describeHotkey(hotkey, setup.platform) });
     session.start();
   } catch (e) {
     stopping = true;
@@ -244,7 +247,7 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   }
 
   const label = describeHotkey(hotkey, setup.platform);
-  out(`Ready (${picked.agent}${model ? `, ${modelLabel(model)}` : ''}${lazyAgent.followUps ? '' : ', one run per request'}): tap ${label} to talk hands-free, or hold it to talk and release to send${wakeOn ? ", or say 'hey realtime'" : '; wake word off: run clawdcursor doctor'}. "stop" cancels. Ctrl+C to quit.`);
+  out(`Ready (${picked.agent}${model ? `, ${modelLabel(model)}` : ''}${lazyAgent.followUps ? '' : ', one run per request'}): tap ${label} to talk hands-free, or hold it to talk and release to send${wakeCheck ? ", or say 'hey realtime'" : ''}. "stop" cancels. Ctrl+C to quit.`);
   const sess = session;
   // The pill's Stop only stops the work (realtime stays, dormant, control stays stopped until the next request); any other stop ends realtime.
   cancelWatch = d.watchStop(ctx.dataDir, by => {

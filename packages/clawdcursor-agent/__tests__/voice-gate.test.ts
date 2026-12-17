@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { matchInstant, matchMedia } from '../src/voice/instant';
-import { isInstruction, matchCard, isLoneWord, saidWakePhrase, startsMedia, stripWake } from '../src/voice/gate';
+import { isInstruction, isLoneWord, matchCard, matchWake, startsMedia, stripWake } from '../src/voice/gate';
 import { Thread } from '../src/voice/thread';
 import type { CardInfo } from '../src/voice/link';
 
@@ -151,9 +151,31 @@ describe('Thread: the last three lines, the older ones dimmed, fading', () => {
   });
 });
 
-describe('saidWakePhrase: the transcriber\'s second opinion on a wake-word hit', () => {
-  it.each(['hey realtime', 'Hey, real time.', 'in real time', 'Real time,', 'okay realtime', 'a real time', 'hey ritan', 'Hey, Rye-tan!', 'hey reel time', 'so, hey realtime open paint'])('%s', t => expect(saidWakePhrase(t)).toBe(true));
-  it.each(['the market is slow', 'hey there', 'I will be ready in a minute', 'hey rita', '', 'a certain tan'])('not: %s', t => expect(saidWakePhrase(t)).toBe(false));
+describe('matchWake: the phrase at the start of what Parakeet heard', () => {
+  const yes: [string, string, boolean][] = [   // [heard, what is left, said with a calling word]
+    ['In real time.', '', false],
+    ['Hey Ritan,', '', true],
+    ['Hey, realtime', '', true],
+    ['Hey real-time', '', true],
+    ['A real time', '', true],
+    ['Hey Rio time', '', true],
+    ['hey realtime open paint', 'open paint', true],
+    ['Hey realtime, open Paint.', 'open Paint.', true],
+    ['um, hey realtime', '', true],
+    ['Real time,', '', false],
+    ['In real time. Open paint', 'Open paint', false],
+    ['Hey, Rye-tan!', '', true],
+    ['Hay reel time open notepad', 'open notepad', true],
+  ];
+  it.each(yes)('%s', (heard, rest, called) => expect(matchWake(heard)).toEqual({ woke: true, rest, called }));
+  it.each(['in real life', 'real time data is late', 'hey there', 'hey Ryan, lunch?', "it's time", 'hey Rita', 'Hey Rio, time to go', 'in real time we can see the data', 'the real time is five', 'open paint', 'they realtime is great', ''])('not: %s', heard => {
+    const m = matchWake(heard);
+    expect(m.woke).toBe(false);
+    expect(m.rest).toBe(heard);
+  });
+  it('a bare phrase followed by more words that is not a clear instruction is the caller\'s to drop (called is false)', () => {
+    expect(matchWake('In real time. The data is late')).toMatchObject({ woke: true, called: false, rest: 'The data is late' });
+  });
 });
 
 describe('isLoneWord', () => {

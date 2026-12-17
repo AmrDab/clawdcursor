@@ -1,54 +1,56 @@
 /**
- * The wake word, "hey realtime": sherpa-onnx's streaming keyword spotter (models.ts KWS) listening to the microphone while
- * realtime is dormant. It is open-vocabulary: a keyword is its BPE pieces, in a small text file. The pieces below are what
- * the model's own tokenizer makes of the two ways the phrase is spoken ("realtime", "real time"), written out once (the
- * archive has bpe.model but nothing here ships sentencepiece) and checked at load: a piece that is not in tokens.txt makes
- * the spotter fail to start. Both lines share one label.
+ * The wake word "hey realtime" is heard by the speech model realtime already loads (Parakeet): while dormant, each utterance's
+ * first 2.5 s are transcribed and matched against the phrase (gate.ts matchWake; session.ts does the listening). That costs one
+ * decode per utterance, so a computer that decodes slowly does not get it: at start, one 2.5 s decode is timed.
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { SAMPLE_RATE, type Requirer } from './engine';
-import { voiceDir, type WakePaths } from './models';
+import type { Recognizer } from './engine';
+import { SAMPLE_RATE } from './engine';
+import { voiceDir } from './models';
 
-export const WAKE_LABEL = 'hey_realtime';
-export const WAKE_PHRASE = 'hey realtime';
-const PIECES = ['▁HE Y ▁RE AL TI ME', '▁HE Y ▁RE AL ▁TIME'];
-/** Boost for each token of the keyword, and the score the whole phrase needs. Tuned on a live run; these came from synthesized speech. */
-export const WAKE_BOOST = 2.0;
-export const WAKE_THRESHOLD = 0.15;
+/**
+ * A 2.5 s decode slower than this and the wake word is off on this computer. The wake phrase is heard only after a pause
+ * (about 0.9 s), then decoded, and it should feel instant: 700 ms is roughly where the delay starts to be noticed. It also
+ * bounds the load: at 0.7 s per 2.5 s of speech a talkative room keeps a core 28% busy; the decodes are one at a time, and
+ * anything said meanwhile is skipped, so a slower machine would only fall behind.
+ */
+export const WAKE_MAX_DECODE_MS = 700;
+const PROBE_SECONDS = 2.5;
+/** Timed decodes after the warm-up; the fastest counts (another process starting at the same moment must not decide it). */
+const PROBES = 3;
 
-export function keywordsText(boost = WAKE_BOOST, threshold = WAKE_THRESHOLD): string {
-  return `${PIECES.map(p => `${p} :${boost} #${threshold} @${WAKE_LABEL}`).join('\n')}\n`;
+export interface WakeStatus { ok: boolean; ms: number; at: string }
+export const wakeStatusFile = (dataDir: string): string => path.join(voiceDir(dataDir), 'wake.json');
+
+/** Low noise, the same every time: the encoder's work depends on the length of the audio, not on what is in it. */
+function probeAudio(): Float32Array {
+  const a = new Float32Array(Math.round(PROBE_SECONDS * SAMPLE_RATE));
+  let x = 12345;
+  for (let i = 0; i < a.length; i++) { x = (x * 1664525 + 1013904223) >>> 0; a[i] = (x / 4294967296 - 0.5) * 0.05; }
+  return a;
 }
 
-/** One continuous stream of microphone audio in, true each time the phrase is heard. */
-export interface WakeWord { accept(samples: Float32Array): boolean; reset(): void }
+/** Time a decode of 2.5 s on the loaded model. `now` is for tests. */
+export async function probeWake(rec: Recognizer, now: () => number = () => performance.now()): Promise<WakeStatus> {
+  const audio = probeAudio();
+  await rec.transcribe(audio);   // the first decode on a model is slower than the rest
+  let best = Infinity;
+  for (let i = 0; i < PROBES; i++) {
+    const t = now();
+    await rec.transcribe(audio);
+    best = Math.min(best, now() - t);
+  }
+  return { ok: best <= WAKE_MAX_DECODE_MS, ms: Math.round(best), at: new Date().toISOString() };
+}
 
-interface KwsStream { acceptWaveform(w: { sampleRate: number; samples: Float32Array }): void }
-interface KwsSpotter { createStream(): KwsStream; isReady(s: KwsStream): boolean; decode(s: KwsStream): void; getResult(s: KwsStream): { keyword?: string }; reset(s: KwsStream): void }
-interface SherpaKws { KeywordSpotter: new (c: unknown) => KwsSpotter }
-
-export function createWake(req: Requirer, models: WakePaths, dataDir: string, o: { boost?: number; threshold?: number } = {}): WakeWord {
-  const sherpa = req('sherpa-onnx-node') as SherpaKws;
-  const keywordsFile = path.join(voiceDir(dataDir), 'wake-keywords.txt');
-  fs.mkdirSync(path.dirname(keywordsFile), { recursive: true });
-  fs.writeFileSync(keywordsFile, keywordsText(o.boost, o.threshold));
-  const spotter = new sherpa.KeywordSpotter({
-    featConfig: { sampleRate: SAMPLE_RATE, featureDim: 80 },
-    modelConfig: { transducer: { encoder: models.encoder, decoder: models.decoder, joiner: models.joiner }, tokens: models.tokens, numThreads: 1, provider: 'cpu', debug: 0 },
-    maxActivePaths: 4, numTrailingBlanks: 1, keywordsScore: 1.0, keywordsThreshold: o.threshold ?? WAKE_THRESHOLD, keywordsFile,
-  });
-  let stream = spotter.createStream();
-  return {
-    accept(samples) {
-      stream.acceptWaveform({ sampleRate: SAMPLE_RATE, samples });
-      let heard = false;
-      while (spotter.isReady(stream)) {
-        spotter.decode(stream);
-        if (spotter.getResult(stream).keyword) { heard = true; spotter.reset(stream); }
-      }
-      return heard;
-    },
-    reset() { stream = spotter.createStream(); },
-  };
+/** What the last start found, for `clawdcursor doctor`. */
+export function writeWakeStatus(dataDir: string, s: WakeStatus): void {
+  try { fs.mkdirSync(voiceDir(dataDir), { recursive: true }); fs.writeFileSync(wakeStatusFile(dataDir), `${JSON.stringify(s)}\n`); } catch { /* only for doctor */ }
+}
+export function readWakeStatus(dataDir: string): WakeStatus | null {
+  try {
+    const s = JSON.parse(fs.readFileSync(wakeStatusFile(dataDir), 'utf8')) as Partial<WakeStatus>;
+    return typeof s.ok === 'boolean' && typeof s.ms === 'number' ? { ok: s.ok, ms: s.ms, at: String(s.at ?? '') } : null;
+  } catch { return null; }
 }
