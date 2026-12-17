@@ -402,7 +402,7 @@ export class VoiceSession {
     if (source === 'hf' && this.addressed && isLoneWord(text)) { this.showPill(); return; }
     const addressed = source === 'hf' && this.addressed;
     if (source === 'hf') this.addressed = false;   // for this one utterance only
-    if (source === 'hf' && !woke.woke && !addressed && !isInstruction(text, { followUp: this.running || this.clock() - this.lastDoneAt < (this.d.followMs ?? FOLLOW_MS) })) {
+    if (source === 'hf' && !woke.woke && !addressed && !isInstruction(text, { followUp: !this.running && this.clock() - this.lastDoneAt < (this.d.followMs ?? FOLLOW_MS) })) {
       this.goDormant("that was not for me");
       return;
     }

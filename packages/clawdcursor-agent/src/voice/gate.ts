@@ -52,7 +52,7 @@ export const MAX_FOLLOW_WORDS = 10;
 const FILLER = /^(?:(?:hey|ok|okay|um+|uh+|uhm|erm|alright|great|so|well|and|please|kindly)\s+)+/;
 
 export interface GateContext {
-  /** An agent request is running, or one finished a moment ago: a short remark may be about it. */
+  /** One finished a moment ago (not one still running: then only a clear instruction counts, the room is full of other talk): a short remark may be about it. */
   followUp: boolean;
 }
 

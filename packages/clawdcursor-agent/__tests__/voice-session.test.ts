@@ -1471,3 +1471,28 @@ describe('a lone filler or yes/no right after a tap or a wake', () => {
     expect(h.agent.sent).toEqual(['open paint']);
   });
 });
+
+describe('the gate while a request is running', () => {
+  it('a remark that only starts like a follow-up ("and then...") is not sent; a clear instruction is', async () => {
+    const h = hands({ transcripts: ['open paint', 'and then she told me it was fine', 'actually make it bigger', 'make it bigger'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    expect(h.agent.sent).toEqual(['open paint']);                    // running now
+    await h.say();                                                   // "and then she told me..." : not a clear instruction
+    expect(h.agent.sent).toEqual(['open paint']);
+    h.session.onKey('down'); h.advance(100); h.session.onKey('up'); await tick();   // back to listening
+    await h.say();                                                   // "actually ..." starts like a follow-up word only
+    expect(h.agent.sent).toEqual(['open paint']);
+  });
+  it('right after Done, a short follow-up is still taken', async () => {
+    const h = hands({ transcripts: ['open paint', 'and the other one too'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    h.agent.settle({ ok: true, text: 'Opened.' });
+    await tick(); await tick();
+    await h.say();
+    expect(h.agent.sent).toEqual(['open paint', 'and the other one too']);
+  });
+});
