@@ -13,7 +13,9 @@
  *                      realtime/level  {token, v}                     0..1
  *                      realtime/lines  {token, lines: [{t, d}]}       the thread under the pill
  *                      realtime/answer {token, id, choice?|reply?|resume?|end?}   the person's voice answer to a card
+ *                      realtime/ask    {token, ref, message, choices}   put up a card of realtime's own (the menu's Send report)
  *   core -> realtime   realtime/choose {token, id}                    a row of that menu was chosen on the pill (stop, pause and resume are done here, as the pill's buttons do)
+ *                      realtime/asked  {token, ref, choice}           ...and what was picked (a string of choices), or null when it was ended
  *                      realtime/listen {token}                        the pill's play button: listen now, as for a tap of the hotkey
  *                      realtime/held   {token, on}                    the person's Pause went on or off
  *   core -> realtime   realtime/card   {token, id, message, choices?, input?}  a card went up
@@ -37,6 +39,8 @@ export interface RealtimeTarget {
   menu(menu: unknown): void;
   /** The card with this id (the one pending now) answered by the person's voice; false when it is gone or the answer is unusable. */
   answer(id: number, a: { choice?: number; reply?: string; resume?: boolean; end?: boolean }): boolean;
+  /** A card of realtime's own: the choice picked (by click or by voice), null when it was ended or none could be shown. */
+  ask?(message: string, choices: string[]): Promise<string | null>;
 }
 
 /** The token for this server, or null: not started by a realtime run. */
@@ -52,7 +56,7 @@ function sameToken(a: unknown, b: string): boolean {
 }
 
 /** One notification from the client. True when it was a valid realtime message and was acted on. */
-export function handleRealtimeNotification(n: { method?: unknown; params?: unknown }, token: string, target: RealtimeTarget): boolean {
+export function handleRealtimeNotification(n: { method?: unknown; params?: unknown }, token: string, target: RealtimeTarget, reply?: (method: string, params: Record<string, unknown>) => void): boolean {
   if (typeof n.method !== 'string' || !n.method.startsWith(RT_PREFIX)) return false;
   const p = (n.params ?? {}) as Record<string, unknown>;
   if (!sameToken(p.token, token)) return false;
@@ -76,6 +80,14 @@ export function handleRealtimeNotification(n: { method?: unknown; params?: unkno
       else return false;
       return target.answer(p.id as number, a);
     }
+    case 'ask': {
+      const choices = p.choices;
+      if (!target.ask || !Number.isInteger(p.ref) || typeof p.message !== 'string' || !p.message || p.message.length > 400
+        || !Array.isArray(choices) || choices.length < 2 || choices.length > 4 || !choices.every(c => typeof c === 'string' && c.length > 0 && c.length <= 40)) return false;
+      const ref = p.ref as number;
+      void target.ask(p.message, choices as string[]).catch(() => null).then(choice => reply?.('asked', { ref, choice }));
+      return true;
+    }
     default: return false;
   }
 }
@@ -86,6 +98,11 @@ export const bannerTarget: RealtimeTarget = {
   level: v => controlBanner.realtimeLevel(v),
   lines: l => controlBanner.realtimeLines(l),
   menu: m => { controlBanner.realtimeMenu(m); },
+  async ask(message, choices) {
+    if (pauseGate.current()) return null;   // one card at a time: another is up
+    const r = await pauseGate.requestWithReply({ message, choices });
+    return r.outcome === 'replied' && r.choice !== undefined ? r.choice : null;
+  },
   answer(id, a) {
     if (pauseGate.current()?.id !== id) return false;
     const r = a.choice !== undefined ? pauseGate.answer('choice', 'user', undefined, a.choice)
@@ -109,8 +126,8 @@ interface NotifyingServer {
 export function attachRealtimeLink(mcp: NotifyingServer, env: NodeJS.ProcessEnv = process.env, target: RealtimeTarget = bannerTarget): boolean {
   const token = realtimeToken(env);
   if (!token) return false;
-  mcp.server.fallbackNotificationHandler = async n => { handleRealtimeNotification(n, token, target); };
   const tell = (method: string, params: Record<string, unknown>) => { void mcp.server.notification({ method: `${RT_PREFIX}${method}`, params: { token, ...params } }).catch(() => { /* the link is gone */ }); };
+  mcp.server.fallbackNotificationHandler = async n => { handleRealtimeNotification(n, token, target, tell); };
   pauseGate.subscribe(e => {
     if (e.type === 'start') {
       const i: PauseInfo = e.info;
