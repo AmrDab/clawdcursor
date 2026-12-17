@@ -12,6 +12,7 @@
  * rank-before-truncate sense layer surface its buttons.
  */
 
+import { CLICK_PATH_MAX_POINTS, CLICK_PATH_MAX_MS, CLICK_INTERVAL_DEFAULT_MS, CLICK_INTERVAL_MAX_MS, KEY_REPEAT_MAX, WAIT_ELEMENT_DEFAULT_MS, WAIT_ELEMENT_MAX_MS } from '../../core/stated-limits';
 import type { UnifiedTool, AgentToolContext } from './types';
 import { imageScale, scaleCoord, screenCenter, mapImagePoint, mapImageLength } from '../../platform/coord-scale';
 import type { InvokeAction, UiElement } from '../../platform/types';
@@ -727,10 +728,10 @@ export function buildUnifiedTools(): UnifiedTool[] {
           y: { type: 'number' },
           path: {
             type: 'array',
-            description: 'Instead of x,y: an array of {x,y} points (same space) clicked one after another, e.g. the points of a pen path. Each click is checked against the Stop button. At most 100 points and 30 s (points × interval_ms) per call.',
+            description: 'Instead of x,y: an array of {x,y} points (same space) clicked one after another, e.g. the points of a pen path. Each click is checked against the Stop button. At most ' + CLICK_PATH_MAX_POINTS + ' points and ' + CLICK_PATH_MAX_MS / 1000 + ' s (points × interval_ms) per call.',
             items: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } }, required: ['x', 'y'] },
           },
-          interval_ms: { type: 'number', description: 'With path: milliseconds between clicks (default 100, max 5000).' },
+          interval_ms: { type: 'number', description: 'With path: milliseconds between clicks (default ' + CLICK_INTERVAL_DEFAULT_MS + ', max ' + CLICK_INTERVAL_MAX_MS + ').' },
           button: { type: 'string', enum: ['left', 'right', 'middle'] },
           count: { type: 'number', description: '1=single (default), 2=double, 3=triple' },
           space: COORD_SPACE_SCHEMA,
@@ -989,7 +990,7 @@ export function buildUnifiedTools(): UnifiedTool[] {
           // `key_press.key` and the compound surface alias.
           combo: { type: 'string', description: 'Key/combo to press (e.g. "Return", "mod+s"). Space-separate for a sequence.' },
           key: { type: 'string', description: 'Alias for combo — accepted for MCP/compound backward-compatibility.' },
-          repeat: { type: 'number', minimum: 1, maximum: 100, description: 'Press it this many times (default 1).' },
+          repeat: { type: 'number', minimum: 1, maximum: KEY_REPEAT_MAX, description: 'Press it this many times (default 1).' },
           expect: EXPECT_SCHEMA,
         },
         // Neither is required at the JSON-Schema level so the validator passes
@@ -1013,8 +1014,8 @@ export function buildUnifiedTools(): UnifiedTool[] {
         }
         // A batch step skips schema validation: the bound is checked here too.
         const times = args.repeat ?? 1;
-        if (typeof times !== 'number' || !Number.isInteger(times) || times < 1 || times > 100) {
-          return { success: false, isError: true, text: 'key: "repeat" must be a whole number from 1 to 100.' };
+        if (typeof times !== 'number' || !Number.isInteger(times) || times < 1 || times > KEY_REPEAT_MAX) {
+          return { success: false, isError: true, text: `key: "repeat" must be a whole number from 1 to ${KEY_REPEAT_MAX}.` };
         }
         const input = raw.trim();
         // "+" joins a chord (spaces around it are part of it: "ctrl + s" is ctrl+s); whitespace separates combos pressed in sequence.
@@ -1225,14 +1226,14 @@ export function buildUnifiedTools(): UnifiedTool[] {
           name: { type: 'string' },
           controlType: { type: 'string' },
           processId: { type: 'number' },
-          timeoutMs: { type: 'number', description: 'Default 5000', maximum: 30000 },
+          timeoutMs: { type: 'number', description: 'Default ' + WAIT_ELEMENT_DEFAULT_MS, maximum: WAIT_ELEMENT_MAX_MS },
           intervalMs: { type: 'number', description: 'Default 250' },
         },
         additionalProperties: false,
       },
       changesScreen: false,
       async execute(args, ctx) {
-        const timeout = typeof args.timeoutMs === 'number' ? Math.min(30000, args.timeoutMs) : 5000;
+        const timeout = typeof args.timeoutMs === 'number' ? Math.min(WAIT_ELEMENT_MAX_MS, args.timeoutMs) : WAIT_ELEMENT_DEFAULT_MS;
         const element = await timeWait(() => ctx.platform.waitForElement(
           {
             name: typeof args.name === 'string' ? args.name : undefined,
@@ -1747,8 +1748,8 @@ function focusBreadcrumb(before: WindowRead, after: WindowRead): string {
   return line ? `\n${line}` : '';
 }
 
-const PATH_MAX_POINTS = 100;
-const PATH_MAX_MS = 30_000;
+const PATH_MAX_POINTS = CLICK_PATH_MAX_POINTS;
+const PATH_MAX_MS = CLICK_PATH_MAX_MS;
 /** The button and click count a click was asked for; one the adapters cannot send is refused, not turned into a left single click. */
 function clickHow(args: Record<string, unknown>): { button: 'left' | 'right' | 'middle'; count: 1 | 2 | 3 } | { error: string } {
   const button = args.button ?? 'left';
@@ -1772,7 +1773,7 @@ async function clickPath(args: Record<string, unknown>, ctx: AgentToolContext) {
   const how = clickHow(args);
   if ('error' in how) return { success: false, isError: true, text: how.error };
   const { button, count } = how;
-  const interval = typeof args.interval_ms === 'number' && args.interval_ms >= 0 ? Math.min(5000, args.interval_ms) : 100;
+  const interval = typeof args.interval_ms === 'number' && args.interval_ms >= 0 ? Math.min(CLICK_INTERVAL_MAX_MS, args.interval_ms) : CLICK_INTERVAL_DEFAULT_MS;
   // One call must end well inside a client's request timeout, or the client gives up while clicks keep landing.
   if (points.length > PATH_MAX_POINTS || points.length * interval > PATH_MAX_MS) {
     return { success: false, isError: true, text: `click: a path is at most ${PATH_MAX_POINTS} points and ${PATH_MAX_MS / 1000} s (points × interval_ms); got ${points.length} points × ${interval} ms. Split it into several calls.` };
