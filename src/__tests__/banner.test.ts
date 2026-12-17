@@ -750,13 +750,17 @@ describe('the pill\'s Pause and Resume', () => {
     controlBanner.realtimeMic('idle');
     const chosen: string[] = [];
     controlBanner.onMenuChoice(id => chosen.push(id));
-    expect(controlBanner.realtimeMenu({ title: 'clawdcursor realtime', state: 'Ready', kind: 'ok', items: [{ id: 'stop', label: 'Stop' }] })).toBe(true);
-    expect(spawned[0].written.at(-1)).toBe('MENU {"title":"clawdcursor realtime","state":"Ready","kind":"ok","items":[{"id":"stop","label":"Stop"}]}');
+    expect(controlBanner.realtimeMenu({ title: 'clawdcursor realtime', state: 'Ready', kind: 'ok', items: [{ id: 'stop', label: 'Stop' }, { id: 'quit', label: 'Quit realtime' }] })).toBe(true);
+    expect(spawned[0].written.at(-1)).toBe('MENU {"title":"clawdcursor realtime","state":"Ready","kind":"ok","items":[{"id":"stop","label":"Stop"},{"id":"quit","label":"Quit realtime"}]}');
+    const stops: number[] = [];
+    controlBanner.configure({ onStopRequested: () => stops.push(1) });
     expect(controlBanner.realtimeMenu({ nope: 1 })).toBe(false);
-    await fromPill(spawned[0], 'CHOOSE stop');
-    await fromPill(spawned[0], 'CHOOSE quit');          // not in the menu
+    await fromPill(spawned[0], 'CHOOSE stop');          // Stop is the pill's own Stop: done here, not sent on
+    await fromPill(spawned[0], 'CHOOSE quit');
+    await fromPill(spawned[0], 'CHOOSE pause');         // not in this menu
     await fromPill(spawned[0], 'CHOOSE stop now');      // not an id
-    expect(chosen).toEqual(['stop']);
+    expect(stops).toEqual([1]);
+    expect(chosen).toEqual(['quit']);
   });
 
   it('both pills have it: Pause prints BANNER_PAUSE, HELD ON makes it Resume (BANNER_RESUME), and a click never closes the pill', () => {

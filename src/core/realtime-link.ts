@@ -13,7 +13,7 @@
  *                      realtime/level  {token, v}                     0..1
  *                      realtime/lines  {token, lines: [{t, d}]}       the thread under the pill
  *                      realtime/answer {token, id, choice?|reply?|resume?|end?}   the person's voice answer to a card
- *   core -> realtime   realtime/choose {token, id}                    a row of that menu was chosen on the pill (pause and resume are done here, as the pill's buttons do)
+ *   core -> realtime   realtime/choose {token, id}                    a row of that menu was chosen on the pill (stop, pause and resume are done here, as the pill's buttons do)
  *                      realtime/held   {token, on}                    the person's Pause went on or off
  *   core -> realtime   realtime/card   {token, id, message, choices?, input?}  a card went up
  *                      realtime/cardEnd {token, id}                   ...and came down

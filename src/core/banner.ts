@@ -602,7 +602,8 @@ class ControlBanner {
   /** A row chosen on the pill: only an id of the menu last sent counts. */
   private menuChoice(id: string): void {
     if (!MENU_ID.test(id) || !this.rtMenuIds.has(id)) return;
-    if (id === 'pause') holdControl('pill');          // the same as the pill's own Pause and Resume buttons
+    if (id === 'stop') this.onStopRequested?.();       // the same as the pill's own Stop, Pause and Resume buttons
+    else if (id === 'pause') holdControl('pill');
     else if (id === 'resume') releaseHold('pill');
     else this.onChoose?.(id);
   }
