@@ -393,7 +393,7 @@ describe('the Worker', () => {
 
 describe('the report receiver (POST /v1/report)', () => {
   const id = '0f8fad5b-d9cb-469f-a165-70867728950e';
-  const good = { install_id: id, clawdcursor: '2.5.0', addon: '0.1.0', os: 'win32', arch: 'x64', agent: 'claude', model: null, speech: 'parakeet-0.6b', wake: true,
+  const good = { install_id: id, clawdcursor: '9.9.9', addon: '0.1.0', os: 'win32', arch: 'x64', agent: 'claude', model: null, speech: 'parakeet-0.6b', wake: true,
     runs: [{ t: '2026-12-17T10:00:00Z', request: 'open paint', ms: 61000, calls: [{ tool: 'window', ok: false, ms: 5, fail: 'NOT_FOUND' }], lesson: null }], lessons: ['I will open Paint with open_app.'] };
   const post = (body: unknown, headers: Record<string, string> = {}, url = 'https://telemetry.clawdcursor.com/v1/report') => {
     const text = typeof body === 'string' ? body : JSON.stringify(body);
