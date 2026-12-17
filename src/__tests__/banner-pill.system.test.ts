@@ -22,7 +22,8 @@ async function runPill(mode: OverlayMode, lines: string[], holdMs = 2000, whileU
   });
   let err = '';
   child.stderr!.on('data', d => { err += d; });
-  child.stdout!.resume();
+  let out = '';
+  child.stdout!.on('data', d => { out += d; });
   let exited: number | null | undefined;
   const done = new Promise<number | null>(res => child.on('exit', c => { exited = c; res(c); }));
   await wait(3500);   // the script compiles its C# first
@@ -31,12 +32,39 @@ async function runPill(mode: OverlayMode, lines: string[], holdMs = 2000, whileU
   const diedEarly = exited;
   child.stdin!.end();
   const code = await done;
-  return { err: err.trim(), diedEarly, code };
+  return { err: err.trim(), out, diedEarly, code };
 }
 
 /** Seconds of CPU the process has used so far. */
 const cpuSeconds = (pid: number) => Number(execFileSync(powershellExe(), ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).TotalProcessorTime.TotalSeconds`],
   psOpts({ encoding: 'utf8' as const, windowsHide: true })).trim());
+
+/** The visible windows of a process: [{ w, h, affinity }] in this (DPI-unaware) process's coordinates, so DIP at the display's scale. */
+const windowsOf = (pid: number): { w: number; h: number; affinity: number }[] => {
+  const ps = `
+    Add-Type -TypeDefinition @'
+    using System; using System.Collections.Generic; using System.Runtime.InteropServices;
+    public class WinProbe {
+      [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+      delegate bool EnumProc(IntPtr h, IntPtr d);
+      [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr d);
+      [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+      [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+      [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+      [DllImport("user32.dll")] static extern bool GetWindowDisplayAffinity(IntPtr h, out uint a);
+      public static string Dump(uint pid) {
+        var l = new List<string>();
+        EnumWindows((h, d) => { uint p; GetWindowThreadProcessId(h, out p); if (p != pid || !IsWindowVisible(h)) return true;
+          RECT r; GetWindowRect(h, out r); uint a; GetWindowDisplayAffinity(h, out a);
+          l.Add(("{'w':" + (r.R - r.L) + ",'h':" + (r.B - r.T) + ",'affinity':" + a + "}").Replace((char)39, (char)34)); return true; }, IntPtr.Zero);
+        return "[" + string.Join(",", l.ToArray()) + "]";
+      }
+    }
+'@
+    [WinProbe]::Dump(${pid})`;
+  return JSON.parse(execFileSync(powershellExe(), ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')],
+    psOpts({ encoding: 'utf8' as const, windowsHide: true })).trim());
+};
 
 describe.runIf(process.platform === 'win32')('banner.ps1 (Windows only)', () => {
   it('realtime: takes MIC / LEVEL / LINES / ACTIVITY lines without an error, and exits 0 when stdin closes', async () => {
@@ -54,6 +82,28 @@ describe.runIf(process.platform === 'win32')('banner.ps1 (Windows only)', () => 
       'ORB working', 'ACTIVITY Typing in Paint', 'ACTIVITY ' + 'a very long text that runs through the window like a sign '.repeat(2),
       'HELD ON', 'ORB paused', 'HELD OFF', 'ORB working', 'HIDE 300',
     ]);
+    expect(r.diedEarly, `pill died early: ${r.err}`).toBeUndefined();
+    expect(r.err).toBe('');
+    expect(r.code).toBe(0);
+  }, 40_000);
+
+  it('the right-click menu: a MENU line, opened, is a capture-excluded window of the expected size; a choice is written as CHOOSE <id>', async () => {
+    const menu = { title: 'clawdcursor realtime', state: 'Ready', kind: 'ok', items: [
+      { id: 'model:claude:opus', label: 'Opus', checked: true, hint: 'fastest' }, { id: 'model:claude:sonnet', label: 'Sonnet' }, { line: true },
+      { id: 'model', label: 'Model and agent', children: [{ id: 'model:codex:default', label: 'Codex' }] }, { id: 'bad id!', label: 'Dropped' },
+    ] };
+    let seen: { w: number; h: number; affinity: number }[] = [];
+    const r = await runPill({ activity: 'Working' }, [`MENU ${JSON.stringify(menu)}`, 'MENUOPEN'], 0, async (_pid, send) => {
+      await wait(1000);
+      seen = windowsOf(_pid);
+      send('MENUPICK model:claude:sonnet'); send('MENUPICK model'); send('MENUPICK nope');   // a choice; a parent and an unknown id are not choices
+      await wait(800);
+    });
+    // 260 DIP wide plus 12 DIP of shadow each side; 6 + 46 + 13 + (32 + 32 + 13 + 32) + 6 = 180 DIP tall plus the shadow: the pill's bar is 44 DIP high.
+    const m = seen.filter(w => Math.abs(w.w - 284) <= 3 && Math.abs(w.h - 204) <= 3);
+    expect(m.length, `menu window not found among ${JSON.stringify(seen)}`).toBe(1);
+    expect(m[0].affinity).toBe(0x11);   // WDA_EXCLUDEFROMCAPTURE
+    expect(r.out.split(/\r?\n/).filter(l => l.startsWith('CHOOSE '))).toEqual(['CHOOSE model:claude:sonnet']);
     expect(r.diedEarly, `pill died early: ${r.err}`).toBeUndefined();
     expect(r.err).toBe('');
     expect(r.code).toBe(0);
