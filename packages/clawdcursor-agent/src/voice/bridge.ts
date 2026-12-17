@@ -86,7 +86,11 @@ export function disallowedMethod(body: unknown): string | null {
 }
 
 const textOf = (r: ToolResult): string => r.content.filter(c => c.type === 'text' && typeof c.text === 'string').map(c => c.text).join('\n');
-const sameToken = (a: string, b: string): boolean => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+/** Compared as bytes: a non-ASCII header of the same character count has a different byte length, and timingSafeEqual throws on that. */
+export const sameToken = (a: string, b: string): boolean => {
+  const x = Buffer.from(a), y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+};
 
 export async function startBridge(upstream: Upstream, o: { token?: string; rtToken?: string } = {}): Promise<Bridge> {
   const { Server } = await import('@modelcontextprotocol/sdk/server/index.js');
@@ -102,7 +106,8 @@ export async function startBridge(upstream: Upstream, o: { token?: string; rtTok
     return line ? { ...r, content: [...r.content, { type: 'text', text: line }] } : r;
   };
 
-  const server = http.createServer((req, res) => { void handle(req, res); });
+  // Whatever goes wrong in one request is that request's 500: an unhandled rejection here would end realtime.
+  const server = http.createServer((req, res) => { handle(req, res).catch(e => { try { reply(res, 500, (e as Error).message); } catch { /* the connection is gone */ } }); });
   const reply = (res: http.ServerResponse, status: number, message: string) => {
     if (res.headersSent) return;
     res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ error: message }));
