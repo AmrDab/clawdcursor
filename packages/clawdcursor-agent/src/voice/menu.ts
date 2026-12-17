@@ -43,6 +43,8 @@ export interface MenuState {
   mic?: string;
   /** How many lessons realtime has saved (learn.ts); the row is left out when it is not known. */
   lessons?: number;
+  /** The report can be sent (report.ts). */
+  report?: boolean;
 }
 
 /** Most capable first (the owner's ranking), with a word on each. */
@@ -116,6 +118,7 @@ export function buildMenu(s: MenuState): Menu {
     { id: 'mic', label: 'Microphone', children: micRows(s) },
     { id: 'hotkey:change', label: 'Change hotkey…', hint: cut(s.hotkey, 30) },
     ...(s.lessons !== undefined ? [{ id: 'lessons:open', label: `Lessons (${s.lessons})` }] : []),
+    ...(s.report ? [{ id: 'report:send', label: 'Send report…' }] : []),
     { line: true },
     s.held ? { id: 'resume', label: 'Resume' } : { id: 'pause', label: 'Pause' },
     { id: 'stop', label: 'Stop' },

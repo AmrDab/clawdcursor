@@ -60,6 +60,41 @@ describe('handleRealtimeNotification', () => {
   });
 });
 
+describe('realtime/ask: a card of realtime\'s own', () => {
+  it('shows the card through the target and sends back what was picked, or null', async () => {
+    const t = target();
+    const ask = vi.fn(async () => 'Send');
+    (t as RealtimeTarget).ask = ask;
+    const reply = vi.fn();
+    expect(handleRealtimeNotification(note('ask', { ref: 7, message: 'Send a report?', choices: ['Send', 'Cancel'] }), TOKEN, t, reply)).toBe(true);
+    await new Promise(r => setImmediate(r));
+    expect(ask).toHaveBeenCalledWith('Send a report?', ['Send', 'Cancel']);
+    expect(reply).toHaveBeenCalledWith('asked', { ref: 7, choice: 'Send' });
+    (t as RealtimeTarget).ask = async () => { throw new Error('x'); };
+    handleRealtimeNotification(note('ask', { ref: 8, message: 'Q?', choices: ['A', 'B'] }), TOKEN, t, reply);
+    await new Promise(r => setImmediate(r));
+    expect(reply).toHaveBeenLastCalledWith('asked', { ref: 8, choice: null });
+  });
+  it('needs the token and a sane card; a target without ask refuses it', () => {
+    const t = target();
+    (t as RealtimeTarget).ask = vi.fn(async () => null);
+    expect(handleRealtimeNotification(note('ask', { ref: 1, message: 'Q?', choices: ['A', 'B'] }, 'wrong'), TOKEN, t)).toBe(false);
+    for (const bad of [{ message: 'Q?', choices: ['A', 'B'] }, { ref: 1, choices: ['A', 'B'] }, { ref: 1, message: 'Q?', choices: ['A'] }, { ref: 1, message: 'Q?', choices: ['A', 5] }, { ref: 1, message: 'x'.repeat(401), choices: ['A', 'B'] }]) {
+      expect(handleRealtimeNotification(note('ask', bad), TOKEN, t)).toBe(false);
+    }
+    expect(handleRealtimeNotification(note('ask', { ref: 1, message: 'Q?', choices: ['A', 'B'] }), TOKEN, target())).toBe(false);
+  });
+  it('the real target puts a card on the pause gate and returns the clicked choice; a card already up means none', async () => {
+    const { bannerTarget } = await import('../core/realtime-link');
+    const spy = vi.spyOn(pauseGate, 'requestWithReply').mockResolvedValue({ outcome: 'replied', choice: 'Cancel' });
+    expect(await bannerTarget.ask!('Q?', ['Send', 'Cancel'])).toBe('Cancel');
+    expect(spy).toHaveBeenCalledWith({ message: 'Q?', choices: ['Send', 'Cancel'] });
+    spy.mockResolvedValue({ outcome: 'ended' });
+    expect(await bannerTarget.ask!('Q?', ['Send', 'Cancel'])).toBeNull();
+    spy.mockRestore();
+  });
+});
+
 describe('the pill menu', () => {
   const menu = { title: 'clawdcursor realtime', state: 'Ready', kind: 'ok', items: [
     { id: 'model', label: 'Model', hint: 'Opus 5.5', children: [{ id: 'model:claude:opus', label: 'Opus 5.5', checked: true }, { id: 'model:codex:default', label: 'Codex default', disabled: true, hint: 'not installed' }] },

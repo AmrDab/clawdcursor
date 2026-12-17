@@ -18,6 +18,7 @@ import { describeAnswer, isInstruction, isLoneWord, matchCard, matchWake, starts
 import { matchInstant, matchMedia, type InstantCommand } from './instant';
 import type { CardInfo, Link, PillState } from './link';
 import { isCorrection, troubleOf, type RunRecord } from './learn';
+import { REPORT_DETAIL, REPORT_QUESTION } from './report';
 import { Thread } from './thread';
 import { SCORE } from './certainty';
 import { runInstant, type ToolCaller } from './instant-runner';
@@ -152,6 +153,8 @@ export interface SessionDeps {
   idleMs?: number;
   /** Learning from troubled runs (learn.ts): the review call, where the run and its lesson are kept, and the menu's Lessons row. */
   learn?: { count(): number; open(): void; save(run: RunRecord, lesson: string | null): void; review(run: RunRecord): { done: Promise<string | null>; cancel(): void } };
+  /** The optional report (report.ts): sends it and returns the line to show. Only called after the person confirms the card. */
+  report?: () => Promise<string>;
   followMs?: number;
   joinMs?: number;
   postRollMs?: number;
@@ -1072,6 +1075,7 @@ export class VoiceSession {
       mode: this.state, working: this.running ? this.step ?? '' : null, card: !!this.card, held: this.held, micLost: this.micGone,
       keyCapture: this.keyCapture !== null,
       ...(this.d.learn ? { lessons: this.d.learn.count() } : {}),
+      ...(this.d.report ? { report: true } : {}),
       agent: this.agentKind, model: this.modelName, avail: this.avail,
       wakeOn: this.wakes(), wakeCan: !!this.wakeCheckP && !this.wakeOff, wakeTooSlow: this.wakeOff,
       speech, speechCurrent: (this.d.menu?.speech?.current ?? ''), speechBusy: this.speechBusy ?? sp?.busy?.() ?? null,
@@ -1095,11 +1099,26 @@ export class VoiceSession {
     else if (kind === 'mic' && a) this.chooseMic(Number(a));
     else if (id === 'hotkey:change') this.changeHotkey();
     else if (id === 'lessons:open') this.d.learn?.open();
+    else if (id === 'report:send') void this.askReport();
     else if (kind === 'speech' && a) this.chooseSpeech(a);
     else if (kind === 'speech-get' && a) void this.downloadSpeech(a);
     else if (id === 'fix:mic') { if (this.micGone) { if (this.micRetry) { clearTimeout(this.micRetry); this.micRetry = null; } this.retryMic(0, true); } }
     else if (id === 'quit') m.quit();
     this.refreshMenu();
+  }
+
+  private reporting = false;
+  /** The menu's Send report: a card first, and nothing is sent unless the person picks Send (by click or by voice). */
+  private async askReport(): Promise<void> {
+    if (!this.d.report || this.reporting) return;
+    const link = this.d.link;
+    if (!link?.ask) { this.say("Can't show the report card."); return; }
+    this.reporting = true;
+    try {
+      const choice = await link.ask(`${REPORT_QUESTION} ${REPORT_DETAIL}`, ['Send', 'Cancel']);
+      if (choice !== 'Send' || this.closed) return;
+      this.say(await this.d.report());
+    } catch { /* a report must never matter */ } finally { this.reporting = false; }
   }
 
   /** The model for the next request, in a fresh conversation: never changes the one that is running. */
