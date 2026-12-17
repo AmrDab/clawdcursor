@@ -32,6 +32,8 @@ export const POSTROLL_MS = 250;
 export const TAP_MS = 300;
 /** Hands-free: nothing said to realtime for this long, and it goes dormant. */
 export const IDLE_MS = 20_000;
+/** One agent turn may take this long; then it is stopped and the person is told. */
+export const TURN_MAX_MS = 10 * 60_000;
 /** ...and a short remark within this long of the last answer may be about it. */
 export const FOLLOW_MS = 20_000;
 /** What counts as speech in hands-free (RMS of a mic chunk), how long a silence ends an utterance, and the shortest utterance worth decoding. */
@@ -83,6 +85,7 @@ export interface SessionDeps {
   /** The wake model is installed: realtime starts dormant (mic open, wake word only) and returns to dormant after a request. */
   startDormant?: boolean;
   /** Overrides, for tests. */
+  turnMaxMs?: number;
   micRetryMs?: number[];
   idleMs?: number;
   followMs?: number;
@@ -419,9 +422,20 @@ export class VoiceSession {
       this.thread?.add('ack', 'On it.');
       this.d.certainty?.reset();
       const asked = next;
-      const reply = await this.d.agent.send(this.withInstantContext(direct ?? next));
+      let tooLong = false;
+      const limit = setTimeout(() => {
+        tooLong = true;
+        this.endCard();
+        this.d.agent.abort();
+      }, this.d.turnMaxMs ?? TURN_MAX_MS);
+      limit.unref?.();
+      let reply: Awaited<ReturnType<VoiceAgent['send']>>;
+      try { reply = await this.d.agent.send(this.withInstantContext(direct ?? next)); } finally { clearTimeout(limit); }
       if (this.closed) break;
-      if (!reply.stopped) {
+      if (tooLong) {
+        this.d.out('That took too long, so I stopped.');
+        this.thread?.add('done', 'That took too long, so I stopped.');
+      } else if (!reply.stopped) {
         this.d.out(`${reply.ok ? 'Done' : 'Failed'} in ${seconds(this.clock() - submitted)}${reply.ok && this.sure() ? ` (${this.sure()})` : ''}: ${wholeReply(reply.text)}`);
         this.thread?.add('done', `${wholeReply(reply.text)}${reply.ok && this.sure() ? ` (${this.sure()})` : ''}`);
       } else this.thread?.add('ack', 'Stopped.');

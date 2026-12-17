@@ -47,7 +47,7 @@ function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolC
   const hook: Hook & { stopped: boolean } = { stopped: false, start() { /* the test calls onKey */ }, stop() { this.stopped = true; } };
   const recognizer = { transcribe: vi.fn(async () => heard.shift() ?? '') };
   const session = new VoiceSession({ postRollMs: 0,
-    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, makeWake: opts.makeWake, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, micRetryMs: opts.micRetryMs, followMs: opts.followMs, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
+    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, makeWake: opts.makeWake, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, micRetryMs: opts.micRetryMs, turnMaxMs: opts.turnMaxMs, followMs: opts.followMs, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
     saveAudio: opts.saveAudio, now: () => new Date('2026-12-15T12:00:00Z'),
   });
   /** hold, speak `s` seconds, release */
@@ -1341,5 +1341,28 @@ describe('a dead microphone is reopened', () => {
     r.session.onKey('arm');
     (r.mics[0] as unknown as { onLost?: (w: string) => void }).onLost?.('x');
     expect(r.lines.filter(l => /Microphone lost/.test(l))).toEqual([]);
+  });
+});
+
+describe('an agent turn that never ends', () => {
+  it('is stopped after the limit, with one clear line, and the next request works', async () => {
+    const r = rig({ transcripts: ['write a long report', 'draw a cat'], turnMaxMs: 40 } as never);
+    r.session.start();
+    await r.speak(1);
+    await new Promise(res => setTimeout(res, 120));
+    expect(r.agent.aborted).toBe(1);
+    expect(r.lines.filter(l => l === 'That took too long, so I stopped.')).toHaveLength(1);
+    expect(r.lines.some(l => /^(Done|Failed) in/.test(l))).toBe(false);
+    await r.speak(1);
+    expect(r.agent.sent).toEqual(['write a long report', 'draw a cat']);
+  });
+  it('a turn that ends in time is untouched', async () => {
+    const r = rig({ transcripts: ['write a poem'], turnMaxMs: 80 } as never);
+    r.session.start();
+    await r.speak(1);
+    r.agent.settle({ ok: true, text: 'Wrote it.' });
+    await new Promise(res => setTimeout(res, 150));
+    expect(r.agent.aborted).toBe(0);
+    expect(r.lines.some(l => /took too long/.test(l))).toBe(false);
   });
 });
