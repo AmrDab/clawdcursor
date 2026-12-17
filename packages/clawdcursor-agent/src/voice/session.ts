@@ -349,7 +349,7 @@ export class VoiceSession {
   }
 
   /** What was heard, from the held hotkey ('ptt': meant for realtime) or hands-free ('hf': only if the gate says it is). */
-  private dispatch(heard: string, source: 'ptt' | 'hf'): void {
+  private dispatch(heard: string, source: 'ptt' | 'hf', endedAt?: number): void {
     if (this.closed) return;
     const woke = stripWake(heard);
     const text = woke.text;
@@ -363,6 +363,9 @@ export class VoiceSession {
       this.goDormant("that was not for me");
       return;
     }
+    // A hands-free request has no key release to stamp: what the person did with the mouse and keys up to the end of what
+    // they said is theirs, and must not make the agent's first act wait or be refused as user activity (core/handoff.ts).
+    if (source === 'hf' && endedAt !== undefined) this.d.handoff?.stamp(endedAt);
     this.thread?.add('you', `You: ${text}`);
     this.submit(text);
   }
@@ -648,11 +651,12 @@ export class VoiceSession {
     this.hfDecoding++;
     this.showPill();
     const started = this.clock();
+    const ended = started;   // the utterance ended (and its pause was heard) now
     const p = this.decoding.then(() => this.d.recognizer.transcribe(audio));
     this.decoding = p.catch(() => undefined);
     p.then(text => {
       const t = text.trim();
-      if (t && !this.closed) { this.d.out(`You: ${t}  (${seconds(this.clock() - started)})`); this.dispatch(t, 'hf'); }
+      if (t && !this.closed) { this.d.out(`You: ${t}  (${seconds(this.clock() - started)})`); this.dispatch(t, 'hf', ended); }
     }, (e: Error) => this.d.out(`Could not transcribe: ${e.message}`)).finally(() => { this.hfDecoding--; this.showPill(); });
   }
 

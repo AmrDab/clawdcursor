@@ -1366,3 +1366,24 @@ describe('an agent turn that never ends', () => {
     expect(r.lines.some(l => /took too long/.test(l))).toBe(false);
   });
 });
+
+describe('every hands-free request is stamped as the person\'s own input', () => {
+  it('a tap, a wake and a follow-up utterance each stamp the end of what was said; background speech does not', async () => {
+    const stamps: number[] = [];
+    const link = new FakeLink();
+    const r = rig({ link, transcripts: ['open paint', 'and then she told me that she was never coming back to the city'], clock: () => 5_000_000 } as never);
+    (r.session as unknown as { d: { handoff?: unknown } }).d.handoff = { stamp: (at: number) => stamps.push(at), clear() {} };
+    r.session.start();
+    r.session.onKey('down'); r.session.onKey('up');   // too short for a stamp of its own, only a tap
+    r.mics[0]?.onChunk?.(quiet(0.1));
+    const m = r.mics.at(-1)!;
+    m.onChunk!(loud(0.6)); m.onChunk!(quiet(1)); await tick(); await tick(); await tick();
+    expect(r.agent.sent).toEqual(['open paint']);
+    expect(stamps).toEqual([5_000_000]);
+    r.agent.settle({ ok: true, text: 'Opened.' });
+    await tick(); await tick();
+    m.onChunk!(loud(0.6)); m.onChunk!(quiet(1)); await tick(); await tick(); await tick();
+    expect(r.agent.sent).toEqual(['open paint']);       // gated: not sent, not stamped
+    expect(stamps).toEqual([5_000_000]);
+  });
+});
