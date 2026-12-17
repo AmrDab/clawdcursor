@@ -34,11 +34,12 @@ function probeAudio(): Float32Array {
 /** Time a wake decode (the hotword stream, 2 s) on the loaded model. `now` is for tests. */
 export async function probeWake(rec: Recognizer, now: () => number = () => performance.now()): Promise<WakeStatus> {
   const audio = probeAudio();
-  await rec.transcribe(audio);   // the first decode on a model is slower than the rest
+  const decode = (rec.transcribeWake ?? rec.transcribe).bind(rec);
+  await decode(audio);   // the first decode on a model is slower than the rest
   let best = Infinity;
   for (let i = 0; i < PROBES; i++) {
     const t = now();
-    await rec.transcribe(audio);
+    await decode(audio);
     best = Math.min(best, now() - t);
   }
   return { ok: best <= WAKE_MAX_DECODE_MS, ms: Math.round(best), at: new Date().toISOString() };
