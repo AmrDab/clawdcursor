@@ -1128,3 +1128,30 @@ describe('a tap or a wake addresses the next utterance', () => {
     expect(h.link.pills.at(-1)).toBe('dormant');
   });
 });
+
+describe("the pill's Stop (pillStop)", () => {
+  it('kills the running request, drops the queue, closes an open card, goes dormant, keeps the mic, says Stopped.', async () => {
+    const h = hands({ startDormant: true, transcripts: ['open paint'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    h.link.onCard!({ id: 3, message: 'Send it?', choices: ['Yes, send it', "No, don't"] });
+    h.session.pillStop();
+    await tick(); await tick();
+    expect(h.agent.aborted).toBe(1);
+    expect(h.link.pills.at(-1)).toBe('dormant');
+    expect(h.mics[0].stopped).toBe(false);
+    expect(h.lines.some(l => /^Stopped\. Say 'hey realtime' or tap the hotkey\.$/.test(l))).toBe(true);
+    expect(h.link.thread).toContain('Stopped.');
+    expect(h.link.answers).toEqual([]);
+    h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));          // and it wakes again
+    expect(h.link.pills.at(-1)).toBe('listening');
+  });
+  it('with no wake word: idle, and it says to tap', () => {
+    const h = hands({ wake: false });
+    h.session.start();
+    h.session.pillStop();
+    expect(h.lines.filter(l => /^Stopped\./.test(l))).toEqual(['Stopped. Tap the hotkey.']);
+    expect(h.link.pills.at(-1)).toBe('idle');
+  });
+});

@@ -367,7 +367,7 @@ export class VoiceSession {
       if (!reply.stopped) {
         this.d.out(`${reply.ok ? 'Done' : 'Failed'} in ${seconds(this.clock() - submitted)}${reply.ok && this.sure() ? ` (${this.sure()})` : ''}: ${wholeReply(reply.text)}`);
         this.thread?.add('done', `${wholeReply(reply.text)}${reply.ok && this.sure() ? ` (${this.sure()})` : ''}`);
-      } else this.thread?.clear();
+      } else this.thread?.add('ack', 'Stopped.');
       this.lastDoneAt = this.clock();
       if (!reply.stopped && startsMedia(asked)) this.goDormant('media is playing');
       next = this.queue.shift();
@@ -603,6 +603,29 @@ export class VoiceSession {
     this.card = null;
     this.d.out(`Answered: ${describeAnswer(a, card)}`);
     this.d.link?.answer(card.id, a);
+  }
+
+  /**
+   * The pill's Stop: the work stops, realtime stays. The running request is killed and the queue dropped, an open question is
+   * closed, and it goes dormant (idle, with no wake word). The caller clears the stop itself, so the next request is not refused.
+   */
+  pillStop(): void {
+    if (this.closed) return;
+    const wasRunning = this.running;
+    this.queue = [];
+    if (this.running) this.d.agent.abort();
+    if (this.card) { this.card = null; if (this.cardForced) { this.cardForced = false; this.state = 'idle'; this.closeMic(); } }
+    this.ensureWake();
+    const wakes = !!this.wake;
+    if (this.state !== 'idle') {
+      this.state = 'dormant'; this.addressed = false;
+      if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
+      this.resetHf();
+      this.wake?.reset();
+    }
+    this.d.out(`Stopped. ${wakes ? "Say 'hey realtime' or tap" : 'Tap'} ${this.key()}.`);
+    if (!wasRunning) this.thread?.add('ack', 'Stopped.');   // a running request adds it itself when it ends
+    this.showPill();
   }
 
   /** Release the keyboard hook and the microphone, and kill the agent process. */
