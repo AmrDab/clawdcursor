@@ -25,6 +25,8 @@ import { VoiceSession, type MenuDeps } from './session';
 import { isStoppedNow, resumeControl, watchStop } from './stop-watch';
 import { defaultSetupDeps, ensureVoiceModels, ensureVoicePackages, missingPackages, unsupportedReason, type SetupDeps } from './setup';
 import { missingModels } from './models';
+import { addLesson, ensureLessonsFile, lessonCount, recordRun, relevantLessons, reviewPrompt } from './learn';
+import { openInDefaultApp, startReview, type Review } from './review';
 
 /** Half a second of silence at the model's 16 kHz. */
 const WARMUP_SAMPLES = 8000;
@@ -63,6 +65,9 @@ export interface VoiceDeps {
   /** Is a stop from before still in force? And clear it (`clawdcursor resume`). */
   stopped(dataDir: string): boolean;
   resume(ctx: CoreContext): Promise<boolean>;
+  /** Test hooks: the review call after a troubled run (review.ts) and opening lessons.md. */
+  review?(which: 'claude' | 'codex', o: { exe: string; model?: string; prompt: string }): Review;
+  openFile?(file: string): void;
 }
 
 /** How realtime starts its clawdcursor: core's PowerShell bridge stops after 10 idle minutes and the next call pays a cold start of seconds, so it is kept for a day. */
@@ -83,7 +88,7 @@ const REAL: Omit<VoiceDeps, 'setup'> = {
     const rtToken = randomBytes(32).toString('hex');
     return startBridge(await connectUpstream(realtimeEntry(ctx, runId, rtToken)), { rtToken });
   },
-  newAgent: (which, cli, ctx, server, model) => createAgent(which, { cli, node: ctx.node, coreEntry: ctx.coreEntry, server, model, trace: agentTrace(ctx.dataDir, process.env, which) }),
+  newAgent: (which, cli, ctx, server, model) => createAgent(which, { cli, node: ctx.node, coreEntry: ctx.coreEntry, server, model, trace: agentTrace(ctx.dataDir, process.env, which), notes: (request, skip) => relevantLessons(ctx.dataDir, request, skip) }),
   untilQuit(shutdown) {
     return new Promise(resolve => {
       // Ctrl+C, a kill, and the terminal window being closed (SIGHUP; SIGBREAK on Windows): all end it cleanly.
@@ -354,7 +359,13 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   };
   try {
     sweepStaleHandoffs(ctx.dataDir);
-    session = new VoiceSession({ hook: native.hook, newMic: native.newMic, mics: native.mics, menu, platform: setup.platform, recognizer, agent: lazyAgent, out, saveAudio: opts.saveAudio,
+    const learn = {
+      count: () => lessonCount(ctx.dataDir),
+      open: () => (d.openFile ?? openInDefaultApp)(ensureLessonsFile(ctx.dataDir)),
+      save: (r: Parameters<typeof recordRun>[1], lesson: string | null) => { recordRun(ctx.dataDir, r, lesson); if (lesson) addLesson(ctx.dataDir, r.request, lesson); },
+      review: (r: Parameters<typeof reviewPrompt>[0]) => (d.review ?? startReview)(wanted.agent, { exe: wanted.cli.exe, model: wanted.model, prompt: reviewPrompt(r) }),
+    };
+    session = new VoiceSession({ learn, hook: native.hook, newMic: native.newMic, mics: native.mics, menu, platform: setup.platform, recognizer, agent: lazyAgent, out, saveAudio: opts.saveAudio,
       instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId), link: deferredLink(serverP.then(b => b.link)), wakeCheck, startDormant: !!wakeCheck && wakeWanted, wakeTrace: wakeTraceWriter(ctx.dataDir, process.env), resume: () => d.resume(ctx), stopInForce: () => d.stopped(ctx.dataDir), hotkeyLabel: describeHotkey(hotkey, setup.platform) });
     session.start();
   } catch (e) {

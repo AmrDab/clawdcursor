@@ -13,6 +13,7 @@ import { claudeMcpConfig, claudeTaskCommand, codexTaskCommand, mcpEntry, streamJ
 import { claudeEvents, codexEvents, type TraceEvent } from '../trace';
 import type { CliStatus } from '../detect';
 import type { AgentTrace } from './agent-trace';
+import { CallRecorder, notesBlock, type CallRec } from './learn';
 
 export const VOICE_PROMPT = [
   'You are the voice assistant for clawdcursor, a desktop-automation MCP server.',
@@ -28,7 +29,8 @@ export const VOICE_PROMPT = [
   'Keep the final reply to one or two short sentences. Lead with the result, what you saw or verified ("Sent \'hello\' to Dana."), and only then anything else; never lead with a side note, and never say what you meant to do.',
 ].join(' ');
 
-export interface AgentReply { ok: boolean; text: string; /** The request was aborted (not a failure to report). */ stopped?: boolean }
+export interface AgentReply { ok: boolean; text: string; /** The request was aborted (not a failure to report). */ stopped?: boolean;
+  /** The tool calls of the run, in order, each with its result and duration (only when there were any). */ calls?: CallRec[] }
 export interface VoiceAgent {
   /** One request at a time (the session guarantees it). Never rejects: a failure is a reply with ok=false. */
   send(text: string): Promise<AgentReply>;
@@ -54,6 +56,8 @@ export const ROTATE_AFTER_MS = 10 * 60_000;
 export interface AgentOptions { cli: CliStatus & { exe: string }; node: string; coreEntry: string; model?: string; spawn?: Spawn; now?: () => number;
   /** The opt-in run trace (agent-trace.ts). */
   trace?: AgentTrace;
+  /** The saved lessons that fit a request (learn.ts); `skip` are the ones this conversation was already given. Never screen text: the agent's own words from earlier runs. */
+  notes?: (request: string, skip: ReadonlySet<string>) => string[];
   /** Realtime's shared server (bridge.ts): the agent connects to it instead of starting a clawdcursor of its own; `runId` is the one that server runs under. */
   server?: McpHttp & { runId: string } }
 
@@ -84,8 +88,11 @@ export class ClaudeVoiceAgent implements VoiceAgent {
   private lastText = '';
   private stderr = '';
   private readonly spawn: Spawn;
+  private readonly rec: CallRecorder;
+  /** The lessons this conversation has been given: each once (a new process is a new conversation). */
+  private sentNotes = new Set<string>();
 
-  constructor(private readonly o: AgentOptions) { this.spawn = o.spawn ?? start; this.runId = o.server?.runId ?? `voice-${Date.now()}`; }
+  constructor(private readonly o: AgentOptions) { this.spawn = o.spawn ?? start; this.runId = o.server?.runId ?? `voice-${Date.now()}`; this.rec = new CallRecorder(o.now); }
 
 
   private launch(): ChildProcess {
@@ -113,6 +120,7 @@ export class ClaudeVoiceAgent implements VoiceAgent {
   }
 
   private onEvent(ev: TraceEvent): void {
+    this.rec.feed(ev);
     if (ev.kind === 'start' && ev.server !== 'pending') this.warmed(ev.server === 'connected' ? { ok: true } : { ok: false, note: `the clawdcursor MCP server did not connect (${ev.server})` });
     if (ev.kind === 'text') this.lastText = ev.text;
     if (ev.kind === 'final') {
@@ -120,7 +128,8 @@ export class ClaudeVoiceAgent implements VoiceAgent {
       this.lastText = '';
       const p = this.pending; this.pending = null;
       this.lastDoneAt = (this.o.now ?? Date.now)();
-      p?.({ ok: ev.error !== true, text });
+      const calls = this.rec.calls(); this.rec.reset();
+      p?.({ ok: ev.error !== true, text, ...(calls.length ? { calls } : {}) });
     }
   }
 
@@ -161,11 +170,16 @@ export class ClaudeVoiceAgent implements VoiceAgent {
 
   send(text: string): Promise<AgentReply> {
     if (this.child && !this.pending && this.lastDoneAt !== null && (this.o.now ?? Date.now)() - this.lastDoneAt > ROTATE_AFTER_MS) this.rotate();
-    this.o.trace?.request(text);
+    if (!this.child) this.sentNotes.clear();
+    const notes = this.o.notes?.(text, this.sentNotes) ?? [];
+    for (const n of notes) this.sentNotes.add(n);
+    const body = notesBlock(notes) + text;
+    this.o.trace?.request(body);
+    this.rec.reset();
     const reply = new Promise<AgentReply>(resolve => {
       this.child ??= this.launch();
       this.pending = resolve;
-      this.child.stdin!.write(streamJsonUser(text));
+      this.child.stdin!.write(streamJsonUser(body));
     });
     return this.o.trace ? reply.then(r => { this.o.trace?.end(r.ok, r.text); return r; }) : reply;
   }
@@ -224,22 +238,26 @@ export class CodexVoiceAgent implements VoiceAgent {
 
 
   send(text: string): Promise<AgentReply> {
+    text = notesBlock(this.o.notes?.(text, new Set()) ?? []) + text;   // one run per request: no memory, so every request gets its notes
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawdcursor-voice-'));
     const lastMessagePath = path.join(workDir, 'last-message.txt');
     const entry = this.o.server ?? mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: this.runId });
     const c = codexVoiceCommand({ exe: this.o.cli.exe, model: this.o.model, entry, workDir, lastMessagePath, task: text });
     this.stopped = false;
     this.o.trace?.request(text);
+    const rec = new CallRecorder(this.o.now);
     const reply = new Promise<AgentReply>(resolve => {
       let rest = '', lastText = '', lastError = '', stderr = '';
       const done = (r: AgentReply) => {
         this.child = null;
         removeDir(workDir);
-        resolve(this.stopped ? { ok: false, text: 'stopped', stopped: true } : r);
+        const calls = rec.calls();
+        resolve(this.stopped ? { ok: false, text: 'stopped', stopped: true } : { ...r, ...(calls.length ? { calls } : {}) });
       };
       const onLine = (line: string) => {
         this.o.trace?.line(line);
         for (const ev of codexEvents(line)) {
+          rec.feed(ev);
           if (ev.kind === 'text') lastText = ev.text;
           if (ev.kind === 'error') lastError = ev.text;
         }

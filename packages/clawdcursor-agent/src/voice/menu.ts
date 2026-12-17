@@ -41,6 +41,8 @@ export interface MenuState {
   mics: MicInfo[];
   /** The microphone chosen by name; the system default when unset. */
   mic?: string;
+  /** How many lessons realtime has saved (learn.ts); the row is left out when it is not known. */
+  lessons?: number;
 }
 
 /** Most capable first (the owner's ranking), with a word on each. */
@@ -113,6 +115,7 @@ export function buildMenu(s: MenuState): Menu {
     { id: 'wake:toggle', label: 'Wake word "hey realtime"', ...(s.wakeOn ? { checked: true } : {}), ...(!s.wakeCan ? { disabled: true, ...(s.wakeTooSlow ? { hint: 'PC too slow' } : {}) } : {}) },
     { id: 'mic', label: 'Microphone', children: micRows(s) },
     { id: 'hotkey:change', label: 'Change hotkey…', hint: cut(s.hotkey, 30) },
+    ...(s.lessons !== undefined ? [{ id: 'lessons:open', label: `Lessons (${s.lessons})` }] : []),
     { line: true },
     s.held ? { id: 'resume', label: 'Resume' } : { id: 'pause', label: 'Pause' },
     { id: 'stop', label: 'Stop' },

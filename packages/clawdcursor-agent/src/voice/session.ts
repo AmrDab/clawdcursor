@@ -17,6 +17,7 @@ import type { HotkeyEvent } from './hotkey';
 import { describeAnswer, isInstruction, isLoneWord, matchCard, matchWake, startsMedia, stripWake } from './gate';
 import { matchInstant, matchMedia, type InstantCommand } from './instant';
 import type { CardInfo, Link, PillState } from './link';
+import { isCorrection, troubleOf, type RunRecord } from './learn';
 import { Thread } from './thread';
 import { SCORE } from './certainty';
 import { runInstant, type ToolCaller } from './instant-runner';
@@ -149,6 +150,8 @@ export interface SessionDeps {
   turnMaxMs?: number;
   micRetryMs?: number[];
   idleMs?: number;
+  /** Learning from troubled runs (learn.ts): the review call, where the run and its lesson are kept, and the menu's Lessons row. */
+  learn?: { count(): number; open(): void; save(run: RunRecord, lesson: string | null): void; review(run: RunRecord): { done: Promise<string | null>; cancel(): void } };
   followMs?: number;
   joinMs?: number;
   postRollMs?: number;
@@ -195,6 +198,10 @@ export class VoiceSession {
   private resuming: Promise<boolean> | null = null;
   /** A short hands-free request held back for the rest of the sentence (see holdShort). */
   private joining: { text: string; endedAt?: number; timer: ReturnType<typeof setTimeout>; since: number } | null = null;
+  /** The last agent run, for a correction that comes after it; and the troubled run waiting for its review, and the review under way. */
+  private lastRun: { rec: RunRecord; doneAt: number; settled: boolean } | null = null;
+  private reviewDue: { rec: RunRecord; doneAt: number; settled: boolean }[] = [];
+  private reviewing: { run: { rec: RunRecord; doneAt: number; settled: boolean }; cancel(): void } | null = null;
   private addressed = false;                         // a tap or a wake just now: the next hands-free utterance is for realtime, whatever it says
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private lastDoneAt = 0;
@@ -563,6 +570,7 @@ export class VoiceSession {
   }
 
   private submit(text: string): void {
+    this.noteCorrection(text);
     if (this.resumeNeeded && this.d.stopInForce && !this.d.stopInForce()) this.resumeNeeded = false;   // lifted by someone else already
     if (!this.resumeNeeded || !this.d.resume) { this.submitNow(text); return; }
     // The stop halts every clawdcursor process, other agents included, so it is lifted only now that the person asks for something.
@@ -584,6 +592,7 @@ export class VoiceSession {
   }
 
   private enqueue(text: string): void {
+    this.dropReview();   // a new request always goes first
     if (this.running) { this.queue.push(text); this.d.out('queued'); return; }
     void this.run(text);
   }
@@ -620,7 +629,7 @@ export class VoiceSession {
         next = this.queue.shift();
         continue;
       }
-      if (direct === 'done') { next = this.queue.shift(); continue; }
+      if (direct === 'done') { this.lastRun = null; next = this.queue.shift(); continue; }
       this.thread?.add('ack', 'On it.');
       this.d.certainty?.reset();
       const asked = next;
@@ -642,14 +651,73 @@ export class VoiceSession {
         this.thread?.add('done', `${wholeReply(reply.text)}${reply.ok && this.sure() ? ` (${this.sure()})` : ''}`);
       } else this.thread?.add('ack', 'Stopped.');
       this.lastDoneAt = this.clock();
+      this.noteRun(asked, this.clock() - submitted, reply, tooLong);
       if (!reply.stopped && startsMedia(asked)) this.goDormant('media is playing');
       next = this.queue.shift();
     }
     this.running = false;
+    this.startReview();
     // A request from the held hotkey leaves hands-free as it was (dormant, when the wake word is on); one in hands-free
     // keeps listening for a follow-up, then goes dormant when the idle time is up.
     this.armIdle();
     this.showPill();
+  }
+
+  // ── learning from troubled runs (learn.ts) ──
+
+  /** The run just finished: kept for a correction, and due for review when it was troubled. A Stop alone is not trouble. */
+  private noteRun(request: string, ms: number, reply: { stopped?: boolean; calls?: RunRecord['calls'] }, tooLong: boolean): void {
+    if (!this.d.learn) return;
+    if (reply.stopped && !tooLong) { this.lastRun = null; return; }
+    const run = { rec: { request, ms, calls: reply.calls ?? [] }, doneAt: this.clock(), settled: false };
+    this.lastRun = run;
+    if (troubleOf(run.rec).length) this.makeDue(run);
+  }
+
+  private makeDue(run: { rec: RunRecord; doneAt: number; settled: boolean }): void {
+    if (!this.reviewDue.includes(run)) this.reviewDue.push(run);
+  }
+
+  /** The person's next request, soon after a run, is a correction ("no", "that's wrong"): that run was troubled. */
+  private noteCorrection(text: string): void {
+    const r = this.lastRun;
+    if (!this.d.learn || !r || r.settled || r.rec.correction || this.clock() - r.doneAt >= (this.d.followMs ?? FOLLOW_MS) || !isCorrection(text)) return;
+    r.rec.correction = text;
+    if (this.reviewing?.run !== r) this.makeDue(r);
+  }
+
+  /** The troubled run is recorded, with its lesson or without one. Once. */
+  private settle(run: { rec: RunRecord; settled: boolean }, lesson: string | null): void {
+    if (run.settled) return;
+    run.settled = true;
+    try { this.d.learn?.save(run.rec, lesson); } catch { /* a record must never matter */ }
+    this.refreshMenu();
+  }
+
+  /** After the run is shown and nothing else is waiting: the one review call. */
+  private startReview(): void {
+    if (!this.d.learn || this.closed || this.running || this.queue.length) return;
+    const run = this.reviewDue.shift();
+    if (!run) return;
+    let h: { done: Promise<string | null>; cancel(): void };
+    try { h = this.d.learn.review(run.rec); } catch { this.settle(run, null); return; }
+    this.reviewing = { run, cancel: h.cancel };
+    void h.done.then(s => s, () => null).then(s => {
+      if (this.reviewing?.run !== run) return;   // dropped meanwhile: already recorded
+      this.reviewing = null;
+      if (s && !this.closed) { this.d.out(`Note to self: ${s}`); this.thread?.add('ack', s); }
+      this.settle(run, s);
+      this.startReview();
+    });
+  }
+
+  /** A request came while the review was running: the review is dropped, the run is still recorded. */
+  private dropReview(): void {
+    const r = this.reviewing;
+    if (!r) return;
+    this.reviewing = null;
+    r.cancel();
+    this.settle(r.run, null);
   }
 
   /**
@@ -994,6 +1062,7 @@ export class VoiceSession {
     const menu = buildMenu({
       mode: this.state, working: this.running ? this.step ?? '' : null, card: !!this.card, held: this.held, micLost: this.micGone,
       keyCapture: this.keyCapture !== null,
+      ...(this.d.learn ? { lessons: this.d.learn.count() } : {}),
       agent: this.agentKind, model: this.modelName, avail: this.avail,
       wakeOn: this.wakes(), wakeCan: !!this.wakeCheckP && !this.wakeOff, wakeTooSlow: this.wakeOff,
       speech, speechCurrent: (this.d.menu?.speech?.current ?? ''), speechBusy: this.speechBusy ?? sp?.busy?.() ?? null,
@@ -1016,6 +1085,7 @@ export class VoiceSession {
     else if (id === 'wake:toggle') this.toggleWake();
     else if (kind === 'mic' && a) this.chooseMic(Number(a));
     else if (id === 'hotkey:change') this.changeHotkey();
+    else if (id === 'lessons:open') this.d.learn?.open();
     else if (kind === 'speech' && a) this.chooseSpeech(a);
     else if (kind === 'speech-get' && a) void this.downloadSpeech(a);
     else if (id === 'fix:mic') { if (this.micGone) { if (this.micRetry) { clearTimeout(this.micRetry); this.micRetry = null; } this.retryMic(0, true); } }
@@ -1173,6 +1243,8 @@ export class VoiceSession {
     this.endKeyCapture();
     safely(() => this.mic?.stop()); this.mic = null;
     safely(() => this.d.hook.stop());
+    this.dropReview();
+    for (const r of this.reviewDue.splice(0)) this.settle(r, null);
     if (this.joining) { clearTimeout(this.joining.timer); this.joining = null; }
     this.queue = [];
     this.state = 'idle';
