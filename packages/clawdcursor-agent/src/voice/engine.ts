@@ -90,12 +90,17 @@ export function createHook(req: Requirer, hotkeySpec: string, platform: string =
  * runs first (the one that did cut good speech to nothing in the first live test). Silence comes back as ''.
  */
 /**
- * Decoder threads: every core but one, at most 4, at least 1. Measured on a 22-core PC (decode of 2 / 3.4 / 6 s of audio):
- * more than 4 threads was never faster than 2-4 and often slower (contention with the agent and a hybrid CPU), so the cap is 4.
+ * Decoder threads: TWO by default (CLAWD_VOICE_THREADS sets 1 to 4). ONNX Runtime's extra threads spin-wait between operations,
+ * and realtime decodes while dormant (the wake word), so more threads cost far more CPU than they save time: measured on a
+ * 22-core PC, a 8 s command took 2.3 s on one thread and 1.1 s on two or four, and the guarded wake check used about 12% of a
+ * core on one thread, 26% on two, 67% on four. Two is the fast-replies choice (the owner's). Greedy decoding always: hotwords
+ * (beam search) were measured and are not worth the cost.
  */
-export function recognizerThreads(cores: number = os.availableParallelism()): number {
-  return Math.max(1, Math.min(4, cores - 1));
+export function recognizerThreads(cores: number = os.availableParallelism(), env: NodeJS.ProcessEnv = process.env): number {
+  const asked = Number(env.CLAWD_VOICE_THREADS);
+  return Number.isInteger(asked) && asked >= 1 ? Math.min(asked, 4, Math.max(1, cores - 1)) : Math.min(2, Math.max(1, cores - 1));
 }
+
 
 /**
  * Load the speech model without blocking the event loop (the hotkey, the microphone and the pill stay live while it loads).

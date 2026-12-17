@@ -31,8 +31,11 @@ export const POSTROLL_MS = 250;
 export const TAP_MS = 300;
 /** Hands-free: nothing said to realtime for this long, and it goes dormant. */
 export const IDLE_MS = 20_000;
-/** Dormant: the first this much of each utterance is what is checked for the wake phrase. */
-export const WAKE_HEAD_SECONDS = 2.5;
+/** Dormant: the first this much of each utterance is what is checked for the wake phrase ("hey realtime" takes about a second). */
+export const WAKE_HEAD_SECONDS = 2;
+/** ... at most one such check this often, only for speech that follows this much quiet (a call starts after a pause; running talk does not), and only for speech of MIN_UTTERANCE_SECONDS or more. */
+export const WAKE_MIN_GAP_MS = 3000;
+export const WAKE_QUIET_MS = 400;
 /** One agent turn may take this long; then it is stopped and the person is told. */
 export const TURN_MAX_MS = 10 * 60_000;
 /** ...and a short remark within this long of the last answer may be about it. */
@@ -265,13 +268,19 @@ export class VoiceSession {
   // ── the wake word, heard by the speech model: each utterance while dormant is cut at a pause, as hands-free does ──
 
   private dz = freshUtterance();
+  private dzQuiet = 0;                              // quiet heard since the last speech, in samples
+  private dzAfterQuiet = false;                    // the utterance now being cut began after WAKE_QUIET_MS of quiet
+  private lastWakeDecodeAt = -Infinity;
   private wakeBusy = false;                          // one wake decode at a time: speech that comes meanwhile is dropped, unheard
 
-  private rewake(): void { this.dz = freshUtterance(); }
+  private rewake(): void { this.dz = freshUtterance(); this.dzQuiet = Math.round(WAKE_QUIET_MS / 1000 * SAMPLE_RATE); this.dzAfterQuiet = true; }
 
   private dormantAudio(c: Float32Array): void {
     if (!this.wakeReady || this.wakeBusy) return;   // no work until the machine is known to afford it, nor while one is being decoded
+    const was = this.dz.speaking;
     this.feedUtterance(this.dz, c, () => this.endDormant());
+    if (!was && this.dz.speaking) { this.dzAfterQuiet = this.dzQuiet >= WAKE_QUIET_MS / 1000 * SAMPLE_RATE; this.dzQuiet = 0; }
+    else if (!this.dz.speaking) this.dzQuiet += c.length;
   }
 
   /** An utterance heard while dormant: its first 2.5 s are decoded; only if that starts with the phrase is the rest looked at. Nothing is kept or logged unless CLAWD_WAKE_TRACE is on. */
@@ -282,8 +291,11 @@ export class VoiceSession {
     const audio = new Float32Array(keep);
     let at = 0;
     for (const c of h.chunks) { if (at >= keep) break; const part = c.length > keep - at ? c.subarray(0, keep - at) : c; audio.set(part, at); at += part.length; }
+    const afterQuiet = this.dzAfterQuiet;
     this.rewake();
-    if (spoken < MIN_UTTERANCE_SECONDS * SAMPLE_RATE) return;
+    this.dzQuiet = h.silent;   // the pause that ended this utterance is quiet before the next
+    if (spoken < MIN_UTTERANCE_SECONDS * SAMPLE_RATE || !afterQuiet || this.clock() - this.lastWakeDecodeAt < WAKE_MIN_GAP_MS) return;
+    this.lastWakeDecodeAt = this.clock();
     const trace = (what: string) => { try { this.d.wakeTrace?.(`${new Date(this.clock()).toISOString()} ${what}`); } catch { /* a trace must never matter */ } };
     const ended = this.clock();
     this.wakeBusy = true;
