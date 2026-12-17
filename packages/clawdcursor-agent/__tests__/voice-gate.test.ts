@@ -75,7 +75,9 @@ describe('matchCard', () => {
     expect(matchCard('Yes, go ahead.', card())).toEqual({ resume: true });
     expect(matchCard('yes', card(['Yes, send it', "No, don't"]))).toEqual({ choice: 0 });
     expect(matchCard('yes please', card(["Don't send", 'Send it now']))).toEqual({ choice: 1 });
-    expect(matchCard('okay', card(['Keep both', 'Replace']))).toEqual({ choice: 0 });
+    expect(matchCard('yeah', card(['Keep both', 'Replace']))).toEqual({ choice: 0 });
+    expect(matchCard('do it', card())).toEqual({ resume: true });
+    expect(matchCard('approve', card())).toEqual({ resume: true });
   });
   it('"no" declines: ends a plain card, picks the negative choice', () => {
     expect(matchCard('no', card())).toEqual({ end: true });
@@ -97,11 +99,21 @@ describe('matchCard', () => {
     expect(matchCard('Adele', c)).toBeNull();
     expect(matchCard('banana', c)).toBeNull();
   });
-  it('a card with a text box takes anything else as the reply', () => {
-    expect(matchCard('call it quarterly report', card(undefined, true))).toEqual({ reply: 'call it quarterly report' });
-    expect(matchCard('banana', card(['A one', 'B two'], true))).toEqual({ reply: 'banana' });
+  it('a card with a text box takes a reply only while the hotkey is held', () => {
+    const c = card(undefined, true);
+    expect(matchCard('call it quarterly report', c, true)).toEqual({ reply: 'call it quarterly report' });
+    expect(matchCard('call it quarterly report', c)).toBeNull();
+    expect(matchCard('banana', card(['A one', 'B two'], true), true)).toEqual({ reply: 'banana' });
+    expect(matchCard('yes', c)).toEqual({ resume: true });       // a short clear answer needs no hold
     expect(matchCard('banana', card())).toBeNull();
     expect(matchCard('', card())).toBeNull();
+  });
+  it('loose words and long speech never answer', () => {
+    for (const t of ['okay', 'right', 'fine', 'good', 'done', 'go', 'sure', 'for', 'do', 'sounds good', 'yes I think so but let me check first', 'and then he said yes to the whole thing', 'that is correct', 'continue']) {
+      expect(matchCard(t, card(['Yes, send it', "No, don't"])), t).toBeNull();
+      expect(matchCard(t, card()), t).toBeNull();
+    }
+    expect(matchCard('no no no no no', card())).toBeNull();      // five words
   });
 });
 

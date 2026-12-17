@@ -124,6 +124,7 @@ export class VoiceSession {
   private cardFromDormant = false;                  // the card woke it from dormant: back to dormant when it ends
   private cardForced = false;                         // hands-free was started only to hear this card's answer
   private cardWrong = false;
+  private cardHinted = false;
   private resumeNeeded = false;                    // the pill's Stop is still in force: the next request gives control back first
   private resuming: Promise<boolean> | null = null;
   private addressed = false;                         // a tap or a wake just now: the next hands-free utterance is for realtime, whatever it says
@@ -315,7 +316,7 @@ export class VoiceSession {
     if (woke.woke && source === 'hf' && this.state === 'dormant') this.wakeUp();
     if (!text) { if (woke.woke) this.thread?.add('ack', 'Listening.'); this.showPill(); return; }
     if (isStopWord(text)) { this.abortAll('Stopped.'); return; }
-    if (this.card) { this.answerCard(text); return; }
+    if (this.card) { this.answerCard(text, source === 'ptt'); return; }
     const addressed = source === 'hf' && this.addressed;
     if (source === 'hf') this.addressed = false;   // for this one utterance only
     if (source === 'hf' && !woke.woke && !addressed && !isInstruction(text, { followUp: this.running || this.clock() - this.lastDoneAt < (this.d.followMs ?? FOLLOW_MS) })) {
@@ -597,7 +598,7 @@ export class VoiceSession {
 
   private cardUp(c: CardInfo): void {
     if (this.closed) return;
-    this.card = c; this.cardWrong = false;
+    this.card = c; this.cardWrong = false; this.cardHinted = false;
     this.d.out(`Question: ${c.message}${c.choices ? `  [${c.choices.join(' / ')}]` : ''}  (say your answer)`);
     // Hands-free is started just for the answer (and ended after it) when it was not on.
     if (this.state === 'idle') { this.cardForced = true; this.startListening(true); }
@@ -617,11 +618,13 @@ export class VoiceSession {
     this.showPill();
   }
 
-  private answerCard(text: string): void {
+  private answerCard(text: string, held: boolean): void {
     const card = this.card!;
-    const a = matchCard(text, card);
+    const a = matchCard(text, card, held);
     if (!a) {
-      if (!this.cardWrong) { this.cardWrong = true; this.d.out('I did not catch which: say the number or the name.'); }
+      // A text box is answered by dictating while the hotkey is held; anything else is only said once what to say.
+      if (card.input && !held) { if (!this.cardHinted) { this.cardHinted = true; this.d.out(`Hold ${this.key()} to dictate your reply.`); } return; }
+      if (!this.cardWrong) { this.cardWrong = true; this.d.out('I did not catch which: say yes, no, the number or the name.'); }
       return;
     }
     this.card = null;

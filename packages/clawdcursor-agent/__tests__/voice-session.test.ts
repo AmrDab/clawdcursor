@@ -1253,3 +1253,33 @@ describe('a stop already lifted by someone else does not brick realtime', () => 
     expect(h.agent.sent).toEqual(['write a poem']);
   });
 });
+
+describe('voice answers: short and clear only', () => {
+  const input: CardInfo = { id: 8, message: 'Name the file?', input: true };
+  it('a typed reply needs the hotkey held; otherwise one line says to hold it, once', async () => {
+    const h = hands({ transcripts: ['quarterly report', 'quarterly report again'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    h.link.onCard!(input);
+    await h.say(); await h.say();
+    expect(h.link.answers).toEqual([]);
+    expect(h.lines.filter(l => /^Hold the hotkey to dictate your reply\.$/.test(l))).toHaveLength(1);
+    expect(h.agent.sent).toEqual([]);
+  });
+  it('held, a reply of any length counts', async () => {
+    const h = hands({ transcripts: ['call it the quarterly report for the board'] });
+    h.session.start();
+    h.link.onCard!(input);
+    h.session.onKey('down'); h.advance(1000); h.mics.at(-1)!.onChunk!(loud(1)); h.session.onKey('up');
+    await tick(); await tick();
+    expect(h.link.answers).toEqual([[8, { reply: 'call it the quarterly report for the board' }]]);
+  });
+  it('background speech with a yes in it does not approve', async () => {
+    const h = hands({ transcripts: ['yes I think we should go to the cinema tonight'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    h.link.onCard!({ id: 9, message: 'Send it?', choices: ['Yes, send it', "No, don't"] });
+    await h.say();
+    expect(h.link.answers).toEqual([]);
+  });
+});
