@@ -5,10 +5,11 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { attachRealtimeLink, handleRealtimeNotification, realtimeToken, type RealtimeTarget } from '../core/realtime-link';
 import { pauseGate } from '../core/pause-gate';
+import { controlBanner, sanitizeMenu } from '../core/banner';
 
 const TOKEN = 'a'.repeat(64);
 const target = () => {
-  const t = { mic: vi.fn(), level: vi.fn(), lines: vi.fn(), answer: vi.fn(() => true) };
+  const t = { mic: vi.fn(), level: vi.fn(), lines: vi.fn(), menu: vi.fn(), answer: vi.fn(() => true) };
   return t as RealtimeTarget & typeof t;
 };
 const note = (method: string, params: Record<string, unknown> = {}, ...token: unknown[]) => ({ method: `realtime/${method}`, params: { token: token.length ? token[0] : TOKEN, ...params } });
@@ -56,6 +57,48 @@ describe('handleRealtimeNotification', () => {
     expect(handleRealtimeNotification(note('answer', { id: 'x', resume: true }), TOKEN, t)).toBe(false);
     expect(handleRealtimeNotification(note('answer', { id: 1 }), TOKEN, t)).toBe(false);
     expect(t.answer).not.toHaveBeenCalled();
+  });
+});
+
+describe('the pill menu', () => {
+  const menu = { title: 'clawdcursor realtime', state: 'Ready', kind: 'ok', items: [
+    { id: 'model', label: 'Model', hint: 'Opus 5.5', children: [{ id: 'model:claude:opus', label: 'Opus 5.5', checked: true }, { id: 'model:codex:default', label: 'Codex default', disabled: true, hint: 'not installed' }] },
+    { line: true }, { id: 'stop', label: 'Stop' }] };
+  it('realtime/menu goes to the pill with a valid token only, and only when it carries a menu', () => {
+    const t = target();
+    expect(handleRealtimeNotification(note('menu', { menu }), TOKEN, t)).toBe(true);
+    expect(handleRealtimeNotification(note('menu', { menu }, 'wrong'), TOKEN, t)).toBe(false);
+    expect(handleRealtimeNotification(note('menu', {}), TOKEN, t)).toBe(false);
+    expect(handleRealtimeNotification(note('menu', { menu: 'x' }), TOKEN, t)).toBe(false);
+    expect(t.menu).toHaveBeenCalledTimes(1);
+  });
+  it('sanitizeMenu keeps a good menu, cuts long text, and lists the ids the pill may answer with (not rows that have children)', () => {
+    const m = sanitizeMenu({ ...menu, state: 'x'.repeat(100) })!;
+    expect(m.menu.state).toHaveLength(60);
+    expect([...m.ids].sort()).toEqual(['model:claude:opus', 'model:codex:default', 'stop']);
+    expect(m.menu.items[1]).toEqual({ line: true });
+  });
+  it('sanitizeMenu drops anything malformed: a bad id, no label, a second level, a wrong kind, too many rows', () => {
+    const bad = (items: unknown, over: Record<string, unknown> = {}) => sanitizeMenu({ ...menu, items, ...over });
+    expect(bad([{ id: 'Bad Id', label: 'x' }])).toBeNull();
+    expect(bad([{ id: 'a'.repeat(81), label: 'x' }])).toBeNull();
+    expect(bad([{ id: 'a' }])).toBeNull();
+    expect(bad([{ id: 'a', label: 'x', children: [{ id: 'b', label: 'y', children: [{ id: 'c', label: 'z' }] }] }])).toBeNull();
+    expect(bad([{ id: 'a', label: 'x' }], { kind: 'loud' })).toBeNull();
+    expect(bad(Array.from({ length: 31 }, (_, i) => ({ id: `r${i}`, label: 'x' })))).toBeNull();
+    expect(sanitizeMenu(null)).toBeNull();
+    expect(sanitizeMenu({ ...menu, title: '' })).toBeNull();
+  });
+  it('a row chosen on the pill reaches realtime as realtime/choose; an id that was not in the last menu, or is malformed, is dropped', async () => {
+    const sent: { method: string; params: Record<string, unknown> }[] = [];
+    const s = { server: { fallbackNotificationHandler: undefined as undefined | ((n: { method: string; params?: unknown }) => Promise<void>), notification: async (n: { method: string; params?: Record<string, unknown> }) => { sent.push({ method: n.method, params: n.params ?? {} }); } } };
+    attachRealtimeLink(s, { CLAWDCURSOR_RUN_ID: 'r1', CLAWDCURSOR_RT_TOKEN: TOKEN }, target());
+    const b = controlBanner as unknown as { rtMenuIds: Set<string>; menuChoice(id: string): void };
+    b.rtMenuIds = new Set(['stop', 'model:claude:opus']);
+    for (const id of ['stop', 'quit', 'STOP', 'stop; rm', '', 'x'.repeat(81), 'model:claude:opus']) b.menuChoice(id);
+    await new Promise(r => setTimeout(r, 5));
+    expect(sent.filter(n => n.method === 'realtime/choose').map(n => n.params)).toEqual([{ token: TOKEN, id: 'stop' }, { token: TOKEN, id: 'model:claude:opus' }]);
+    controlBanner.__resetForTests();
   });
 });
 

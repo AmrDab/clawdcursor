@@ -8,10 +8,12 @@
  * or MCP config). A message must carry that token; anything else is dropped. The agent reaches this server through
  * realtime's HTTP bridge, which relays tool calls only (never notifications), so it cannot send these.
  *
+ *                      realtime/menu   {token, menu}                  the pill's right-click menu (banner.ts sanitizes it)
  *   realtime -> core   realtime/pill   {token, state}                 idle | listening | transcribing | working | dormant
  *                      realtime/level  {token, v}                     0..1
  *                      realtime/lines  {token, lines: [{t, d}]}       the thread under the pill
  *                      realtime/answer {token, id, choice?|reply?|resume?|end?}   the person's voice answer to a card
+ *   core -> realtime   realtime/choose {token, id}                    a row of that menu was chosen on the pill
  *   core -> realtime   realtime/card   {token, id, message, choices?, input?}  a card went up
  *                      realtime/cardEnd {token, id}                   ...and came down
  *                      realtime/step   {token, text}                  what clawdcursor is doing now ("Typing in Edge")
@@ -30,6 +32,7 @@ export interface RealtimeTarget {
   mic(state: string): void;
   level(v: number): void;
   lines(lines: { t: string; d?: boolean }[]): void;
+  menu(menu: unknown): void;
   /** The card with this id (the one pending now) answered by the person's voice; false when it is gone or the answer is unusable. */
   answer(id: number, a: { choice?: number; reply?: string; resume?: boolean; end?: boolean }): boolean;
 }
@@ -60,6 +63,7 @@ export function handleRealtimeNotification(n: { method?: unknown; params?: unkno
       target.lines(lines.map(l => ({ t: l.t, d: l.d === true })));
       return true;
     }
+    case 'menu': if (!p.menu || typeof p.menu !== 'object') return false; target.menu(p.menu); return true;
     case 'answer': {
       if (!Number.isInteger(p.id)) return false;
       const a: { choice?: number; reply?: string; resume?: boolean; end?: boolean } = {};
@@ -79,6 +83,7 @@ export const bannerTarget: RealtimeTarget = {
   mic: s => controlBanner.realtimeMic(s),
   level: v => controlBanner.realtimeLevel(v),
   lines: l => controlBanner.realtimeLines(l),
+  menu: m => { controlBanner.realtimeMenu(m); },
   answer(id, a) {
     if (pauseGate.current()?.id !== id) return false;
     const r = a.choice !== undefined ? pauseGate.answer('choice', 'user', undefined, a.choice)
@@ -111,5 +116,6 @@ export function attachRealtimeLink(mcp: NotifyingServer, env: NodeJS.ProcessEnv 
     } else tell('cardEnd', { id: e.id });
   });
   controlBanner.onActivity(text => tell('step', { text }));
+  controlBanner.onMenuChoice(id => tell('choose', { id }));
   return true;
 }
