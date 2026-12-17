@@ -11,7 +11,10 @@
 #   - Parent spawns:  powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File banner.ps1
 #   - Stop, or a DOUBLE-CLICK anywhere on the banner → prints "BANNER_STOP" on
 #     stdout and exits; the parent stops control (src/core/control.ts stopControl)
-#     until the user gives it back.
+#     until the user gives it back. In realtime (after the first MIC line) it is different: Stop prints
+#     BANNER_STOP and the pill STAYS UP (the work stops, the pill is realtime's interface), and a double-click is
+#     never a stop: on a line of the thread, or on the activity text, it copies that text to the clipboard (the line
+#     shows "Copied" for a moment); anywhere else it does nothing.
 #   - Parent kills this process to hide the banner.
 #   - stdin: "HIDE <ms>" steps aside for an agent's click; "ACTIVITY <text>" replaces
 #     the activity text (the first one comes in CLAWD_BANNER_ACTIVITY); "HELD ON" / "HELD OFF"
@@ -28,7 +31,8 @@
 #     (BANNER_RESUME) / Something else / End task (BANNER_END). The click prints
 #     that line on stdout and exits. "Something else" opens a text box (the pill
 #     takes the keyboard only then, on the user's click); Enter / Send prints
-#     BANNER_REPLY <base64 of the UTF-8 text> and exits. No double-click stop here. A short system sound plays
+#     BANNER_REPLY <base64 of the UTF-8 text> and exits. No double-click stop here; a double-click on the message
+#     copies it. A short system sound plays
 #     when it appears (off with CLAWD_PAUSE_SOUND=0).
 #     The card: CLAWD_BANNER_CHOICES (JSON array of 2-6 strings) adds one button per option, printing
 #     BANNER_CHOICE <index> (only the index; the parent maps it to the text). CLAWD_BANNER_INPUT (JSON
@@ -1163,6 +1167,28 @@ function Send-Line([string]$line) {
     $form.Close()
 }
 
+# Copy on double-click: $text goes to the clipboard and $ctl (a control whose Text shows it, or $null for the activity text)
+# says "Copied" for 1.2 s, then its own text again. SetDataObject retries while another app holds the clipboard, and it never
+# activates the pill. The restore checks the control was not disposed (the thread is rebuilt on every LINES) or changed.
+function Copy-Text([string]$text, $ctl) {
+    $cur = if ($null -eq $ctl) { [string]$script:actText } else { [string]$ctl.Text }
+    if ($text.Length -eq 0 -or $cur -ceq 'Copied' -or $cur -ceq "Couldn't copy") { return }
+    $msg = 'Copied'
+    try { [System.Windows.Forms.Clipboard]::SetDataObject($text, $true, 5, 100) } catch { $msg = "Couldn't copy" }
+    $t = New-Object System.Windows.Forms.Timer
+    $t.Interval = 1200
+    $t.Tag = @{ ctl = $ctl; orig = $cur; msg = $msg }
+    if ($null -eq $ctl) { Set-Activity $msg } else { $ctl.Text = $msg }
+    $t.Add_Tick({
+        param($s, $e)
+        $s.Stop(); $s.Dispose()
+        $d = $s.Tag
+        if ($null -eq $d.ctl) { if ($script:actText -ceq $d.msg) { Set-Activity $d.orig } }
+        elseif (-not $d.ctl.IsDisposed -and $d.ctl.Text -ceq $d.msg) { $d.ctl.Text = $d.orig }
+    })
+    $t.Start()
+}
+
 # ── PAUSED: the user's turn ──────────────────────────────────────────────────
 if ($env:CLAWD_BANNER_MODE -eq 'paused') {
     # The orb, waiting for the user: the library's "listening" state (class Orb).
@@ -1394,6 +1420,7 @@ if ($env:CLAWD_BANNER_MODE -eq 'paused') {
     }
 
     foreach ($c in @($form, $dot, $title, $msg)) { Enable-Drag $c }
+    $msg.Add_MouseDoubleClick({ param($s, $e) if ($e.Button -eq 'Left') { Copy-Text ([string]$s.Text) $s } })
     $form.Add_Shown({ $form.StartStdinCommands() })
     [System.Windows.Forms.Application]::Run($form)
     exit 0
@@ -1635,6 +1662,13 @@ function Set-Thread($json) {
         $l.BackColor = $panel
         $l.Font = New-PxFont $faceText 12.5
         $l.Height = Px 20
+        $l.Add_MouseDoubleClick({
+            param($s, $e)
+            if ($e.Button -ne 'Left') { return }
+            $t = [string]$s.Text
+            if ($t.StartsWith('You:')) { $t = $t.Substring(4).TrimStart() }   # the blue label is drawn, not part of the line
+            Copy-Text $t $s
+        })
         $form.Controls.Add($l)
         Enable-Drag $l
         Enable-Menu $l
@@ -1684,10 +1718,24 @@ $timer.Add_Tick({
 })
 $timer.Start()
 
-$stopHandler = { param($s, $e) if ($e -isnot [System.Windows.Forms.MouseEventArgs] -or $e.Button -eq 'Left') { Send-Line 'BANNER_STOP' } }
+# Realtime (the first MIC line came): Stop only writes the line and the pill stays up, and a double-click is never a stop -
+# it copies the activity text (anywhere else it does nothing). Otherwise both stop and close the pill: the kill switch.
+$stopHandler = {
+    param($s, $e)
+    if ($e -isnot [System.Windows.Forms.MouseEventArgs] -or $e.Button -eq 'Left') {
+        if ($null -ne $script:mic) { [Console]::Out.WriteLine('BANNER_STOP'); [Console]::Out.Flush() }
+        else { Send-Line 'BANNER_STOP' }
+    }
+}
+$doubleClickHandler = {
+    param($s, $e)
+    if ($e.Button -ne 'Left') { return }
+    if ($null -eq $script:mic) { Send-Line 'BANNER_STOP'; return }
+    if ($s -eq $track -or $s -eq $activity) { Copy-Text ([string]$script:actText) $null }
+}
 $stop.Add_Click($stopHandler)
-$form.Add_MouseDoubleClick($stopHandler)
-foreach ($c in @($dot, $status, $brand, $track, $activity, $elapsed)) { $c.Add_MouseDoubleClick($stopHandler) }
+$form.Add_MouseDoubleClick($doubleClickHandler)
+foreach ($c in @($dot, $status, $brand, $track, $activity, $elapsed)) { $c.Add_MouseDoubleClick($doubleClickHandler) }
 
 foreach ($c in @($form, $dot, $status, $brand, $track, $activity, $elapsed, $hair)) { Enable-Drag $c }
 foreach ($c in @($form, $dot, $status, $brand, $track, $activity, $elapsed, $hair, $hold, $listen, $stop)) { Enable-Menu $c }

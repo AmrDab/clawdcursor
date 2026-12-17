@@ -957,6 +957,33 @@ describe('the full-screen glow is the foreground-mode drawer only', () => {
     expect(ps).toContain('$listen.Location = $hold.Location');      // the slot Pause uses
   });
 
+  // Realtime's pill is its interface: Stop stops the work and the pill stays; a double-click copies and never stops.
+  it('the Windows pill in realtime: Stop and a double-click never close it, a double-click copies, and outside realtime both still stop', () => {
+    const ps = read('scripts', 'banner.ps1');
+    const stop = ps.slice(ps.indexOf('$stopHandler = {'), ps.indexOf('$stop.Add_Click($stopHandler)'));
+    const dbl = ps.slice(ps.indexOf('$doubleClickHandler = {'), ps.indexOf('$stop.Add_Click($stopHandler)'));
+    // Stop: in realtime it writes the line and flushes, with no Send-Line (which hides and closes the form).
+    expect(stop).toContain("if ($null -ne $script:mic) { [Console]::Out.WriteLine('BANNER_STOP'); [Console]::Out.Flush() }");
+    expect(stop).toContain("else { Send-Line 'BANNER_STOP' }");
+    // Double-click: only a pill that is not in realtime stops (the kill switch); in realtime it can only copy.
+    expect(dbl).toContain("if ($null -eq $script:mic) { Send-Line 'BANNER_STOP'; return }");
+    expect(dbl.match(/BANNER_STOP/g)).toHaveLength(1);
+    expect(dbl).not.toContain('Console');
+    expect(dbl).toContain('Copy-Text');
+    expect(ps).toContain('$form.Add_MouseDoubleClick($doubleClickHandler)');
+    expect(ps).toContain('$c.Add_MouseDoubleClick($doubleClickHandler)');
+    expect(ps).not.toMatch(/Add_MouseDoubleClick\(\$stopHandler\)/);
+    // Copy: the clipboard call that retries and never takes focus, feedback restored only if the row lives on.
+    expect(ps).toContain('[System.Windows.Forms.Clipboard]::SetDataObject($text, $true, 5, 100)');
+    expect(ps).toContain('-not $d.ctl.IsDisposed');
+    expect(ps).toContain("Couldn't copy");
+    // The thread lines and the paused card's message copy; the "You:" label is not part of the copied text.
+    expect(ps).toMatch(/\$l\.Add_MouseDoubleClick\(\{[\s\S]*?Substring\(4\)[\s\S]*?Copy-Text \$t \$s/);
+    expect(ps).toContain("$msg.Add_MouseDoubleClick({ param($s, $e) if ($e.Button -eq 'Left') { Copy-Text ([string]$s.Text) $s } })");
+    // Send-Line is the only function that closes the form, and neither new handler's realtime path calls it.
+    expect(ps.match(/\$form\.Close\(\)/g)).toHaveLength(1);
+  });
+
   it('the Windows outline is click-through, never activates, and stays out of captures', () => {
     const ps = read('scripts', 'window-outline.ps1');
     for (const style of ['0x00080000', '0x00000020', '0x08000000', '0x00000080']) expect(ps).toContain(style);
