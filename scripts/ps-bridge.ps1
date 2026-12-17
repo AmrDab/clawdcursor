@@ -1398,6 +1398,27 @@ function Cmd-GetForegroundWindow {
     return $fg
 }
 
+# The window in front, by Win32 only (no UIA): handle, pid, process, class, caption, shell / owned / hosted-app flags. The
+# input guard and the per-step checks read this on EVERY input and only need who is in front; get-foreground-window asks
+# UIA for the name, bounds and window pattern, which wait on the app's UI thread (62 ms each while Paint draws, 4 ms idle).
+# GetWindowText on another process's window returns its caption without messaging it. No bounds, no minimized state.
+function Cmd-GetForegroundId {
+    $fgWin = [Win32UIA]::GetForegroundWindow()
+    if ($fgWin -eq [IntPtr]::Zero) { return @{ error = "No foreground window" } }
+    $wpid = 0
+    [void][Win32UIA]::GetWindowThreadProcessId($fgWin, [ref]$wpid)
+    $pName = "unknown"
+    try { $pName = (Get-ProcName $wpid) } catch {}
+    $title = ""; try { Use-LaunchWin; $title = [LaunchWin]::TitleOf($fgWin) } catch {}
+    $cls = ''; try { $cls = [ScreenPM]::ClassOf($fgWin) } catch {}
+    $fg = [ordered]@{ handle=[int]$fgWin; processId=$wpid; processName=$pName; appName=(Get-AppName $wpid $pName); title=$title; className=$cls; success=$true; owned=([ScreenPM]::GetWindow($fgWin, 4) -ne [IntPtr]::Zero) }
+    $ex = 0; try { $ex = [ScreenPM]::GetWindowLong($fgWin, -20) } catch {}
+    if (Test-ShellSurface $cls $pName $ex) { $fg.shell = $true }
+    $hosted = $null; try { $hosted = Get-HostedApp $fgWin $cls ([int]$wpid) } catch {}
+    if ($hosted) { $fg.hostedProcessId = $hosted.processId; $fg.hostedProcessName = $hosted.processName; $fg.hostedAppName = $hosted.appName }
+    return $fg
+}
+
 # The pid's own top-level window from the Win32 z-order, as a UIA element: a normal window before a topmost / tool one.
 # $null when it has none. For a window UIA's desktop children do not list as a Window (a frameless, topmost or tool window
 # can report another control type).
@@ -2842,6 +2863,7 @@ while ($true) {
         $result = switch ($cmd.cmd) {
             "get-screen-context"    { Cmd-GetScreenContext $cmd }
             "get-foreground-window" { Cmd-GetForegroundWindow }
+            "get-foreground-id"       { Cmd-GetForegroundId }
             "get-process-paths"     { Cmd-GetProcessPaths $cmd }
             "find-processes"        { Cmd-FindProcesses $cmd }
             "list-windows"          { Cmd-ListWindows }

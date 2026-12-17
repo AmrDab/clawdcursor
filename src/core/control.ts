@@ -16,6 +16,7 @@
  *    working in. A change right after the agent's own focus-moving input (a click, Return, a shortcut) or focus call is
  *    its own doing; a change after a gap — a wait, a pause between calls — is the user's.
  */
+import { readFront } from '../platform/front-read';
 import { AsyncLocalStorage } from 'async_hooks';
 import { fenceActive, fenceCheck, fenceInput, isFenceRefusal } from './fence';
 import { freshHostedAppOf, isFrameHost } from '../platform/frame-host';
@@ -426,7 +427,8 @@ function resetBinding(): void { resetTarget(); lease = undefined; acted = undefi
 
 const platformForeground = async (): Promise<Foreground | null> => {
   const { getPlatform } = await import('../platform');
-  const w = await (await getPlatform()).getActiveWindow();
+  // Identity only: the guard reads this on every input, and the full read (UIA name, bounds) waits on a busy app's UI thread.
+  const w = await readFront(await getPlatform());
   return w && w.processId ? { processId: w.processId, processName: w.processName || `pid ${w.processId}`, appName: w.appName, title: w.title || undefined, handle: w.handle, guessed: w.guessed, hostedProcessId: w.hostedProcessId, hostedProcessName: w.hostedProcessName, bounds: w.bounds, shell: w.shell, className: w.className, owned: w.owned } : null;
 };
 let readForeground: () => Promise<Foreground | null> = platformForeground;
@@ -449,6 +451,8 @@ export function __useTestDoublesForTests(): void {
 /** The window in front now, a fresh read; null when it cannot be read. */
 export const foregroundNow = (): Promise<Foreground | null> => readForeground().catch(() => null);
 
+/** For tests: the real reader (tests/vitest.setup.ts replaces it with one that reads nothing). */
+export const __platformForegroundForTests = (): Promise<Foreground | null> => platformForeground();
 export function __setForegroundReaderForTests(f: (() => Promise<Foreground | null>) | null, reset = true): void {
   if (f) readForeground = f;
   if (reset) resetBinding();

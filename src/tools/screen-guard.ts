@@ -3,6 +3,7 @@
  * image-space pointer actions, and the windows through the platform adapter. Used by the MCP wrapper and by batch
  * steps, so a batch of clicks read off one screenshot is checked step by step too.
  */
+import { readFront } from '../platform/front-read';
 import type { ToolContext } from './types';
 import { checkImagePointer, recordShot, latestShotGuardsWindows, type ShotWindow } from '../core/screen-binding';
 import { compactCall } from './compact-routes';
@@ -46,7 +47,7 @@ const toShot = (w: { processId?: number; title?: string; handle?: number | strin
   ({ processId: w.processId, title: w.title, ...(w.handle !== undefined ? { handle: w.handle } : {}) });
 
 export async function frontWindow(ctx: ToolContext): Promise<ShotWindow | null> {
-  const w = await bounded(ctx.platform?.getActiveWindow());
+  const w = await bounded(ctx.platform ? readFront(ctx.platform) : undefined);
   return w ? toShot(w as { processId?: number; title?: string; handle?: number | string }) : null;
 }
 

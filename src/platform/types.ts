@@ -273,6 +273,8 @@ export interface PlatformAdapter {
   // ─── WINDOWS ────────────────────────────────────────────────────
   listWindows(): Promise<WindowInfo[]>;
   getActiveWindow(): Promise<WindowInfo | null>;
+  /** Optional, cheaper: who is in front (process, handle, class, caption, flags) with NO bounds or minimized state. For checks that only need identity. */
+  getForegroundIdentity?(): Promise<WindowInfo | null>;
   /**
    * Optional: the window a user SEES at a point, in the space `mouseClick` takes (physical pixels on Windows, points on
    * macOS) — read-only, nothing is raised. Null = unknown or no window: callers treat it as allowed (fail open).
