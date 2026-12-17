@@ -373,3 +373,23 @@ describe('CLAWD_AGENT_TRACE', () => {
     a.close();
   });
 });
+
+describe('each call of a run is stamped, for the review', () => {
+  const line = (o: unknown) => `${JSON.stringify(o)}\n`;
+  it('Claude: the reply carries the calls with their durations and results; a run without calls carries none', async () => {
+    let t = 0;
+    const made: ReturnType<typeof fakeChild>[] = [];
+    const spawn = vi.fn((..._a: unknown[]) => { const f = fakeChild(); made.push(f); return f.child as never; });
+    const a = new ClaudeVoiceAgent({ cli: { ...status('claude'), exe: '/bin/claude' }, node: 'node', coreEntry: '/c/cli.js', spawn: spawn as never, now: () => t });
+    const p = a.send('open paint');
+    await tick();
+    const out = made[0].child.stdout;
+    out.write(line({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'mcp__clawdcursor__window', input: { action: 'open_app', name: 'paint' } }] } }));
+    await tick(); t += 400;
+    out.write(line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', is_error: true, content: [{ type: 'text', text: 'No window (NOT_FOUND)' }] }] } }));
+    await tick();
+    out.write(resultLine('Could not.'));
+    expect(await p).toEqual({ ok: true, text: 'Could not.', calls: [{ tool: 'window', action: 'open_app', ok: false, ms: 400, fail: 'NOT_FOUND' }] });
+    a.close();
+  });
+});
