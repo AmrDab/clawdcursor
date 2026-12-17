@@ -1,5 +1,5 @@
 # Receives clawdcursor's anonymous bug reports (src/core/observability/telemetry.ts). Not part of the npm package.
-# Deploy: npx wrangler d1 execute clawdcursor-telemetry --remote --file schema.sql && npx wrangler deploy
+# Deploy: npx wrangler d1 execute clawdcursor-telemetry --remote --file schema.sql && npx wrangler deploy  (from this folder)
 name = "clawdcursor-telemetry"
 main = "src/index.ts"
 compatibility_date = "2025-09-01"
@@ -24,6 +24,6 @@ type = "ratelimit"
 namespace_id = "1001"
 simple = { limit = 600, period = 60 }
 
-# Daily: delete events older than 90 days.
+# Daily: delete events and reports older than 90 days.
 [triggers]
 crons = ["17 3 * * *"]
