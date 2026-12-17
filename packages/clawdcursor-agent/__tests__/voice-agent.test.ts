@@ -276,3 +276,43 @@ describe('Codex: a run per request', () => {
     a.abort();
   });
 });
+
+describe('the conversation is rotated after 10 minutes idle', () => {
+  const made: ReturnType<typeof fakeChild>[] = [];
+  const spawn = vi.fn((..._a: unknown[]) => { const f = fakeChild(); made.push(f); return f.child as never; });
+  it('within 10 minutes the same process is continued; after, a fresh one is started and the old one killed', async () => {
+    spawn.mockClear(); made.length = 0; (killTree as ReturnType<typeof vi.fn>).mockClear();
+    let t = 1_000_000;
+    const a = new ClaudeVoiceAgent({ cli: { ...status('claude'), exe: '/bin/claude' }, node: 'node', coreEntry: '/c/cli.js', spawn: spawn as never, now: () => t });
+    const p1 = a.send('one');
+    await tick();
+    made[0].child.stdout.write(resultLine('first'));
+    expect((await p1).text).toBe('first');
+    t += 9 * 60_000;
+    const p2 = a.send('two');
+    await tick();
+    expect(spawn).toHaveBeenCalledTimes(1);                         // continued
+    made[0].child.stdout.write(resultLine('second'));
+    await p2;
+    t += 10 * 60_000 + 1;
+    const p3 = a.send('three');
+    await tick();
+    expect(spawn).toHaveBeenCalledTimes(2);                         // a fresh conversation
+    expect(killTree).toHaveBeenCalledWith(4242);
+    made[1].child.stdout.write(resultLine('third'));
+    expect((await p3).text).toBe('third');
+    a.close();
+  });
+  it('a process that was only warmed up has no conversation to drop', async () => {
+    spawn.mockClear(); made.length = 0;
+    let t = 1_000_000;
+    const a = new ClaudeVoiceAgent({ cli: { ...status('claude'), exe: '/bin/claude' }, node: 'node', coreEntry: '/c/cli.js', spawn: spawn as never, now: () => t });
+    void a.warm(10);
+    await tick();
+    t += 60 * 60_000;
+    void a.send('hello');
+    await tick();
+    expect(spawn).toHaveBeenCalledTimes(1);
+    a.close();
+  });
+});

@@ -3,8 +3,8 @@ import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { PARAKEET, PARAKEET_DIR, downloadAsset, fetchModels, missingModels, modelPaths, modelsDir, wakePaths, KWS, type ModelAsset } from '../src/voice/models';
-import { LOCK_DIR, VOICE_PACKAGES, depsDir, ensureVoiceModels, ensureVoicePackages, installArgs, installCommandText, missingPackages, unsupportedReason, type SetupDeps } from '../src/voice/setup';
+import { PARAKEET, PARAKEET_DIR, downloadAsset, fetchModels, missingModels, modelPaths, modelsDir, wakePaths, KWS, unpackFailure, type ModelAsset } from '../src/voice/models';
+import { LOCK_DIR, VOICE_PACKAGES, depsDir, ensureVoiceModels, ensureVoicePackages, installArgs, installCommandText, missingPackages, npmOnPath, unsupportedReason, type SetupDeps } from '../src/voice/setup';
 
 let dataDir: string;
 beforeEach(() => { dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-setup-')); });
@@ -252,5 +252,35 @@ describe('unpacking the archive', () => {
     await expect(fetchModels(dataDir, [fake], { fetch: async () => new Response(arch, { status: 200 }), extract: extractWith(['encoder.int8.onnx']), out: () => {} })).rejects.toThrow(/tokens.txt/);
     expect(fs.existsSync(path.join(modelsDir(dataDir), PARAKEET_DIR))).toBe(false);
     expect(fs.readdirSync(modelsDir(dataDir)).filter(n => n.startsWith('.unpack-'))).toEqual([]);
+  });
+});
+
+describe('npm when it is not next to this Node (npmOnPath)', () => {
+  const has = (...ps: string[]) => (p: string) => ps.map(x => x.replace(/\\/g, '/')).includes(p.replace(/\\/g, '/'));
+  it('a PATH folder with npm\'s own JS file (fnm, nvm): that file, run with this Node', () => {
+    const r = npmOnPath({ PATH: 'C:/x;C:/fnm/node-versions/v22/installation' }, 'win32', has('C:/fnm/node-versions/v22/installation/node_modules/npm/bin/npm-cli.js'));
+    expect(r).toEqual({ js: expect.stringMatching(/fnm.*npm-cli\.js$/) });
+  });
+  it('POSIX layout: <prefix>/bin on PATH, npm in <prefix>/lib', () => {
+    const r = npmOnPath({ PATH: '/usr/bin:/home/u/.fnm/v22/bin' }, 'linux', has('/home/u/.fnm/v22/lib/node_modules/npm/bin/npm-cli.js'));
+    expect(r).toEqual({ js: expect.stringMatching(/\.fnm.*npm-cli\.js$/) });
+  });
+  it('Volta\'s npm.exe shim on Windows is run as it is; an npm.cmd alone is not used', () => {
+    expect(npmOnPath({ PATH: 'C:/Volta' }, 'win32', has('C:/Volta/npm.exe'))).toEqual({ exe: expect.stringMatching(/Volta.npm\.exe$/) });
+    expect(npmOnPath({ PATH: 'C:/Volta' }, 'win32', has('C:/Volta/npm.cmd'))).toBeNull();
+  });
+  it('nothing found: null', () => expect(npmOnPath({ PATH: '/a:/b' }, 'linux', () => false)).toBeNull());
+});
+
+describe('unpackFailure: a missing bzip2 is said in words', () => {
+  it('tar that cannot find bzip2 (Linux): install bzip2, the archive is kept', () => {
+    const m = unpackFailure('model.tar.bz2', '/h/model.tar.bz2', 'Command failed: tar -xjf\ntar (child): bzip2: Cannot exec: No such file or directory', 'linux');
+    expect(m).toMatch(/needs the bzip2 program/);
+    expect(m).toMatch(/apt install bzip2/);
+    expect(m).toMatch(/archive is kept: \/h\/model\.tar\.bz2/);
+  });
+  it('any other failure keeps the tar message', () => {
+    expect(unpackFailure('m.tar.bz2', '/a', 'Command failed: tar\nunexpected EOF', 'linux')).toMatch(/with tar \(Command failed: tar\)/);
+    expect(unpackFailure('m.tar.bz2', '/a', 'bzip2 something', 'win32')).toMatch(/with tar/);
   });
 });

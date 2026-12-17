@@ -92,6 +92,33 @@ describe('microphone (decibri faked)', () => {
   });
 });
 
+describe('a microphone that dies', () => {
+  const make = () => {
+    const made: (EventEmitter & { stop: ReturnType<typeof vi.fn> })[] = [];
+    class Microphone extends EventEmitter { stop = vi.fn(); constructor() { super(); made.push(this as never); } }
+    const mic = createMicFactory(() => ({ Microphone }))();
+    const lost: string[] = [];
+    mic.onLost = w => lost.push(w);
+    mic.start(() => {});
+    return { made, mic, lost };
+  };
+  it('an error, or the stream ending, is reported once', () => {
+    const e = make();
+    e.made[0].emit('error', new Error('device unplugged'));
+    e.made[0].emit('end');
+    expect(e.lost).toEqual(['device unplugged']);
+    const f = make();
+    f.made[0].emit('end');
+    expect(f.lost).toEqual(['the microphone stream ended']);
+  });
+  it('stopping it on purpose is not a loss', () => {
+    const e = make();
+    e.mic.stop();
+    e.made[0].emit('end'); e.made[0].emit('close');
+    expect(e.lost).toEqual([]);
+  });
+});
+
 describe('keyboard hook (uiohook-napi faked)', () => {
   it('turns global key events into down / up / escape and releases the hook on stop', () => {
     const u = Object.assign(new EventEmitter(), { start: vi.fn(), stop: vi.fn(), keyTap: vi.fn() });

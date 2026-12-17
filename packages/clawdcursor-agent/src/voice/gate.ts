@@ -17,6 +17,21 @@ export function stripWake(text: string): { text: string; woke: boolean } {
   return m ? { text: text.slice(m[0].length).trim(), woke: true } : { text, woke: false };
 }
 
+/**
+ * Was the wake phrase said, anywhere in these few seconds of speech? The spotter heard something like it; this is the second
+ * opinion, from the transcriber. Looser than stripWake (which wants the phrase at the start): the audio has some lead-in, and
+ * a transcriber writes "hey realtime" as "in real time", "hey real-time", "hey ritan" and the like.
+ */
+export function saidWakePhrase(text: string): boolean {
+  return /\b(?:(?:hey|hay|hi|okay|ok|a)[\s,.!-]+)?(?:in[\s-]+)?(?:real|reel|rio)[\s-]?(?:time|tine|tyme|thyme)\b|\b(?:hey|hay|hi|okay|ok|a)[\s,.!-]+(?:ri|rye|rai|ray|re)[\s-]?(?:tan|ten|tin|tun)\b|\b(?:hey|hay|hi|ok|okay)[\s,.!-]+(?:realty|reality|realtor)\b/i.test(text);
+}
+
+/** One filler, or one yes or no, and nothing else: what a person says to themselves, or to someone else, after the mic opened for them. */
+const LONE = new Set(['um', 'umm', 'uh', 'uhh', 'uhm', 'erm', 'hmm', 'mm', 'mhm', 'ah', 'oh', 'huh', 'okay', 'ok', 'so', 'well', 'right', 'alright', 'great', 'now', 'hey', 'hi', 'yes', 'yeah', 'yep', 'yup', 'no', 'nope', 'sure', 'thanks', 'thank you']);
+export function isLoneWord(text: string): boolean {
+  return LONE.has(text.toLowerCase().replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim());
+}
+
 /** Verbs that start an instruction. */
 const IMPERATIVES = new Set([
   'open', 'close', 'launch', 'start', 'quit', 'exit', 'switch', 'focus', 'minimize', 'maximize', 'show', 'hide', 'go', 'navigate', 'scroll',
@@ -37,7 +52,7 @@ export const MAX_FOLLOW_WORDS = 10;
 const FILLER = /^(?:(?:hey|ok|okay|um+|uh+|uhm|erm|alright|great|so|well|and|please|kindly)\s+)+/;
 
 export interface GateContext {
-  /** An agent request is running, or one finished a moment ago: a short remark may be about it. */
+  /** One finished a moment ago (not one still running: then only a clear instruction counts, the room is full of other talk): a short remark may be about it. */
   followUp: boolean;
 }
 
@@ -57,9 +72,14 @@ export function isInstruction(text: string, ctx: GateContext): boolean {
 
 // ── answering a card ──
 
-const YES = new Set(['yes', 'yeah', 'yep', 'yup', 'sure', 'ok', 'okay', 'correct', 'approve', 'approved', 'confirm', 'proceed', 'continue', 'accept', 'allow', 'send', 'go', 'do', 'done', 'right', 'fine', 'absolutely', 'please', 'ahead', 'sounds', 'good', 'looks', 'for']);
-const NO = new Set(['no', 'nope', 'nah', 'cancel', 'decline', 'reject', 'skip', 'never', 'stop', "don't", 'dont', 'discard', 'deny', 'abort', 'wrong']);
-const NEUTRAL = new Set(['it', 'that', 'this', 'them', 'now', 'thanks', 'thank', 'you']);
+/** How a card's own option is worded, to find "the yes one" among its choices. Not what the person may say. */
+const LABEL_YES = new Set(['yes', 'yeah', 'approve', 'confirm', 'allow', 'continue', 'proceed', 'send', 'accept', 'ok', 'okay', 'keep']);
+const LABEL_NO = new Set(['no', 'cancel', 'decline', 'reject', 'skip', 'discard', 'deny', 'abort', "don't", 'dont', 'stop']);
+/** What may be said to answer: short and clear only (owner, 2026-12-16): background talk must never approve anything. */
+const NEUTRAL = new Set(['it', 'that', 'this', 'them', 'now', 'thanks', 'thank', 'you', 'please']);
+export const MAX_ANSWER_WORDS = 4;
+const SAID_YES = /^(?:(?:yes|yeah|yep|yup|approve|confirm|go ahead|do) ?)+$/;
+const SAID_NO = /^(?:no|nope|cancel|don't|dont|do not)(?: [a-z']+){0,2}$/;
 /** "the second one", "third", "number 2", "option three": an ordinal word, or a bare number only as the whole answer. */
 const ORDINAL_WORDS = ['first|1st', 'second|2nd', 'third|3rd', 'fourth|4th', 'fifth|5th', 'sixth|6th'];
 const NUMBER_WORDS = ['one|1', 'two|2', 'three|3', 'four|4', 'five|5', 'six|6'];
@@ -72,38 +92,41 @@ const STOPWORDS = new Set(['the', 'a', 'an', 'to', 'of', 'and', 'it', 'i', 'my',
 const sig = (t: string): string[] => norm(t).split(' ').filter(w => w && !STOPWORDS.has(w));
 
 /**
- * The person's spoken answer to a card, or null when it is not clearly one. A bare "yes" approves, whatever the card is
- * (the owner's choice, 2026-12-16): on a card with choices it picks the affirmative one.
+ * The person's spoken answer to a card, or null when it is not clearly one. Only 1 to 4 words count: yes (yes, yeah, yep, yup,
+ * approve, confirm, go ahead, do it), no (no, nope, cancel, don't), or a choice by its number or name. A bare "yes" approves
+ * whatever the card is (owner's choice); on a card with choices it picks the affirmative one. Longer speech is ignored, except
+ * a typed-style reply to a card with a text box, which counts only while the hotkey is held (`held`).
  */
-export function matchCard(text: string, card: CardInfo): CardAnswer | null {
+export function matchCard(text: string, card: CardInfo, held = false): CardAnswer | null {
   const t = norm(text);
   if (!t) return null;
   const words = t.split(' ');
-  const core = words.filter(w => !NEUTRAL.has(w));
-  const yes = (core.length > 0 && core.every(w => YES.has(w))) || /^(?:go ahead|do it|send it|that's right|thats right|sounds good|looks good|go for it)$/.test(t);
-  const no = words[0] !== undefined && (NO.has(words[0]) && words.length <= 3 || /^(?:do not|don't|dont) /.test(t));
+  const reply = card.input && held ? { reply: text.trim() } : null;
+  if (words.length > MAX_ANSWER_WORDS) return reply;
+  const core = words.filter(w => !NEUTRAL.has(w)).join(' ');
+  const yes = core !== '' && SAID_YES.test(core) && (core !== 'do' || /\bdo it\b/.test(t));
+  const no = !yes && SAID_NO.test(core);
   const choices = card.choices;
   if (choices?.length) {
-    // "the second one", "number 2", "option three": only when the words are mostly the ordinal
-    const at = words.length <= 4 ? ordinal(t) : -1;
+    const at = ordinal(t);
     if (at >= 0 && at < choices.length) return { choice: at };
     // the option named: all of its significant words spoken, or the spoken words all inside one option
     const spoken = sig(t);
     const hits = choices.map((c, i) => ({ i, cs: sig(c) })).filter(({ cs }) => spoken.length && cs.length && (cs.every(w => spoken.includes(w)) || spoken.every(w => cs.includes(w))));
-    if (hits.length === 1) return { choice: hits[0].i };
+    if (hits.length === 1 && !yes && !no) return { choice: hits[0].i };
     const best = choices.map((c, i) => ({ i, n: sig(c).filter(w => spoken.includes(w)).length })).sort((a, b) => b.n - a.n);
     if (best[0] && best[0].n > 0 && best[0].n > (best[1]?.n ?? 0) && !yes && !no) return { choice: best[0].i };
     if (yes || no) {
-      const words0 = choices.map(c => norm(c).split(' ')[0]);
-      const at = words0.findIndex(w => (yes ? YES : NO).has(w));
-      if (at >= 0) return { choice: at };
+      const first = choices.map(c => norm(c).split(' ')[0]);
+      const found = first.findIndex(w => (yes ? LABEL_YES : LABEL_NO).has(w));
+      if (found >= 0) return { choice: found };
       if (choices.length === 2) return { choice: yes ? 0 : 1 };
     }
-    return card.input ? { reply: text.trim() } : null;
+    return reply;
   }
   if (yes) return { resume: true };
   if (no) return { end: true };
-  return card.input ? { reply: text.trim() } : null;
+  return reply;
 }
 
 /** Wording for the line printed when a card is answered. */

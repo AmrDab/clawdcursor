@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import * as http from 'http';
-import { disallowedMethod, startBridge, type Bridge, type ToolResult, type Upstream } from '../src/voice/bridge';
+import { disallowedMethod, sameToken, startBridge, type Bridge, type ToolResult, type Upstream } from '../src/voice/bridge';
 
 class FakeUpstream implements Upstream {
   instructions = 'use names first';
@@ -183,5 +183,44 @@ describe('the bridge relays only the standard methods', () => {
     expect(disallowedMethod(rpc('tools/call'))).toBeNull();
     expect(disallowedMethod([rpc('ping'), rpc('realtime/card')])).toBe('realtime/card');
     expect(disallowedMethod({ jsonrpc: '2.0', id: 3, result: {} })).toBeNull();
+  });
+});
+
+describe('a call ends with its request', () => {
+  it('the upstream call is aborted when the agent connection closes (the agent was killed)', async () => {
+    const up = new FakeUpstream();
+    let signal: AbortSignal | undefined;
+    up.callTool = (_n, _a, s) => new Promise((_res, rej) => { signal = s; s?.addEventListener('abort', () => rej(new Error('aborted'))); });
+    bridge = await startBridge(up);
+    const u = new URL(bridge.url);
+    const req = http.request({ host: '127.0.0.1', port: Number(u.port), path: '/mcp', method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', host: `127.0.0.1:${u.port}`, authorization: `Bearer ${bridge.token}` } });
+    req.on('error', () => { /* we hang up */ });
+    req.end(JSON.stringify(rpc('tools/call', { name: 'system', arguments: { action: 'pause_for_user' } }, 2)));
+    await new Promise(r => setTimeout(r, 300));
+    expect(signal).toBeDefined();
+    expect(signal!.aborted).toBe(false);
+    req.destroy();
+    await new Promise(r => setTimeout(r, 300));
+    expect(signal!.aborted).toBe(true);
+  });
+});
+
+describe('the bearer check never throws', () => {
+  it('sameToken compares bytes: a non-ASCII value of the right character count is just wrong', () => {
+    const token = 'a'.repeat(64);
+    expect(sameToken(token, token)).toBe(true);
+    expect(sameToken('é'.repeat(64), token)).toBe(false);          // 64 characters, 128 bytes
+    expect(sameToken('', token)).toBe(false);
+  });
+  it('a 64-character non-ASCII bearer is a 401, and the bridge keeps serving', async () => {
+    bridge = await startBridge(new FakeUpstream());
+    const u = new URL(bridge.url);
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: Number(u.port), path: '/mcp', method: 'POST', headers: { host: `127.0.0.1:${u.port}`, authorization: Buffer.from(`Bearer ${'é'.repeat(64)}`, 'utf8').toString('latin1') } }, res => { res.resume(); resolve(res.statusCode ?? 0); });
+      req.on('error', reject);
+      req.end('{}');
+    });
+    expect(status).toBe(401);
+    expect((await post(bridge, init)).status).toBe(200);
   });
 });

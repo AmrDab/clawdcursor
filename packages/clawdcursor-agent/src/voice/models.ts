@@ -135,10 +135,18 @@ export function sha256File(file: string): Promise<string> {
 export function systemTarExtract(archive: string, into: string): Promise<void> {
   const tar = process.platform === 'win32' ? system32('tar.exe') : 'tar';
   return new Promise((resolve, reject) => {
-    execFile(tar, ['-xjf', archive, '-C', into], { windowsHide: true, shell: false }, err => err
-      ? reject(new Error(`Could not unpack ${path.basename(archive)} with tar (${err.message.split('\n')[0]}). The archive is kept: ${archive}`))
+    execFile(tar, ['-xjf', archive, '-C', into], { windowsHide: true, shell: false }, (err, _out, stderr) => err
+      ? reject(new Error(unpackFailure(path.basename(archive), archive, `${err.message}\n${stderr ?? ''}`, process.platform)))
       : resolve());
   });
+}
+
+/** Why an unpack failed, in words: on Linux the usual cause is no bzip2 program (tar needs it for .tar.bz2). */
+export function unpackFailure(name: string, archive: string, detail: string, platform: string): string {
+  if (platform !== 'win32' && /bzip2/i.test(detail)) {
+    return `Could not unpack ${name}: it needs the bzip2 program, which is not installed. Install it (Debian or Ubuntu: sudo apt install bzip2; Fedora: sudo dnf install bzip2) and run clawdcursor realtime again. The archive is kept: ${archive}`;
+  }
+  return `Could not unpack ${name} with tar (${detail.split('\n')[0]}). The archive is kept: ${archive}`;
 }
 
 export interface FetchModelsDeps {

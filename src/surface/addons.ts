@@ -9,6 +9,7 @@
  * For development, CLAWDCURSOR_ADDONS_DIR names a directory that holds the packages themselves (this repo's packages/,
  * built): they are loaded from there and nothing is installed.
  */
+import { getProcessStartTime } from './pidfile';
 import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -21,7 +22,7 @@ export const AGENT_ADDON = 'clawdcursor-agent';
 export const DOCTOR_ADDON = 'clawdcursor-doctor';
 
 /** What core hands an add-on. */
-export interface CoreContext { coreVersion: string; coreEntry: string; node: string; dataDir: string }
+export interface CoreContext { coreVersion: string; coreEntry: string; node: string; dataDir: string; startTimeOf?(pid: number): number | null }
 
 interface TaskResult { exitCode: number }
 interface AgentAddon {
@@ -162,7 +163,7 @@ function load<T>(pkg: string): T {
 }
 
 export function coreContext(): CoreContext {
-  return { coreVersion: VERSION, coreEntry: path.join(getPackageRoot(), 'dist', 'surface', 'cli.js'), node: process.execPath, dataDir: DATA_DIR };
+  return { coreVersion: VERSION, coreEntry: path.join(getPackageRoot(), 'dist', 'surface', 'cli.js'), node: process.execPath, dataDir: DATA_DIR, startTimeOf: pid => getProcessStartTime(pid) };
 }
 
 const CONSENT_FIRST = 'clawdcursor needs your one-time consent before an agent can drive the desktop: run `clawdcursor consent`, then try again.';

@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { CliStatus } from '../src/detect';
 import type { VoiceAgent } from '../src/voice/agent';
-import { realtimeEntry, runVoice, type VoiceDeps } from '../src/voice/run';
+import { realtimeEntry, runVoice, wakeTraceWriter, type VoiceDeps } from '../src/voice/run';
 import { VOICE_PACKAGES, depsDir, type SetupDeps } from '../src/voice/setup';
 import { TAP_MS } from '../src/voice/session';
 import { modelPaths, wakePaths } from '../src/voice/models';
@@ -45,7 +45,8 @@ function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: bo
       newMic: () => ({ start(cb: (s: Float32Array) => void) { keys.onChunk = cb; }, stop() {} }), recognizer: o.model ?? Promise.resolve({ transcribe: async () => '' }) };
   });
   const closed = { bridge: 0 };
-  const bridge = { url: 'http://127.0.0.1:1/mcp', token: 't', caller: { call: async () => ({ ok: true, text: '' }) }, certainty: { reset() {}, describe: () => '' }, close: async () => { closed.bridge++; events.push('bridge closed'); } };
+  let death: (e: Error) => void = () => {};
+  const bridge = { url: 'http://127.0.0.1:1/mcp', token: 't', caller: { call: async () => ({ ok: true, text: '' }) }, certainty: { reset() {}, describe: () => '' }, onDeath: (fn: (e: Error) => void) => { death = fn; }, close: async () => { closed.bridge++; events.push('bridge closed'); } };
   const callsMade: [string, unknown][] = [];
   bridge.caller.call = async (t: string, a: unknown) => { callsMade.push([t, a]); return { ok: true, text: 'x' }; };
   const startServer = vi.fn(async (_c: unknown, _runId: string) => { events.push('server'); await o.server; return bridge; });
@@ -57,7 +58,7 @@ function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: bo
     stopped: () => false, resume: async () => true, watchStop: () => () => {},
     untilQuit: shutdown => new Promise(resolve => { quit = () => { shutdown(); resolve(); }; if (!o.hold) setImmediate(() => quit()); }),
   };
-  return { dataDir, lines, events, deps, load, newAgent, startServer, bridge, closed, sent, keys, callsMade, quit: () => quit(), cleanup: () => fs.rmSync(dataDir, { recursive: true, force: true }) };
+  return { die: (e: Error) => death(e), dataDir, lines, events, deps, load, newAgent, startServer, bridge, closed, sent, keys, callsMade, quit: () => quit(), cleanup: () => fs.rmSync(dataDir, { recursive: true, force: true }) };
 }
 
 describe('clawdcursor realtime', () => {
@@ -306,6 +307,37 @@ describe('clawdcursor realtime', () => {
       expect(r.closed.bridge).toBe(1);
       r.cleanup();
     });
+    it('the clawdcursor server dying for good ends realtime with a message and a non-zero exit', async () => {
+      const r = rig({ hold: true });
+      const done = runVoice({}, ctx(r.dataDir), r.deps);
+      await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true));
+      r.die(new Error('clawdcursor stopped twice within a minute and cannot be kept running. Start realtime again.'));
+      const res = await done;
+      expect(res.exitCode).toBe(1);
+      expect(r.lines.some(l => /stopped twice within a minute/.test(l))).toBe(true);
+      expect(r.closed.bridge).toBe(1);
+      r.cleanup();
+    });
+    it('a second realtime says so and exits 1, without touching the microphone, the hook or the server', async () => {
+      const r = rig();
+      r.deps.claimLock = () => ({ ok: false, pid: 4242 });
+      const res = await runVoice({}, ctx(r.dataDir), r.deps);
+      expect(res.exitCode).toBe(1);
+      expect(r.lines).toContain('Realtime is already running (pid 4242).');
+      expect(r.events).toEqual([]);
+      r.cleanup();
+    });
+    it('the lock is let go when realtime ends', async () => {
+      const r = rig();
+      let released = 0;
+      r.deps.claimLock = () => ({ ok: true, release: () => { released++; } });
+      const done = runVoice({}, ctx(r.dataDir), r.deps);
+      await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true));
+      r.quit();
+      await done;
+      expect(released).toBe(1);
+      r.cleanup();
+    });
     it('starting again clears a stop from before, and says so in one line', async () => {
       const r = rig();
       const resume = vi.fn(async () => true);
@@ -405,5 +437,22 @@ describe('the realtime entry', () => {
     expect(e.env.CLAWDCURSOR_RT_TOKEN).toBe('tok'.repeat(12));
     expect(e.env.CLAWDCURSOR_RUN_ID).toBe('run1');
     expect(realtimeEntry({ node: 'node', coreEntry: '/c/cli.js', coreVersion: '1', dataDir: '/d' }, 'run1').env.CLAWDCURSOR_RT_TOKEN).toBeUndefined();
+  });
+});
+
+describe('CLAWD_WAKE_TRACE', () => {
+  it('off: no writer, and no file or folder is created', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-trace-'));
+    expect(wakeTraceWriter(dir, {})).toBeUndefined();
+    expect(wakeTraceWriter(dir, { CLAWD_WAKE_TRACE: '0' })).toBeUndefined();
+    expect(fs.readdirSync(dir)).toEqual([]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  it('on: lines are appended to logs/realtime-wake.log in the data dir', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-trace-'));
+    const w = wakeTraceWriter(dir, { CLAWD_WAKE_TRACE: '1' })!;
+    w('2026-12-16T00:00:00.000Z kws-hit'); w('2026-12-16T00:00:01.000Z rejected text="hello"');
+    expect(fs.readFileSync(path.join(dir, 'logs', 'realtime-wake.log'), 'utf8')).toBe('2026-12-16T00:00:00.000Z kws-hit\n2026-12-16T00:00:01.000Z rejected text="hello"\n');
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

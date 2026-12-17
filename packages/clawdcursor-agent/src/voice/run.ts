@@ -3,6 +3,7 @@
  * text goes to the person's own Claude Code or Codex, which acts on the desktop through clawdcursor; clawdcursor's
  * on-screen pill shows the work. No spoken reply, no cloud speech API, no key. Exit: 0 on Ctrl+C, 1 when it cannot start.
  */
+import * as path from 'path';
 import { detectClaude, detectCodex, type CliStatus } from '../detect';
 import { mcpEntry } from '../runners';
 import type { CoreContext } from '../task';
@@ -13,6 +14,7 @@ import { createHook, createMicFactory, createRecognizer, depsRequire, type Hook,
 import { defaultHotkey, describeHotkey, hotkeyClash, parseHotkey } from './hotkey';
 import { modelLabel, readRealtimeConfig } from './config';
 import { deferredLink } from './link';
+import { claimLock, realEnv, type Claim } from './lock';
 import { modelPaths, wakePaths } from './models';
 import { createWake, type WakeWord } from './wake';
 import fs from 'fs';
@@ -38,6 +40,8 @@ export interface VoiceDeps {
   load(dataDir: string, hotkey: string, modelsFor: ReturnType<typeof modelPaths>): { hook: Hook; newMic(): Mic; recognizer: Promise<Recognizer>; makeWake?: () => WakeWord };
   /** The one clawdcursor server both the instant commands and the agent use (bridge.ts); `runId` is its CLAWDCURSOR_RUN_ID. */
   startServer(ctx: CoreContext, runId: string): Promise<Bridge>;
+  /** Test hook: the single-instance lock (lock.ts). */
+  claimLock?(ctx: CoreContext): Claim;
   newAgent(which: 'claude' | 'codex', cli: CliStatus & { exe: string }, ctx: CoreContext, server: { url: string; token: string; runId: string }, model?: string): VoiceAgent;
   /** Resolves when the person quits (Ctrl+C). */
   untilQuit(shutdown: () => void): Promise<void>;
@@ -79,7 +83,28 @@ const REAL: Omit<VoiceDeps, 'setup'> = {
   resume: ctx => resumeControl(ctx.node, ctx.coreEntry),
 };
 
+/**
+ * CLAWD_WAKE_TRACE=1: one line per wake-word event (the time, the spotter's hit, the transcriber's text, confirmed or not) appended to
+ * <dataDir>/logs/realtime-wake.log, to tune the wake word on a real voice. Text only, no audio. Off: nothing is written, nothing created.
+ */
+export function wakeTraceWriter(dataDir: string, env: NodeJS.ProcessEnv): ((line: string) => void) | undefined {
+  if (env.CLAWD_WAKE_TRACE !== '1') return undefined;
+  const file = path.join(dataDir, 'logs', 'realtime-wake.log');
+  return line => { try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.appendFileSync(file, `${line}\n`); } catch { /* a trace must never matter */ } };
+}
+
+/** One realtime at a time (lock.ts); the lock is let go however this ends. */
 export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Partial<VoiceDeps> = {}): Promise<{ exitCode: number }> {
+  const setup0 = deps.setup ?? defaultSetupDeps(ctx.dataDir);
+  const claim = (deps.claimLock ?? ((c: CoreContext) => claimLock(c.dataDir, realEnv(c))))(ctx);
+  if (!claim.ok) {
+    setup0.out(`Realtime is already running${claim.pid ? ` (pid ${claim.pid})` : ''}.`);
+    return { exitCode: 1 };
+  }
+  try { return await runVoiceLocked(opts, ctx, { ...deps, setup: setup0 }); } finally { claim.release(); }
+}
+
+async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partial<VoiceDeps>): Promise<{ exitCode: number }> {
   const setup = deps.setup ?? defaultSetupDeps(ctx.dataDir);
   const d = { ...REAL, ...deps, setup };
   const out = setup.out;
@@ -115,7 +140,8 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
   const runId = `voice-${Date.now()}`;
   const serverP = d.startServer(ctx, runId);
   let server: Bridge | null = null;
-  serverP.then(b => { server = b; }, () => { /* reported by fatal() */ });
+  serverP.then(b => { server = b; b.onDeath?.(e => fatalFn(e)); }, () => { /* reported by fatal() */ });
+  let fatalFn: (e: Error) => void = () => {};
   // The server is closed once, whichever path ends first.
   let closing: Promise<void> | null = null;
   const closeServer = (): Promise<void> => (closing ??= serverP.then(b => b.close(), () => undefined));
@@ -167,6 +193,7 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
     session?.shutdown();
     void closeServer().then(() => finish(0));
   };
+  fatalFn = fatal;
   modelP.catch(fatal);
   agentP.catch(fatal);
 
@@ -208,7 +235,7 @@ export async function runVoice(opts: VoiceOptions, ctx: CoreContext, deps: Parti
   try {
     sweepStaleHandoffs(ctx.dataDir);
     session = new VoiceSession({ hook: native.hook, newMic: native.newMic, recognizer, agent: lazyAgent, out, saveAudio: opts.saveAudio,
-      instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId), link: deferredLink(serverP.then(b => b.link)), makeWake: wakeOn ? native.makeWake : undefined, startDormant: wakeOn, resume: () => d.resume(ctx), hotkeyLabel: describeHotkey(hotkey, setup.platform) });
+      instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId), link: deferredLink(serverP.then(b => b.link)), makeWake: wakeOn ? native.makeWake : undefined, startDormant: wakeOn, wakeTrace: wakeTraceWriter(ctx.dataDir, process.env), resume: () => d.resume(ctx), stopInForce: () => d.stopped(ctx.dataDir), hotkeyLabel: describeHotkey(hotkey, setup.platform) });
     session.start();
   } catch (e) {
     stopping = true;

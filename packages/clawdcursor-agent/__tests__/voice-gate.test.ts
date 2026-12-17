@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { matchInstant, matchMedia } from '../src/voice/instant';
-import { isInstruction, matchCard, startsMedia, stripWake } from '../src/voice/gate';
+import { isInstruction, matchCard, isLoneWord, saidWakePhrase, startsMedia, stripWake } from '../src/voice/gate';
 import { Thread } from '../src/voice/thread';
 import type { CardInfo } from '../src/voice/link';
 
@@ -75,7 +75,9 @@ describe('matchCard', () => {
     expect(matchCard('Yes, go ahead.', card())).toEqual({ resume: true });
     expect(matchCard('yes', card(['Yes, send it', "No, don't"]))).toEqual({ choice: 0 });
     expect(matchCard('yes please', card(["Don't send", 'Send it now']))).toEqual({ choice: 1 });
-    expect(matchCard('okay', card(['Keep both', 'Replace']))).toEqual({ choice: 0 });
+    expect(matchCard('yeah', card(['Keep both', 'Replace']))).toEqual({ choice: 0 });
+    expect(matchCard('do it', card())).toEqual({ resume: true });
+    expect(matchCard('approve', card())).toEqual({ resume: true });
   });
   it('"no" declines: ends a plain card, picks the negative choice', () => {
     expect(matchCard('no', card())).toEqual({ end: true });
@@ -97,11 +99,21 @@ describe('matchCard', () => {
     expect(matchCard('Adele', c)).toBeNull();
     expect(matchCard('banana', c)).toBeNull();
   });
-  it('a card with a text box takes anything else as the reply', () => {
-    expect(matchCard('call it quarterly report', card(undefined, true))).toEqual({ reply: 'call it quarterly report' });
-    expect(matchCard('banana', card(['A one', 'B two'], true))).toEqual({ reply: 'banana' });
+  it('a card with a text box takes a reply only while the hotkey is held', () => {
+    const c = card(undefined, true);
+    expect(matchCard('call it quarterly report', c, true)).toEqual({ reply: 'call it quarterly report' });
+    expect(matchCard('call it quarterly report', c)).toBeNull();
+    expect(matchCard('banana', card(['A one', 'B two'], true), true)).toEqual({ reply: 'banana' });
+    expect(matchCard('yes', c)).toEqual({ resume: true });       // a short clear answer needs no hold
     expect(matchCard('banana', card())).toBeNull();
     expect(matchCard('', card())).toBeNull();
+  });
+  it('loose words and long speech never answer', () => {
+    for (const t of ['okay', 'right', 'fine', 'good', 'done', 'go', 'sure', 'for', 'do', 'sounds good', 'yes I think so but let me check first', 'and then he said yes to the whole thing', 'that is correct', 'continue']) {
+      expect(matchCard(t, card(['Yes, send it', "No, don't"])), t).toBeNull();
+      expect(matchCard(t, card()), t).toBeNull();
+    }
+    expect(matchCard('no no no no no', card())).toBeNull();      // five words
   });
 });
 
@@ -137,4 +149,14 @@ describe('Thread: the last three lines, the older ones dimmed, fading', () => {
       vi.advanceTimersByTime(200); expect(seen).toEqual([]);
     } finally { vi.useRealTimers(); }
   });
+});
+
+describe('saidWakePhrase: the transcriber\'s second opinion on a wake-word hit', () => {
+  it.each(['hey realtime', 'Hey, real time.', 'in real time', 'Real time,', 'okay realtime', 'a real time', 'hey ritan', 'Hey, Rye-tan!', 'hey reel time', 'so, hey realtime open paint'])('%s', t => expect(saidWakePhrase(t)).toBe(true));
+  it.each(['the market is slow', 'hey there', 'I will be ready in a minute', 'hey rita', '', 'a certain tan'])('not: %s', t => expect(saidWakePhrase(t)).toBe(false));
+});
+
+describe('isLoneWord', () => {
+  it.each(['Okay.', 'um', 'Yes', 'no!', 'Yeah,', 'hmm...', 'thank you', 'So'])('%s', t => expect(isLoneWord(t)).toBe(true));
+  it.each(['open paint', 'okay open paint', 'yes please do', 'what time is it', 'um okay', ''])('not: %s', t => expect(isLoneWord(t)).toBe(false));
 });

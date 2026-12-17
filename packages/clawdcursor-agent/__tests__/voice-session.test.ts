@@ -47,7 +47,7 @@ function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolC
   const hook: Hook & { stopped: boolean } = { stopped: false, start() { /* the test calls onKey */ }, stop() { this.stopped = true; } };
   const recognizer = { transcribe: vi.fn(async () => heard.shift() ?? '') };
   const session = new VoiceSession({ postRollMs: 0,
-    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, makeWake: opts.makeWake, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, followMs: opts.followMs, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
+    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, makeWake: opts.makeWake, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, micRetryMs: opts.micRetryMs, turnMaxMs: opts.turnMaxMs, followMs: opts.followMs, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
     saveAudio: opts.saveAudio, now: () => new Date('2026-12-15T12:00:00Z'),
   });
   /** hold, speak `s` seconds, release */
@@ -883,12 +883,13 @@ describe('hands-free: what it acts on', () => {
     expect(h.link.pills.at(-1)).toBe('dormant');
   });
   it('"hey realtime" wakes it from dormant; "hey realtime, <request>" is acted on without the gate', async () => {
-    const h = hands({ transcripts: ['hey realtime, the weather has been nice'] });
+    const h = hands({ transcripts: ['hey realtime', 'hey realtime, the weather has been nice'] });
     h.session.start();
     await h.tap(); h.mics[0].onChunk!(quiet(0.1)); await h.tap();
     expect(h.link.pills.at(-1)).toBe('dormant');
     h.wake.hit = true;
     h.mics[0].onChunk!(quiet(0.1));
+    await tick(); await tick();
     expect(h.link.pills.at(-1)).toBe('listening');
     expect(h.wake.fed).toBeGreaterThan(0);
     await h.say();
@@ -1022,13 +1023,14 @@ describe('the thread under the pill', () => {
 
 describe('starts dormant when the wake word is on', () => {
   it('the mic is open from the start, for "hey realtime", and the pill shows dormant', async () => {
-    const h = hands({ startDormant: true });
+    const h = hands({ startDormant: true, transcripts: ['hey realtime'] });
     h.session.start();
     expect(h.mics).toHaveLength(1);
     expect(h.mics[0].stopped).toBe(false);
     expect(h.link.pills.at(-1)).toBe('dormant');
     h.wake.hit = true;
     h.mics[0].onChunk!(quiet(0.1));
+    await tick(); await tick();
     expect(h.link.pills.at(-1)).toBe('listening');
   });
   it('a hold works from dormant on the same mic, and it is dormant again after the request', async () => {
@@ -1109,10 +1111,11 @@ describe('a tap or a wake addresses the next utterance', () => {
     expect(h.link.pills.at(-1)).toBe('dormant');
   });
   it('a wake (the wake word), then an utterance: submitted', async () => {
-    const h = hands({ transcripts: [chatter] });
+    const h = hands({ transcripts: ['hey realtime', chatter] });
     h.session.start();
     await h.tap(); h.mics[0].onChunk!(quiet(0.1)); await h.tap();
     h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));
+    await tick(); await tick();
     await h.say();
     expect(h.agent.sent).toEqual([chatter]);
   });
@@ -1131,7 +1134,7 @@ describe('a tap or a wake addresses the next utterance', () => {
 
 describe("the pill's Stop (pillStop)", () => {
   it('kills the running request, drops the queue, closes an open card, goes dormant, keeps the mic, says Stopped.', async () => {
-    const h = hands({ startDormant: true, transcripts: ['open paint'] });
+    const h = hands({ startDormant: true, transcripts: ['open paint', 'hey realtime'] });
     h.session.start();
     await h.tap(); h.mics[0].onChunk!(quiet(0.1));
     await h.say();
@@ -1143,8 +1146,9 @@ describe("the pill's Stop (pillStop)", () => {
     expect(h.mics[0].stopped).toBe(false);
     expect(h.lines.some(l => /^Stopped\. Say 'hey realtime' or tap the hotkey\.$/.test(l))).toBe(true);
     expect(h.link.thread).toContain('Stopped.');
-    expect(h.link.answers).toEqual([]);
+    expect(h.link.answers).toEqual([[3, { end: true }]]);   // the open card ends, as End task
     h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));          // and it wakes again
+    await tick(); await tick();
     expect(h.link.pills.at(-1)).toBe('listening');
   });
   it('with no wake word: idle, and it says to tap', () => {
@@ -1198,5 +1202,339 @@ describe('after the pill Stop, the next request gives control back first', () =>
     expect(h.lines).toContain('Could not give control back; run `clawdcursor resume`.');
     expect(h.mics[0].stopped).toBe(false);
     expect(h.link.pills.at(-1)).toBe('dormant');
+  });
+});
+
+describe('a card from dormant: answered, then dormant again, nothing addressed', () => {
+  const card: CardInfo = { id: 5, message: 'Send it?', choices: ['Yes, send it', "No, don't"] };
+  it('after the card ends it is dormant, and the next speech is not submitted unasked', async () => {
+    const h = hands({ startDormant: true, transcripts: ['yes', 'and then she told me that she was never coming back to the city'] });
+    h.session.start();
+    h.link.onCard!(card);
+    h.mics[0].onChunk!(quiet(0.1));
+    expect(h.link.pills.at(-1)).toBe('listening');
+    await h.say();
+    expect(h.link.answers).toEqual([[5, { choice: 0 }]]);
+    h.link.onCardEnd!(5);
+    expect(h.link.pills.at(-1)).toBe('dormant');
+    expect(h.lines.filter(l => /^Dormant/.test(l))).toEqual([]);   // a quiet return
+    // not listening any more: the spotter hears the mic, nothing is decoded
+    await h.say();
+    expect(h.agent.sent).toEqual([]);
+  });
+  it('a card while already listening stays listening after', async () => {
+    const h = hands({ transcripts: ['yes'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    h.link.onCard!(card);
+    await h.say();
+    h.link.onCardEnd!(5);
+    expect(h.link.pills.at(-1)).toBe('listening');
+  });
+});
+
+describe('a stop already lifted by someone else does not brick realtime', () => {
+  it('after the pill Stop, if no stop is in force the request just runs; resume is not needed', async () => {
+    const resume = vi.fn(async () => false);                 // the CLI exits 1 when there is nothing to resume
+    const h = hands({ startDormant: true, transcripts: ['write a poem'], resume });
+    (h.session as unknown as { d: { stopInForce?: () => boolean } }).d.stopInForce = () => false;
+    h.session.start();
+    h.session.pillStop();
+    h.session.onKey('down'); h.advance(1000); h.mics[0].onChunk!(loud(1)); h.session.onKey('up');
+    await tick(); await tick(); await tick();
+    expect(resume).not.toHaveBeenCalled();
+    expect(h.agent.sent).toEqual(['write a poem']);
+  });
+  it('a resume that exits 1 while the stop is no longer in force still runs the request', async () => {
+    let inForce = true;
+    const resume = vi.fn(async () => { inForce = false; return false; });
+    const h = hands({ startDormant: true, transcripts: ['write a poem'], resume });
+    (h.session as unknown as { d: { stopInForce?: () => boolean } }).d.stopInForce = () => inForce;
+    h.session.start();
+    h.session.pillStop();
+    h.session.onKey('down'); h.advance(1000); h.mics[0].onChunk!(loud(1)); h.session.onKey('up');
+    await tick(); await tick(); await tick();
+    expect(h.agent.sent).toEqual(['write a poem']);
+  });
+});
+
+describe('voice answers: short and clear only', () => {
+  const input: CardInfo = { id: 8, message: 'Name the file?', input: true };
+  it('a typed reply needs the hotkey held; otherwise one line says to hold it, once', async () => {
+    const h = hands({ transcripts: ['quarterly report', 'quarterly report again'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    h.link.onCard!(input);
+    await h.say(); await h.say();
+    expect(h.link.answers).toEqual([]);
+    expect(h.lines.filter(l => /^Hold the hotkey to dictate your reply\.$/.test(l))).toHaveLength(1);
+    expect(h.agent.sent).toEqual([]);
+  });
+  it('held, a reply of any length counts', async () => {
+    const h = hands({ transcripts: ['call it the quarterly report for the board'] });
+    h.session.start();
+    h.link.onCard!(input);
+    h.session.onKey('down'); h.advance(1000); h.mics.at(-1)!.onChunk!(loud(1)); h.session.onKey('up');
+    await tick(); await tick();
+    expect(h.link.answers).toEqual([[8, { reply: 'call it the quarterly report for the board' }]]);
+  });
+  it('background speech with a yes in it does not approve', async () => {
+    const h = hands({ transcripts: ['yes I think we should go to the cinema tonight'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    h.link.onCard!({ id: 9, message: 'Send it?', choices: ['Yes, send it', "No, don't"] });
+    await h.say();
+    expect(h.link.answers).toEqual([]);
+  });
+});
+
+describe('stop ends an open card and what waits on it', () => {
+  const card: CardInfo = { id: 11, message: 'Send it?', choices: ['Yes, send it', "No, don't"] };
+  it('the stop word ends the card through the link (End task), and clears it', async () => {
+    const h = hands({ transcripts: ['stop'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    h.link.onCard!(card);
+    h.session.onKey('down'); h.advance(1000); h.mics[0].onChunk!(loud(1)); h.session.onKey('up');
+    await tick(); await tick();
+    expect(h.link.answers).toEqual([[11, { end: true }]]);
+  });
+  it('the pill Stop ends it too', () => {
+    const h = hands({ startDormant: true });
+    h.session.start();
+    h.link.onCard!(card);
+    h.session.pillStop();
+    expect(h.link.answers).toEqual([[11, { end: true }]]);
+  });
+});
+
+describe('a dead microphone is reopened', () => {
+  it('lost while listening: said once, retried with a wait, and said when it is back', async () => {
+    const link = new FakeLink();
+    let fail = 0;
+    const r = rig({ link, startDormant: true, makeWake: () => ({ accept: () => false, reset() {} }) as unknown as WakeWord, micRetryMs: [10, 20] } as never);
+    // the rig opens FakeMics; make the second and third open fail
+    r.session.start();
+    expect(r.mics).toHaveLength(1);
+    (r.mics[0] as unknown as { onLost?: (w: string) => void }).onLost?.('device unplugged');
+    expect(r.lines.filter(l => /Microphone lost \(device unplugged\), retrying\./.test(l))).toHaveLength(1);
+    expect(link.thread).toContain('Microphone lost, retrying');
+    await new Promise(res => setTimeout(res, 60));
+    expect(r.mics).toHaveLength(2);                                  // reopened
+    expect(r.lines).toContain('Microphone is back.');
+    expect(link.thread).toContain('Microphone is back');
+    expect(r.lines.filter(l => /Cannot open/.test(l))).toEqual([]);
+    expect(fail).toBe(0);
+  });
+  it('keeps retrying while it cannot open, quietly', async () => {
+    const link = new FakeLink();
+    const r = rig({ link, startDormant: true, makeWake: () => ({ accept: () => false, reset() {} }) as unknown as WakeWord, micRetryMs: [5, 5] } as never);
+    r.session.start();
+    const realNew = (r.session as unknown as { d: { newMic: () => unknown } }).d;
+    let n = 0;
+    const orig = realNew.newMic;
+    realNew.newMic = () => { if (n++ < 2) throw new Error('busy'); return (orig as () => unknown)(); };
+    (r.mics[0] as unknown as { onLost?: (w: string) => void }).onLost?.('taken');
+    await new Promise(res => setTimeout(res, 80));
+    expect(r.lines).toContain('Microphone is back.');
+    expect(r.lines.filter(l => /Cannot open/.test(l))).toEqual([]);
+  });
+  it('lost while idle (no hands-free): nothing to retry until the next hold', () => {
+    const r = rig({ link: new FakeLink() });
+    r.session.start();
+    r.session.onKey('arm');
+    (r.mics[0] as unknown as { onLost?: (w: string) => void }).onLost?.('x');
+    expect(r.lines.filter(l => /Microphone lost/.test(l))).toEqual([]);
+  });
+});
+
+describe('an agent turn that never ends', () => {
+  it('is stopped after the limit, with one clear line, and the next request works', async () => {
+    const r = rig({ transcripts: ['write a long report', 'draw a cat'], turnMaxMs: 40 } as never);
+    r.session.start();
+    await r.speak(1);
+    await new Promise(res => setTimeout(res, 120));
+    expect(r.agent.aborted).toBe(1);
+    expect(r.lines.filter(l => l === 'That took too long, so I stopped.')).toHaveLength(1);
+    expect(r.lines.some(l => /^(Done|Failed) in/.test(l))).toBe(false);
+    await r.speak(1);
+    expect(r.agent.sent).toEqual(['write a long report', 'draw a cat']);
+  });
+  it('a turn that ends in time is untouched', async () => {
+    const r = rig({ transcripts: ['write a poem'], turnMaxMs: 80 } as never);
+    r.session.start();
+    await r.speak(1);
+    r.agent.settle({ ok: true, text: 'Wrote it.' });
+    await new Promise(res => setTimeout(res, 150));
+    expect(r.agent.aborted).toBe(0);
+    expect(r.lines.some(l => /took too long/.test(l))).toBe(false);
+  });
+});
+
+describe('every hands-free request is stamped as the person\'s own input', () => {
+  it('a tap, a wake and a follow-up utterance each stamp the end of what was said; background speech does not', async () => {
+    const stamps: number[] = [];
+    const link = new FakeLink();
+    const r = rig({ link, transcripts: ['open paint', 'and then she told me that she was never coming back to the city'], clock: () => 5_000_000 } as never);
+    (r.session as unknown as { d: { handoff?: unknown } }).d.handoff = { stamp: (at: number) => stamps.push(at), clear() {} };
+    r.session.start();
+    r.session.onKey('down'); r.session.onKey('up');   // too short for a stamp of its own, only a tap
+    r.mics[0]?.onChunk?.(quiet(0.1));
+    const m = r.mics.at(-1)!;
+    m.onChunk!(loud(0.6)); m.onChunk!(quiet(1)); await tick(); await tick(); await tick();
+    expect(r.agent.sent).toEqual(['open paint']);
+    expect(stamps).toEqual([5_000_000]);
+    r.agent.settle({ ok: true, text: 'Opened.' });
+    await tick(); await tick();
+    m.onChunk!(loud(0.6)); m.onChunk!(quiet(1)); await tick(); await tick(); await tick();
+    expect(r.agent.sent).toEqual(['open paint']);       // gated: not sent, not stamped
+    expect(stamps).toEqual([5_000_000]);
+  });
+});
+
+describe('the wake word is confirmed by the transcriber on the last 2.5 seconds', () => {
+  it('a spotter hit the transcriber does not hear as the phrase is rejected, and the audio is not kept', async () => {
+    const trace: string[] = [];
+    const h = hands({ startDormant: true, transcripts: ['the real estate market is slow'] });
+    (h.session as unknown as { d: { wakeTrace?: (l: string) => void } }).d.wakeTrace = l => trace.push(l);
+    h.session.start();
+    h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));
+    await tick(); await tick();
+    expect(h.link.pills.at(-1)).toBe('dormant');
+    expect(trace.map(l => l.split(' ').slice(1).join(' '))).toEqual(['kws-hit', 'rejected text="the real estate market is slow"']);
+    expect(trace.join('\n')).not.toMatch(/Float32|samples/);
+  });
+  it.each(['Hey realtime.', 'hey real time', 'In real time.', 'Hey, ritan.', 'okay real-time', 'hay realtime, open paint'])('"%s" confirms', async said => {
+    const h = hands({ startDormant: true, transcripts: [said] });
+    h.session.start();
+    h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));
+    await tick(); await tick();
+    expect(h.link.pills.at(-1)).toBe('listening');
+  });
+  it('only the last 2.5 seconds are sent to the transcriber', async () => {
+    const h = hands({ startDormant: true, transcripts: ['hey realtime'] });
+    h.session.start();
+    for (let i = 0; i < 20; i++) h.mics[0].onChunk!(quiet(1));
+    h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));
+    await tick(); await tick();
+    const sent = (h.recognizer.transcribe.mock.calls[0] as unknown as [Float32Array])[0];
+    expect(sent.length / SAMPLE_RATE).toBeLessThanOrEqual(3.6);   // 2.5 s plus the chunk that tips it over
+    expect(sent.length / SAMPLE_RATE).toBeGreaterThanOrEqual(2.5);
+  });
+  it('what is said while it is being confirmed is not lost: it is heard once the wake is confirmed', async () => {
+    const h = hands({ startDormant: true, transcripts: ['hey realtime', 'open paint'] });
+    h.session.start();
+    h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));
+    h.mics[0].onChunk!(loud(0.6));                    // the instruction starts right after the phrase, before the transcriber has answered
+    await tick(); await tick();
+    h.mics[0].onChunk!(quiet(1));
+    await tick(); await tick(); await tick();
+    expect(h.agent.sent).toEqual(['open paint']);
+  });
+  it('a second hit while one is being confirmed is not started twice', async () => {
+    const h = hands({ startDormant: true, transcripts: ['hey realtime'] });
+    h.session.start();
+    h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));
+    h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));
+    await tick(); await tick();
+    expect(h.recognizer.transcribe).toHaveBeenCalledTimes(1);
+  });
+  it('without a trace function nothing is written', async () => {
+    const h = hands({ startDormant: true, transcripts: ['hey realtime'] });
+    h.session.start();
+    h.wake.hit = true; h.mics[0].onChunk!(quiet(0.1));
+    await tick(); await tick();
+    expect(h.link.pills.at(-1)).toBe('listening');
+  });
+});
+
+describe('a lone filler or yes/no right after a tap or a wake', () => {
+  it('is ignored: the mic stays open, the next utterance is still taken as addressed', async () => {
+    const h = hands({ transcripts: ['okay', 'yes', 'and then she told me that she was never coming back to the city'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    await h.say();
+    expect(h.agent.sent).toEqual([]);
+    expect(h.link.pills.at(-1)).toBe('listening');
+    await h.say();
+    expect(h.agent.sent).toEqual(['and then she told me that she was never coming back to the city']);   // still addressed: no gate
+  });
+  it('not addressed (the mic was already open and nobody called it): it goes dormant, as before', async () => {
+    const h = hands({ transcripts: ['open paint', 'okay'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    h.agent.settle({ ok: true, text: 'Opened.' });
+    await tick(); await tick();
+    await h.say();
+    expect(h.agent.sent).toEqual(['open paint']);
+  });
+});
+
+describe('the gate while a request is running', () => {
+  it('a remark that only starts like a follow-up ("and then...") is not sent; a clear instruction is', async () => {
+    const h = hands({ transcripts: ['open paint', 'and then she told me it was fine', 'actually make it bigger', 'make it bigger'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    expect(h.agent.sent).toEqual(['open paint']);                    // running now
+    await h.say();                                                   // "and then she told me..." : not a clear instruction
+    expect(h.agent.sent).toEqual(['open paint']);
+    h.session.onKey('down'); h.advance(100); h.session.onKey('up'); await tick();   // back to listening
+    await h.say();                                                   // "actually ..." starts like a follow-up word only
+    expect(h.agent.sent).toEqual(['open paint']);
+  });
+  it('right after Done, a short follow-up is still taken', async () => {
+    const h = hands({ transcripts: ['open paint', 'and the other one too'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    h.agent.settle({ ok: true, text: 'Opened.' });
+    await tick(); await tick();
+    await h.say();
+    expect(h.agent.sent).toEqual(['open paint', 'and the other one too']);
+  });
+});
+
+describe('Stop while an instant command is working', () => {
+  it('the pill Stop during it: a refused instant command is not handed to the agent', async () => {
+    let release!: (r: { ok: boolean; text: string }) => void;
+    const c: ToolCaller = { call: () => new Promise(res => { release = res; }) };
+    const r = rig({ transcripts: ['close notepad'], instant: c });
+    await r.speak(1);
+    await tick();
+    r.session.pillStop();
+    release({ ok: false, text: 'No matching window found.' });
+    await tick(); await tick();
+    expect(r.agent.sent).toEqual([]);
+  });
+  it('a spoken stop during it does the same, and the next request still works', async () => {
+    let release!: (r: { ok: boolean; text: string }) => void;
+    const c: ToolCaller = { call: () => new Promise(res => { release = res; }) };
+    const r = rig({ transcripts: ['close notepad', 'draw a cat'], instant: c });
+    await r.speak(1);
+    await tick();
+    (r.session as unknown as { abortAll(m: string): void }).abortAll('Stopped.');
+    release({ ok: false, text: 'No matching window found.' });
+    await tick(); await tick();
+    expect(r.agent.sent).toEqual([]);
+    await r.speak(1);
+    expect(r.agent.sent).toEqual(['draw a cat']);
+  });
+});
+
+describe('the hotkey held in the middle of a hands-free utterance', () => {
+  it('sends the held speech once: the half-heard hands-free speech is dropped', async () => {
+    const h = hands({ transcripts: ['open paint'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    h.mics[0].onChunk!(loud(0.6));                         // the person starts talking hands-free ...
+    h.session.onKey('down'); h.advance(1000);              // ... and holds the key in the middle of it
+    h.mics[0].onChunk!(loud(1));
+    h.session.onKey('up'); await tick(); await tick(); await tick();
+    h.mics[0].onChunk!(quiet(1)); await tick(); await tick(); await tick();   // the pause that would have cut the old utterance
+    expect(h.agent.sent).toEqual(['open paint']);
+    expect(h.recognizer.transcribe).toHaveBeenCalledTimes(1);
   });
 });
