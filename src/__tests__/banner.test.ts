@@ -291,6 +291,17 @@ describe('the outline around the window the agent works in', () => {
     expect(outlines[0].written).toEqual(['TARGET 1440 100', 'TARGET 1970 300']);
   });
 
+  it.runIf(process.platform === 'win32')('realtime: the frame goes when the request is done (the pill stays), and comes back with the next act', () => {
+    controlBanner.pin();
+    controlBanner.realtimeMic('working');
+    controlBanner.setWorkingWindow({ processId: 100, handle: 0x5a0 });
+    controlBanner.realtimeMic('transcribing');                       // the person speaks again: the work is not over
+    controlBanner.realtimeMic('dormant');                            // done
+    controlBanner.setWorkingWindow({ processId: 100, handle: 0x5a0 });
+    expect(outlines[0].written).toEqual(['TARGET 1440 100', 'TARGET', 'TARGET 1440 100']);
+    expect(outlines.filter(o => !o.killed)).toHaveLength(1);         // the outline process and the pill are still up
+  });
+
   it('is told when there is no window any more, so it hides', () => {
     controlBanner.pin();
     controlBanner.setWorkingWindow({ processId: 100, handle: 0x5a0 });

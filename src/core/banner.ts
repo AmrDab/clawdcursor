@@ -566,6 +566,9 @@ class ControlBanner {
     if (process.platform !== 'win32' || !/^(idle|listening|transcribing|working|dormant)$/.test(state)) return;
     const first = this.rtMic === '';
     this.rtMic = state;
+    // The pill is pinned for the whole run, so nothing else ends a request: when realtime is not working any more, the window
+    // that was framed for it is let go (the next act frames its window again).
+    if (state !== 'working' && state !== 'transcribing') this.setWorkingWindow(undefined);
     if (first) this.pin();
     if (!this.paused) send(this.child, `MIC ${state}`);
   }
@@ -973,6 +976,7 @@ class ControlBanner {
     this.userHold = null;
     this.turnLabel = null;
     this.hostPillOff = false;
+    this.rtMic = ''; this.rtLines = '';
   }
 }
 
