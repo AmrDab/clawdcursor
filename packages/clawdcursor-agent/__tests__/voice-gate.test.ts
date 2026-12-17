@@ -166,9 +166,17 @@ describe('matchWake: the phrase at the start of what Parakeet heard', () => {
     ['In real time. Open paint', 'Open paint', false],
     ['Hey, Rye-tan!', '', true],
     ['Hay reel time open notepad', 'open notepad', true],
+    ['Heyrealtime', '', true],
+    ['Hayrealtime.', '', true],
+    ['Hey-realtime', '', true],
+    ['Hirealtime', '', true],
+    ['Heyrealtime open Paint', 'open Paint', true],
+    ['Heyrealtime, open Paint', 'open Paint', true],
+    ['um, heyrealtime open paint', 'open paint', true],
+    ['Heyreeltime', '', true],
   ];
   it.each(yes)('%s', (heard, rest, called) => expect(matchWake(heard)).toEqual({ woke: true, rest, called }));
-  it.each(['in real life', 'real time data is late', 'hey there', 'hey Ryan, lunch?', "it's time", 'hey Rita', 'Hey Rio, time to go', 'in real time we can see the data', 'the real time is five', 'open paint', 'they realtime is great', ''])('not: %s', heard => {
+  it.each(['in real life', 'real time data is late', 'hey there', 'hey Ryan, lunch?', "it's time", 'hey Rita', 'Hey Rio, time to go', 'in real time we can see the data', 'the real time is five', 'open paint', 'they realtime is great', 'heyrealty', 'Heyrealty open paint', 'hirealtors', 'theyrealtime', ''])('not: %s', heard => {
     const m = matchWake(heard);
     expect(m.woke).toBe(false);
     expect(m.rest).toBe(heard);

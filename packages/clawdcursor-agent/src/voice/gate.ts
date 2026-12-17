@@ -20,6 +20,12 @@ const WAKE_ONE = new Set(['realtime', 'reeltime', 'realtine', 'realtyme', 'realt
 const WAKE_FIRST = new Set(['real', 'reel', 'rio']);
 const WAKE_SECOND = new Set(['time', 'tine', 'tyme', 'thyme']);
 
+/** "heyrealtime", "hirealtime", "hayrealtime": the calling word and the name run together with no gap (a transcriber writes it as one word). */
+const JOINED_CALLS = ['hey', 'hay', 'hi', 'okay', 'ok', 'hello'];
+function joinedCall(w: string): boolean {
+  return JOINED_CALLS.some(c => w.startsWith(c) && WAKE_ONE.has(w.slice(c.length)));
+}
+
 /**
  * Is this the start of what was said "hey realtime"? Pure: the transcriber's text in, the phrase off the front and what
  * followed it out. The product is called by its name, and a transcriber writes that as "hey realtime", "hey real time",
@@ -42,6 +48,7 @@ export function matchWake(text: string): { woke: boolean; rest: string; called: 
   while (i < toks.length && WAKE_FILLERS.has(toks[i].w)) i++;
   const rest = (n: number) => toks.slice(n).map(t => t.raw).join(' ').replace(/^[\s,.!?;:-]+/, '').trim();
   const no = { woke: false, rest: text, called: false };
+  if (i < toks.length && joinedCall(toks[i].w)) return { woke: true, rest: rest(i + 1), called: true };
   const called = i < toks.length && WAKE_CALLS.has(toks[i].w);
   const start = called ? i + 1 : i;
   const bareIn = !called && toks[start]?.w === 'in' && !toks[start].stop;   // "in real time"
