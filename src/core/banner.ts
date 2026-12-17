@@ -489,6 +489,7 @@ class ControlBanner {
     this.userHold = e === 'resumed' ? null : e;
     this.refreshTurn();
     const isHeldNow = this.userHold === 'held';
+    if (wasHeld !== isHeldNow) this.onHeld?.(isHeldNow);
     if (wasHeld !== isHeldNow && !this.paused) send(this.child, isHeldNow ? 'HELD ON' : 'HELD OFF');
     // Held, the pill stays up (its Resume is the way back, touch); back to the agent, the idle hide counts again.
     if (wasHeld && !isHeldNow && this.child && !this.pinned && !this.paused) this.touch();
@@ -600,8 +601,14 @@ class ControlBanner {
   }
   /** A row chosen on the pill: only an id of the menu last sent counts. */
   private menuChoice(id: string): void {
-    if (MENU_ID.test(id) && this.rtMenuIds.has(id)) this.onChoose?.(id);
+    if (!MENU_ID.test(id) || !this.rtMenuIds.has(id)) return;
+    if (id === 'pause') holdControl('pill');          // the same as the pill's own Pause and Resume buttons
+    else if (id === 'resume') releaseHold('pill');
+    else this.onChoose?.(id);
   }
+  private onHeld: ((on: boolean) => void) | undefined;
+  /** Told when the user's hold (the pill's Pause) goes on or off, so realtime's menu offers the other one (realtime-link.ts). */
+  onHeldChange(fn: (on: boolean) => void): void { this.onHeld = fn; }
 
   /** Wire the double-click → stop callback (the `clawdcursor stop` flow). */
   configure(opts: { onStopRequested?: () => void }): void {
@@ -996,7 +1003,7 @@ class ControlBanner {
     this.userHold = null;
     this.turnLabel = null;
     this.hostPillOff = false;
-    this.rtMic = ''; this.rtLines = ''; this.rtMenu = ''; this.rtMenuIds = new Set(); this.onChoose = undefined;
+    this.rtMic = ''; this.rtLines = ''; this.rtMenu = ''; this.rtMenuIds = new Set(); this.onChoose = undefined; this.onHeld = undefined;
   }
 }
 

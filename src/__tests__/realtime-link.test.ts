@@ -100,6 +100,18 @@ describe('the pill menu', () => {
     expect(sent.filter(n => n.method === 'realtime/choose').map(n => n.params)).toEqual([{ token: TOKEN, id: 'stop' }, { token: TOKEN, id: 'model:claude:opus' }]);
     controlBanner.__resetForTests();
   });
+  it('the hold going on or off (the pill\'s Pause) is told to realtime', async () => {
+    const sent: { method: string; params: Record<string, unknown> }[] = [];
+    const s = { server: { fallbackNotificationHandler: undefined as undefined | ((n: { method: string; params?: unknown }) => Promise<void>), notification: async (n: { method: string; params?: Record<string, unknown> }) => { sent.push({ method: n.method, params: n.params ?? {} }); } } };
+    attachRealtimeLink(s, { CLAWDCURSOR_RUN_ID: 'r1', CLAWDCURSOR_RT_TOKEN: TOKEN }, target());
+    const b = controlBanner as unknown as { rtMenuIds: Set<string>; menuChoice(id: string): void };
+    b.rtMenuIds = new Set(['pause', 'resume']);
+    controlBanner.holdEvent('held'); controlBanner.holdEvent('held'); controlBanner.holdEvent('resumed');
+    await new Promise(r => setTimeout(r, 5));
+    expect(sent.map(n => [n.method, n.params.on])).toEqual([['realtime/held', true], ['realtime/held', false]]);
+    expect(sent.some(n => n.method === 'realtime/choose')).toBe(false);
+    controlBanner.__resetForTests();
+  });
 });
 
 describe('attachRealtimeLink', () => {
