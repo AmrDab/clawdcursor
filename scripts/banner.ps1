@@ -684,8 +684,8 @@ public class PillMenu : Form {
 }
 
 // The orb's geometry: a port of Thinking Orbs by Jakub Antalik (libraries.dev, github.com/Jakubantalik/Libraries.dev,
-// packages/thinking-orbs, MIT License, Copyright (c) 2026 Jakub Antalik; notice in scripts/THIRD_PARTY_NOTICES.md and at
-// the top of this file). Only what the pill shows, at the library's 20 px preset: working (orbits.ts), searching (globe,
+// packages/thinking-orbs, MIT License, Copyright (c) 2026 Jakub Antalik; the notice is in full at the top of this file and in
+// scripts/THIRD_PARTY_NOTICES.md). Only what the pill shows, at the library's 20 px preset: working (orbits.ts), searching (globe,
 // lattice.ts), listening (wave, lattice.ts) and breathing (ring, ribbon.ts with faceOn). The numbers are the
 // library's resolved presets (spec/orbs-golden.json "resolved"); Frame() returns the library's frame (core.ts finalizeFrame):
 // x, y, z, radius, ink, alpha for each dot, far to near, and src/__tests__/banner-orb.system.test.ts checks it against that
