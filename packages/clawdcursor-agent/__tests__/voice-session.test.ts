@@ -39,7 +39,7 @@ class FakeAgent implements VoiceAgent {
   close() { this.closed = true; }
 }
 
-function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; media?: ToolCaller; link?: Link; makeWake?: () => WakeWord; startDormant?: boolean; idleMs?: number; followMs?: number; clock?: () => number; certainty?: { reset(): void; describe(): string } } = {}) {
+function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; media?: ToolCaller; link?: Link; makeWake?: () => WakeWord; startDormant?: boolean; resume?: () => Promise<boolean>; idleMs?: number; followMs?: number; clock?: () => number; certainty?: { reset(): void; describe(): string } } = {}) {
   const lines: string[] = [];
   const mics: FakeMic[] = [];
   const agent = new FakeAgent();
@@ -47,7 +47,7 @@ function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolC
   const hook: Hook & { stopped: boolean } = { stopped: false, start() { /* the test calls onKey */ }, stop() { this.stopped = true; } };
   const recognizer = { transcribe: vi.fn(async () => heard.shift() ?? '') };
   const session = new VoiceSession({ postRollMs: 0,
-    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, makeWake: opts.makeWake, startDormant: opts.startDormant, idleMs: opts.idleMs, followMs: opts.followMs, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
+    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, makeWake: opts.makeWake, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, followMs: opts.followMs, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
     saveAudio: opts.saveAudio, now: () => new Date('2026-12-15T12:00:00Z'),
   });
   /** hold, speak `s` seconds, release */
@@ -755,11 +755,11 @@ class FakeLink implements Link {
 const loud = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE)).fill(0.1);
 const quiet = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE));
 
-function hands(opts: { transcripts?: string[]; wake?: boolean; idleMs?: number; instant?: ToolCaller; media?: ToolCaller; followMs?: number; startDormant?: boolean; certainty?: { reset(): void; describe(): string } } = {}) {
+function hands(opts: { transcripts?: string[]; wake?: boolean; idleMs?: number; instant?: ToolCaller; media?: ToolCaller; followMs?: number; startDormant?: boolean; resume?: () => Promise<boolean>; certainty?: { reset(): void; describe(): string } } = {}) {
   const link = new FakeLink();
   const wake = { fed: 0, hit: false, resets: 0, accept() { this.fed++; if (this.hit) { this.hit = false; return true; } return false; }, reset() { this.resets++; } };
   let t = 1_000_000;
-  const r = rig({ transcripts: opts.transcripts, link, makeWake: opts.wake === false ? undefined : () => wake as unknown as WakeWord, startDormant: opts.startDormant, idleMs: opts.idleMs, followMs: opts.followMs, instant: opts.instant, media: opts.media, certainty: opts.certainty, clock: () => t });
+  const r = rig({ transcripts: opts.transcripts, link, makeWake: opts.wake === false ? undefined : () => wake as unknown as WakeWord, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, followMs: opts.followMs, instant: opts.instant, media: opts.media, certainty: opts.certainty, clock: () => t });
   const advance = (ms: number) => { t += ms; };
   /** a quick tap of the hotkey */
   const tap = async () => { r.session.onKey('down'); advance(100); r.session.onKey('up'); await tick(); };
@@ -1153,5 +1153,50 @@ describe("the pill's Stop (pillStop)", () => {
     h.session.pillStop();
     expect(h.lines.filter(l => /^Stopped\./.test(l))).toEqual(['Stopped. Tap the hotkey.']);
     expect(h.link.pills.at(-1)).toBe('idle');
+  });
+});
+
+describe('after the pill Stop, the next request gives control back first', () => {
+  const holdSay = (h: ReturnType<typeof hands>) => { h.session.onKey('down'); h.advance(1000); h.mics[0].onChunk!(loud(1)); h.session.onKey('up'); };
+  it('the stop itself does not resume; the next request resumes once, then runs', async () => {
+    const resume = vi.fn(async () => true);
+    const h = hands({ startDormant: true, transcripts: ['write a poem', 'draw a cat'], resume });
+    h.session.start();
+    h.session.pillStop();
+    expect(resume).not.toHaveBeenCalled();
+    holdSay(h);
+    await tick(); await tick(); await tick();
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(h.agent.sent).toEqual(['write a poem']);
+    h.agent.settle({ ok: true, text: 'Done.' });
+    await tick(); await tick();
+    holdSay(h);
+    await tick(); await tick(); await tick();
+    expect(resume).toHaveBeenCalledTimes(1);               // only once: the stop was lifted
+    expect(h.agent.sent).toEqual(['write a poem', 'draw a cat']);
+  });
+  it('an instant or media request resumes first too', async () => {
+    const resume = vi.fn(async () => true);
+    const calls: string[] = [];
+    const media: ToolCaller = { async call() { calls.push('media'); return { ok: true, text: 'ok' }; } };
+    const h = hands({ startDormant: true, transcripts: ['pause'], resume, media });
+    h.session.start();
+    h.session.pillStop();
+    holdSay(h);
+    await tick(); await tick(); await tick();
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual(['media']);
+  });
+  it('a failed resume drops the request, says so, and realtime stays', async () => {
+    const resume = vi.fn(async () => false);
+    const h = hands({ startDormant: true, transcripts: ['write a poem'], resume });
+    h.session.start();
+    h.session.pillStop();
+    holdSay(h);
+    await tick(); await tick(); await tick();
+    expect(h.agent.sent).toEqual([]);
+    expect(h.lines).toContain('Could not give control back; run `clawdcursor resume`.');
+    expect(h.mics[0].stopped).toBe(false);
+    expect(h.link.pills.at(-1)).toBe('dormant');
   });
 });

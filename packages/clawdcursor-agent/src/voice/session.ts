@@ -76,6 +76,8 @@ export interface SessionDeps {
   makeWake?: () => WakeWord;
   /** The hotkey as the person knows it ("Ctrl+Win"), for the lines printed when it listens or goes dormant. */
   hotkeyLabel?: string;
+  /** Gives control back (`clawdcursor resume`) after the pill's Stop: asked for at the next deliberate request, not before. */
+  resume?: () => Promise<boolean>;
   /** The wake model is installed: realtime starts dormant (mic open, wake word only) and returns to dormant after a request. */
   startDormant?: boolean;
   /** Overrides, for tests. */
@@ -119,6 +121,8 @@ export class VoiceSession {
   private card: CardInfo | null = null;
   private cardForced = false;                         // hands-free was started only to hear this card's answer
   private cardWrong = false;
+  private resumeNeeded = false;                    // the pill's Stop is still in force: the next request gives control back first
+  private resuming: Promise<boolean> | null = null;
   private addressed = false;                         // a tap or a wake just now: the next hands-free utterance is for realtime, whatever it says
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private lastDoneAt = 0;
@@ -320,6 +324,17 @@ export class VoiceSession {
   }
 
   private submit(text: string): void {
+    if (!this.resumeNeeded || !this.d.resume) { this.submitNow(text); return; }
+    // The stop halts every clawdcursor process, other agents included, so it is lifted only now that the person asks for something.
+    this.resuming ??= this.d.resume().then(ok => ok, () => false).then(ok => { if (ok) this.resumeNeeded = false; this.resuming = null; return ok; });
+    void this.resuming.then(ok => {
+      if (this.closed) return;
+      if (ok) this.submitNow(text);
+      else { this.d.out('Could not give control back; run `clawdcursor resume`.'); this.thread?.add('ack', 'Could not give control back.'); this.showPill(); }
+    });
+  }
+
+  private submitNow(text: string): void {
     const media = this.d.media ? matchMedia(text) : null;
     if (media) {
       void this.runMedia(media).then(why => { if (why !== null && !this.closed) this.enqueue(`${text}\n\n${TRIED_DIRECTLY}`); });
@@ -607,7 +622,8 @@ export class VoiceSession {
 
   /**
    * The pill's Stop: the work stops, realtime stays. The running request is killed and the queue dropped, an open question is
-   * closed, and it goes dormant (idle, with no wake word). The caller clears the stop itself, so the next request is not refused.
+   * closed, and it goes dormant (idle, with no wake word). The stop stays in force (it halts every clawdcursor process, other
+   * agents included) until the next request, which gives control back first (submit).
    */
   pillStop(): void {
     if (this.closed) return;
@@ -623,6 +639,7 @@ export class VoiceSession {
       this.resetHf();
       this.wake?.reset();
     }
+    this.resumeNeeded = true;
     this.d.out(`Stopped. ${wakes ? "Say 'hey realtime' or tap" : 'Tap'} ${this.key()}.`);
     if (!wasRunning) this.thread?.add('ack', 'Stopped.');   // a running request adds it itself when it ends
     this.showPill();

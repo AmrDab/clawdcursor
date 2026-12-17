@@ -27,6 +27,17 @@ describe('who stopped', () => {
     await vi.waitFor(() => expect(seen).toEqual(['pill', 'cli']));
     end();
   });
+  it('a different stop over one still in force is reported too (clawdcursor stop after the pill stop)', async () => {
+    const seen: string[] = [];
+    const end = watchStop(dir, by => seen.push(by), 10);
+    fs.writeFileSync(stoppedFile(dir), JSON.stringify({ by: 'pill', at: 1 }));
+    await vi.waitFor(() => expect(seen).toEqual(['pill']));
+    await new Promise(r => setTimeout(r, 40));
+    expect(seen).toEqual(['pill']);                          // the same stop is not reported twice
+    fs.writeFileSync(stoppedFile(dir), JSON.stringify({ by: 'cli', at: 2 }));
+    await vi.waitFor(() => expect(seen).toEqual(['pill', 'cli']));
+    end();
+  });
 });
 
 describe('watchStop', () => {

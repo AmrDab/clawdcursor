@@ -285,7 +285,7 @@ describe('clawdcursor realtime', () => {
       expect(r.closed.bridge).toBe(1);
       r.cleanup();
     });
-    it("the pill's Stop keeps realtime: the work stops, the stop is cleared, the pill stays, and it goes dormant", async () => {
+    it("the pill's Stop keeps realtime and leaves the stop in place (no resume); `clawdcursor stop` still ends it", async () => {
       const r = rig({ hold: true });
       let on: (by: string) => void = () => {};
       const resume = vi.fn(async () => true);
@@ -294,31 +294,16 @@ describe('clawdcursor realtime', () => {
       const done = runVoice({}, ctx(r.dataDir), r.deps);
       await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true));
       on('pill');
-      await vi.waitFor(() => expect(resume).toHaveBeenCalledTimes(1));
-      expect(r.lines.some(l => /^Stopped\. (Say 'hey realtime' or tap|Tap) Ctrl\+Win\.$/.test(l))).toBe(true);
+      await vi.waitFor(() => expect(r.lines.some(l => /^Stopped\. (Say 'hey realtime' or tap|Tap) Ctrl\+Win\.$/.test(l))).toBe(true));
+      expect(resume).not.toHaveBeenCalled();           // other agents stay stopped too
       expect(r.lines).not.toContain('Stopped. Goodbye.');
       expect(r.closed.bridge).toBe(0);
       expect(r.events).not.toContain('hook stop');
-      on('pill');                                   // and again: a second stop later still only stops the work
-      await vi.waitFor(() => expect(resume).toHaveBeenCalledTimes(2));
-      expect(r.closed.bridge).toBe(0);
-      on('cli');                                    // `clawdcursor stop` ends it
+      on('cli');                                       // `clawdcursor stop` ends it
       const res = await done;
       expect(res.exitCode).toBe(0);
       expect(r.lines.filter(l => l === 'Stopped. Goodbye.')).toHaveLength(1);
       expect(r.closed.bridge).toBe(1);
-      r.cleanup();
-    });
-    it("the pill's Stop whose resume fails ends realtime (it would refuse every request)", async () => {
-      const r = rig({ hold: true });
-      let on: (by: string) => void = () => {};
-      r.deps.resume = async () => false;
-      r.deps.watchStop = (_d, cb) => { on = cb; return () => {}; };
-      const done = runVoice({}, ctx(r.dataDir), r.deps);
-      await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true));
-      on('pill');
-      expect((await done).exitCode).toBe(0);
-      expect(r.lines).toContain('Stopped. Goodbye.');
       r.cleanup();
     });
     it('starting again clears a stop from before, and says so in one line', async () => {
