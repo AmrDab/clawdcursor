@@ -120,11 +120,29 @@ export function npmCli(node: string = process.execPath, platform: string = proce
   return candidates.find(c => fs.existsSync(c)) ?? null;
 }
 
+/**
+ * npm when it is not next to this Node (a version manager: fnm and nvm keep it beside a Node that is not the one on PATH, Volta
+ * answers to a shim): the folders on PATH, in order. A folder with npm's own JS file is run with this Node; one with an npm.exe
+ * (Volta's shim) is run as it is. An npm.cmd cannot be started without a shell, so it is not used.
+ */
+export function npmOnPath(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform, exists: (p: string) => boolean = fs.existsSync): { js: string } | { exe: string } | null {
+  const sep = platform === 'win32' ? ';' : ':';
+  for (const dir of (env.PATH ?? env.Path ?? '').split(sep).filter(Boolean)) {
+    const js = [path.join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js'), path.join(dir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')].find(exists);
+    if (js) return { js };
+    if (platform === 'win32' && exists(path.join(dir, 'npm.exe'))) return { exe: path.join(dir, 'npm.exe') };
+  }
+  return null;
+}
+
 function runNpm(args: string[]): Promise<number> {
   const cli = npmCli();
+  const found = cli ? null : npmOnPath();
   return new Promise(resolve => {
     // npm is a .cmd launcher on Windows, which cannot be started without a shell: its own JS file is run with this Node.
     const child = cli ? spawn(process.execPath, [cli, ...args], { stdio: 'inherit', shell: false })
+      : found && 'js' in found ? spawn(process.execPath, [found.js, ...args], { stdio: 'inherit', shell: false })
+      : found ? spawn(found.exe, args, { stdio: 'inherit', shell: false })
       : process.platform === 'win32' ? null : spawn('npm', args, { stdio: 'inherit', shell: false });
     if (!child) return resolve(127);
     child.once('error', () => resolve(127));

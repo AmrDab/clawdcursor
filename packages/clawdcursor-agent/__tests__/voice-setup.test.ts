@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { PARAKEET, PARAKEET_DIR, downloadAsset, fetchModels, missingModels, modelPaths, modelsDir, wakePaths, KWS, type ModelAsset } from '../src/voice/models';
-import { LOCK_DIR, VOICE_PACKAGES, depsDir, ensureVoiceModels, ensureVoicePackages, installArgs, installCommandText, missingPackages, unsupportedReason, type SetupDeps } from '../src/voice/setup';
+import { LOCK_DIR, VOICE_PACKAGES, depsDir, ensureVoiceModels, ensureVoicePackages, installArgs, installCommandText, missingPackages, npmOnPath, unsupportedReason, type SetupDeps } from '../src/voice/setup';
 
 let dataDir: string;
 beforeEach(() => { dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-setup-')); });
@@ -253,4 +253,21 @@ describe('unpacking the archive', () => {
     expect(fs.existsSync(path.join(modelsDir(dataDir), PARAKEET_DIR))).toBe(false);
     expect(fs.readdirSync(modelsDir(dataDir)).filter(n => n.startsWith('.unpack-'))).toEqual([]);
   });
+});
+
+describe('npm when it is not next to this Node (npmOnPath)', () => {
+  const has = (...ps: string[]) => (p: string) => ps.map(x => x.replace(/\\/g, '/')).includes(p.replace(/\\/g, '/'));
+  it('a PATH folder with npm\'s own JS file (fnm, nvm): that file, run with this Node', () => {
+    const r = npmOnPath({ PATH: 'C:/x;C:/fnm/node-versions/v22/installation' }, 'win32', has('C:/fnm/node-versions/v22/installation/node_modules/npm/bin/npm-cli.js'));
+    expect(r).toEqual({ js: expect.stringMatching(/fnm.*npm-cli\.js$/) });
+  });
+  it('POSIX layout: <prefix>/bin on PATH, npm in <prefix>/lib', () => {
+    const r = npmOnPath({ PATH: '/usr/bin:/home/u/.fnm/v22/bin' }, 'linux', has('/home/u/.fnm/v22/lib/node_modules/npm/bin/npm-cli.js'));
+    expect(r).toEqual({ js: expect.stringMatching(/\.fnm.*npm-cli\.js$/) });
+  });
+  it('Volta\'s npm.exe shim on Windows is run as it is; an npm.cmd alone is not used', () => {
+    expect(npmOnPath({ PATH: 'C:/Volta' }, 'win32', has('C:/Volta/npm.exe'))).toEqual({ exe: expect.stringMatching(/Volta.npm\.exe$/) });
+    expect(npmOnPath({ PATH: 'C:/Volta' }, 'win32', has('C:/Volta/npm.cmd'))).toBeNull();
+  });
+  it('nothing found: null', () => expect(npmOnPath({ PATH: '/a:/b' }, 'linux', () => false)).toBeNull());
 });
