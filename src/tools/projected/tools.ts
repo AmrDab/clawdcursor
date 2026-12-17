@@ -12,6 +12,7 @@
  * rank-before-truncate sense layer surface its buttons.
  */
 
+import { readFront } from '../../platform/front-read';
 import { CLICK_PATH_MAX_POINTS, CLICK_PATH_MAX_MS, CLICK_INTERVAL_DEFAULT_MS, CLICK_INTERVAL_MAX_MS, KEY_REPEAT_MAX, WAIT_ELEMENT_DEFAULT_MS, WAIT_ELEMENT_MAX_MS } from '../../core/stated-limits';
 import type { UnifiedTool, AgentToolContext } from './types';
 import { imageScale, scaleCoord, screenCenter, mapImagePoint, mapImageLength } from '../../platform/coord-scale';
@@ -753,10 +754,10 @@ export function buildUnifiedTools(): UnifiedTool[] {
         const scale = space === 'image' ? imageScale(ctx) : 1;
         // Image coords go through the last frame (any monitor); screen coords pass through.
         const { x, y } = space === 'image' ? mapImagePoint(ix, iy, scale) : { x: scaleCoord(ix, 1), y: scaleCoord(iy, 1) };
-        const before = await ctx.platform.getActiveWindow().catch(() => null);
+        const before = await readFront(ctx.platform).catch(() => null);
         const activation = await ctx.platform.mouseClick(x, y, { button, count });
         await sleep(150);
-        const after = await ctx.platform.getActiveWindow().catch(() => null);
+        const after = await readFront(ctx.platform).catch(() => null);
         const note = warning ? ` (${warning})` : '';
         // Another app in front after the click is the click WORKING when that app owns the point: ask only then.
         const atPoint = windowChange(before, after) === 'other-app'
@@ -801,7 +802,7 @@ export function buildUnifiedTools(): UnifiedTool[] {
           const scaled = pts.map(p => space === 'image'
             ? mapImagePoint(Number(p.x), Number(p.y), scale)
             : { x: scaleCoord(Number(p.x), 1), y: scaleCoord(Number(p.y), 1) });
-          const beforeP = await ctx.platform.getActiveWindow().catch(() => null);
+          const beforeP = await readFront(ctx.platform).catch(() => null);
           await ctx.platform.mouseMove(scaled[0].x, scaled[0].y);
           await ctx.platform.mouseDown('left');
           try {
@@ -814,7 +815,7 @@ export function buildUnifiedTools(): UnifiedTool[] {
             await ctx.platform.mouseUp('left');
           }
           await sleep(200);
-          const afterP = await ctx.platform.getActiveWindow().catch(() => null);
+          const afterP = await readFront(ctx.platform).catch(() => null);
           return { success: true, text: `Stepped-drag through ${pts.length} ${space} points → screen (${scaled[0].x},${scaled[0].y})…(${scaled[scaled.length - 1].x},${scaled[scaled.length - 1].y}) [×${scale}]${focusBreadcrumb(beforeP, afterP)}` };
         }
 
@@ -826,10 +827,10 @@ export function buildUnifiedTools(): UnifiedTool[] {
         const toDrv = (px: number, py: number) => space === 'image' ? mapImagePoint(px, py, scale) : { x: scaleCoord(px, 1), y: scaleCoord(py, 1) };
         const { x: sx, y: sy } = toDrv(start.x, start.y);
         const { x: ex, y: ey } = toDrv(end.x, end.y);
-        const before = await ctx.platform.getActiveWindow().catch(() => null);
+        const before = await readFront(ctx.platform).catch(() => null);
         await ctx.platform.mouseDrag(sx, sy, ex, ey);
         await sleep(200);
-        const after = await ctx.platform.getActiveWindow().catch(() => null);
+        const after = await readFront(ctx.platform).catch(() => null);
         return { success: true, text: `Dragged ${space} (${start.x},${start.y})→(${end.x},${end.y}) → screen (${sx},${sy})→(${ex},${ey}) [×${scale}]${focusBreadcrumb(before, after)}` };
       },
     },
@@ -1783,7 +1784,7 @@ async function clickPath(args: Record<string, unknown>, ctx: AgentToolContext) {
   const scaled = points.map(p => space === 'image'
     ? mapImagePoint(Number(p.x), Number(p.y), scale)
     : { x: scaleCoord(Number(p.x), 1), y: scaleCoord(Number(p.y), 1) });
-  const before = await ctx.platform.getActiveWindow().catch(() => null);
+  const before = await readFront(ctx.platform).catch(() => null);
   for (let i = 0; i < scaled.length; i++) {
     if (i > 0 && await timeWait(() => sleepUnlessStopped(interval))) throw new Error(`${STOPPED_TEXT} (${i} of ${scaled.length} points were clicked first)`);
     try { await ctx.platform.mouseClick(scaled[i].x, scaled[i].y, { button, count }); }
@@ -1793,7 +1794,7 @@ async function clickPath(args: Record<string, unknown>, ctx: AgentToolContext) {
     }
   }
   await sleep(150);
-  const after = await ctx.platform.getActiveWindow().catch(() => null);
+  const after = await readFront(ctx.platform).catch(() => null);
   const last = scaled[scaled.length - 1];
   return { success: true, text: `Clicked ${button} x${count} at ${scaled.length} ${space} points → screen (${scaled[0].x},${scaled[0].y})…(${last.x},${last.y}) [×${scale}]${focusBreadcrumb(before, after)}` };
 }

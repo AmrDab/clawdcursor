@@ -20,6 +20,7 @@
  * This is the "batched planning" middle path: most of Code Mode's efficiency,
  * none of the sandbox's hard problems (see the architecture review).
  */
+import { readFront } from '../platform/front-read';
 import { BATCH_MAX_STEPS } from '../core/stated-limits';
 import { getTool, getCompactTools } from './registry';
 import { windowTextIncludes } from '../platform/window-text';
@@ -286,7 +287,7 @@ export function getBatchTools(): ToolDefinition[] {
         }
 
         // Once per batch: what the window in front did across all its steps (#357), by identity, never by title.
-        const window = () => ctx.platform?.getActiveWindow().catch(() => null) ?? Promise.resolve(null);
+        const window = () => ctx.platform ? readFront(ctx.platform).catch(() => null) : Promise.resolve(null);
         // Refused before step 1, not after the first steps have run.
         const cap = typeof params.maxSteps === 'number' ? params.maxSteps : DEFAULT_MAX_STEPS;
         if (steps.length > cap) {

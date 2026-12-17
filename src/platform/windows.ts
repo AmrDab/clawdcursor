@@ -358,6 +358,29 @@ export class WindowsAdapter implements PlatformAdapter {
     return w ? withHostedApp(w) : null;
   }
 
+  /**
+   * Who is in front, by Win32 only (bridge get-foreground-id): process, window handle, class, caption, shell / owned / hosted
+   * app. No bounds and no minimized state (they are zero / false here): a caller that needs them asks getActiveWindow. The
+   * input guard reads this on every input; the UIA read behind getActiveWindow waits on the app's UI thread.
+   */
+  async getForegroundIdentity(): Promise<WindowInfo | null> {
+    try {
+      const fg = await psRunner.run({ cmd: 'get-foreground-id' }) as any;
+      if (!fg || fg.success === false) return null;
+      const w: WindowInfo = {
+        ...this.normalizeWindow({ title: fg.title ?? '', processName: fg.processName ?? '', processId: fg.processId ?? 0, handle: fg.handle,
+          bounds: { x: 0, y: 0, width: 0, height: 0 }, isMinimized: false }),
+        ...(typeof fg.className === 'string' && fg.className ? { className: fg.className } : {}),
+        ...(typeof fg.appName === 'string' && fg.appName ? { appName: fg.appName } : {}),
+        ...(fg.shell === true ? { shell: true } : {}),
+        ...(fg.owned === true ? { owned: true } : {}),
+        ...(Number.isInteger(fg.hostedProcessId) && fg.hostedProcessId > 0 ? { hostedProcessId: fg.hostedProcessId as number,
+          hostedProcessName: String(fg.hostedProcessName ?? ''), hostedAppName: typeof fg.hostedAppName === 'string' ? fg.hostedAppName : undefined } : {}),
+      };
+      return withHostedApp(w);
+    } catch { return null; }
+  }
+
   private async readActiveWindow(): Promise<WindowInfo | null> {
     try {
       const fg = await psRunner.run({ cmd: 'get-foreground-window' }) as any;
