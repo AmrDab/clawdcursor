@@ -715,10 +715,10 @@ export class VoiceSession {
     void this.d.wakeCheck?.then(ok => {
       if (this.closed) return;
       if (ok) { this.wakeReady = true; return; }
-      this.wakeOff = true;
+      this.wakeOff = true; this.refreshMenu();
       this.d.out(`Wake word off: this PC is too slow for it; tap ${this.key()}.`);
       if (this.state === 'dormant' && !this.card) { this.state = 'idle'; this.closeMic(); this.showPill(); }
-    }, () => { this.wakeOff = true; if (this.state === 'dormant') { this.state = 'idle'; this.closeMic(); this.showPill(); } });
+    }, () => { this.wakeOff = true; this.refreshMenu(); if (this.state === 'dormant') { this.state = 'idle'; this.closeMic(); this.showPill(); } });
   }
 
   /** The mic stays open, but only the wake word is listened for. */

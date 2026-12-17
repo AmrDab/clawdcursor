@@ -232,6 +232,6 @@ export class ChordCapture {
   keyup(): string | null {
     if (!this.any) return null;
     const order: Modifier[] = ['ctrl', 'alt', 'shift', 'meta'];
-    return [...order.filter(m => this.mods.has(m)), ...(this.main ? [this.main] : [])].join('+');
+    return [...order.filter(m => this.mods.has(m)).map(m => m[0].toUpperCase() + m.slice(1)), ...(this.main ? [this.main] : [])].join('+');
   }
 }

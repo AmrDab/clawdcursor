@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { HotkeyTracker, defaultHotkey, describeHotkey, parseHotkey, type KeyEvent , hotkeyClash } from '../src/voice/hotkey';
+import { ChordCapture, HotkeyTracker, defaultHotkey, describeHotkey, parseHotkey, type KeyEvent , hotkeyClash } from '../src/voice/hotkey';
 
 const KEYS = { Space: 57, Escape: 1, F9: 67, A: 30, Ctrl: 29, CtrlRight: 3613, Alt: 56, AltRight: 3640, Shift: 42, ShiftRight: 54, Meta: 3675, MetaRight: 3676, F24: 107, D: 32 };
 const ev = (keycode: number, mods: Partial<Record<'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey', boolean>> = {}): KeyEvent =>
@@ -233,5 +233,33 @@ describe('hotkeyClash: known clashes, with the reason', () => {
   it('allows the default and ordinary chords', () => {
     for (const s of ['Ctrl+Win', 'Ctrl+Alt+F9', 'Ctrl+Shift+F9', 'Ctrl+Alt+Win']) expect(clash(s)).toBeNull();
     expect(hotkeyClash(parseHotkey('Ctrl+Cmd'), 'darwin')).toBeNull();
+  });
+});
+
+describe('capturing a chord for "Change hotkey"', () => {
+  const keys = { ...KEYS, F1: 59, ArrowLeft: 14 };
+  it('names the keys held when the first one goes up, as parseHotkey reads them', () => {
+    const c = new ChordCapture(keys);
+    expect(c.keydown(ev(KEYS.Ctrl, { ctrlKey: true }))).toBeNull();
+    expect(c.keydown(ev(KEYS.Alt, { ctrlKey: true, altKey: true }))).toBeNull();
+    expect(c.keydown(ev(KEYS.F9, { ctrlKey: true, altKey: true }))).toBeNull();
+    const spec = c.keyup();
+    expect(spec).toBe('Ctrl+Alt+F9');
+    expect(parseHotkey(spec!)).toEqual({ mods: ['ctrl', 'alt'], key: 'F9' });
+  });
+  it('modifiers alone (either side) make a modifier-only chord', () => {
+    const c = new ChordCapture(keys);
+    c.keydown(ev(KEYS.CtrlRight, { ctrlKey: true })); c.keydown(ev(KEYS.MetaRight, { ctrlKey: true, metaKey: true }));
+    expect(c.keyup()).toBe('Ctrl+Meta');
+  });
+  it('Escape cancels; a key released that was never pressed here (from before) is not a chord', () => {
+    const c = new ChordCapture(keys);
+    expect(c.keyup()).toBeNull();
+    expect(c.keydown(ev(KEYS.Escape))).toBe('cancel');
+  });
+  it('a bare letter is reported as typed, for the caller to refuse', () => {
+    const c = new ChordCapture(keys);
+    c.keydown(ev(KEYS.A));
+    expect(c.keyup()).toBe('A');
   });
 });

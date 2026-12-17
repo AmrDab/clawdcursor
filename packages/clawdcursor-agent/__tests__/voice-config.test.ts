@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { CLAUDE_MODELS, modelLabel, readRealtimeConfig, realtimeConfigPath } from '../src/voice/config';
+import { CLAUDE_MODELS, modelLabel, readRealtimeConfig, realtimeConfigPath, writeRealtimeConfig } from '../src/voice/config';
 
 let dir: string;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-cfg-')); });
@@ -27,5 +27,14 @@ describe('realtime.json', () => {
     expect(modelLabel('opus')).toBe('Opus 5.5');
     expect(modelLabel('haiku')).toBe('Haiku 5.5');
     expect(modelLabel('claude-sonnet-5-5')).toBe('claude-sonnet-5-5');
+  });
+});
+
+describe('the wake word and microphone choices', () => {
+  it('are read back: wake only when it is off, the microphone by name', () => {
+    writeRealtimeConfig(dir, { agent: 'claude', model: 'opus', wake: false, mic: ' Headset ' });
+    expect(readRealtimeConfig(dir)).toEqual({ agent: 'claude', model: 'opus', wake: false, mic: 'Headset' });
+    writeRealtimeConfig(dir, { wake: true, mic: '' });
+    expect(readRealtimeConfig(dir)).toEqual({});
   });
 });
