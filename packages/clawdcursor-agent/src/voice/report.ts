@@ -14,7 +14,7 @@ export const REPORT_RUNS = 20;
 const SEND_TIMEOUT_MS = 10_000;
 const RUN_CHARS = 7_500;   // the receiver refuses a run over 8000
 
-export const REPORT_QUESTION = 'Send a report to the clawdcursor team? Resume sends it.';
+export const REPORT_QUESTION = 'Realtime would like to send a report to the clawdcursor team. Resume sends it, End task cancels.';
 export const REPORT_DETAIL = "It has what you asked realtime, each step's name, time and error code, and its lessons. No screenshots or screen text.";
 
 export interface ReportInfo { clawdcursor: string; addon: string; agent: string; model?: string; speech?: string; wake: boolean }
