@@ -56,6 +56,16 @@ describe('hand-off stamp', () => {
     fs.writeFileSync(handoffFile(RUN, dir), 'not json');
     expect(handoffAt()).toBe(0);
   });
+  it('a stamp dated in the future excuses nothing (beyond now + the slack)', async () => {
+    stamp(RUN, Date.now() + 3_600_000);
+    expect(handoffAt()).toBe(0);
+    inputAgo(1000);
+    expect(await userQuietForFront()).toBe(false);
+    const near = Date.now() + 100;                  // clock skew inside the slack is still taken
+    stamp(RUN, near);
+    fs.utimesSync(handoffFile(RUN, dir), new Date(), new Date(Date.now() + 5000));
+    expect(handoffAt()).toBe(near);
+  });
   it('re-reads when a new release is stamped (cached by mtime)', () => {
     stamp(RUN, 111);
     expect(handoffAt()).toBe(111);

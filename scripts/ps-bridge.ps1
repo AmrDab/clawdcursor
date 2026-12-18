@@ -1,13 +1,13 @@
 # Persistent PowerShell UIA Bridge
 # Reads newline-delimited JSON commands from stdin, writes results to stdout.
-# Keeps UI Automation assemblies and Win32 types loaded between calls —
+# Keeps UI Automation assemblies and Win32 types loaded between calls -
 # eliminates 200-500ms PowerShell startup overhead on every a11y operation.
 
 # Force UTF-8 on stdin/stdout so non-ASCII window titles, accessibility
 # names, and clipboard contents survive the round-trip to Node. Without
 # this, PowerShell uses the system code page (Windows-1252 in most
-# locales) while Node decodes as UTF-8 — every non-ASCII char arrives as
-# `?` or `�`. Also sets $OutputEncoding so PS-side `ConvertTo-Json`
+# locales) while Node decodes as UTF-8 - every non-ASCII char arrives as
+# `?` or `U+FFFD`. Also sets $OutputEncoding so PS-side `ConvertTo-Json`
 # doesn't re-encode the output through the legacy console codepath.
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
@@ -221,7 +221,7 @@ public static class ScreenPM {
     }
     return IntPtr.Zero;
   }
-  // Per-monitor v2 (Windows 10 1703+); v1 on 1607 — both give physical pixels.
+  // Per-monitor v2 (Windows 10 1703+); v1 on 1607 - both give physical pixels.
   public static IntPtr Aware() {
     IntPtr prev = SetThreadDpiAwarenessContext(new IntPtr(-4));
     return prev != IntPtr.Zero ? prev : SetThreadDpiAwarenessContext(new IntPtr(-3));
@@ -407,7 +407,7 @@ function Get-ShownValue($Element, $cur, $typeName) {
     return $nodeValue
 }
 
-# ── UI tree builder ───────────────────────────────────────────────────────────
+# -- UI tree builder -----------------------------------------------------------
 function ConvertTo-UINode {
     param(
         [System.Windows.Automation.AutomationElement]$Element,
@@ -435,14 +435,14 @@ function ConvertTo-UINode {
     # Structural containers (Pane/Group/Custom) only carry meaning when NAMED
     # ("Reading Pane", "Chrome Legacy Window"); an unnamed one is pure layout.
     # They live in $interactiveTypes, which force-emitted every anonymous
-    # WebView2 wrapper as a name:"" node — bloating the tree AND consuming
+    # WebView2 wrapper as a name:"" node - bloating the tree AND consuming
     # depth budget, so real controls 10+ Panes deep never made it into the
     # snapshot. Unnamed structural nodes route to the pass-through branch.
     $isUnnamedStructural = (-not $hasName) -and ($typeName -eq 'ControlType.Pane' -or $typeName -eq 'ControlType.Group' -or $typeName -eq 'ControlType.Custom')
     $isInteractive = ($interactiveTypes -contains $typeName) -and -not $isUnnamedStructural
 
     if (-not $isInteractive -and -not $hasName -and $Depth -gt 0) {
-        # Unnamed non-interactive pass-through — flattened out of the output
+        # Unnamed non-interactive pass-through - flattened out of the output
         # (children are emitted in its place), so it must NOT consume semantic
         # depth either. WebView2/Electron apps (new Outlook, Teams, VS Code)
         # nest 10-15 anonymous Panes before the first real control: charging
@@ -729,7 +729,7 @@ function ConvertTo-TitleKey {
     return ([regex]::Replace([regex]::Replace($s, '\p{Cf}', ''), '\s+', ' ')).Trim().ToLower()
 }
 
-# ── Command: get-screen-context ───────────────────────────────────────────────
+# -- Command: get-screen-context -----------------------------------------------
 function Cmd-GetScreenContext {
     param($cmd)
     $focusedPid = if ($cmd.focusedProcessId) { [int]$cmd.focusedProcessId } else { 0 }
@@ -789,7 +789,7 @@ function Cmd-GetScreenContext {
         # Read the FOREGROUND window when it belongs to this process: a modal /
         # owned dialog (Save as, an error box) is the window the user is looking
         # at, but it is a UIA child of the owner, and the first top-level window
-        # of the pid is the owner — so the walk read the blocked main window and
+        # of the pid is the owner - so the walk read the blocked main window and
         # the dialog was only reachable via OCR (live 2026-10-14).
         $targetWin = $null
         try {
@@ -819,11 +819,11 @@ function Cmd-GetScreenContext {
 }
 
 # Never raise a window belonging to the AI-agent host or clawdcursor's own
-# spawned consoles at a click point — an overlapping self/host window can
+# spawned consoles at a click point - an overlapping self/host window can
 # legitimately be the topmost thing at a given pixel (see #173: a fullscreen
 # host app sitting over the real target), and blindly foregrounding it just
 # hijacks the user's whole desktop focus away from the app the agent is
-# driving — worse than a missed click, since a stray keystroke can then land
+# driving - worse than a missed click, since a stray keystroke can then land
 # in the host/chat window instead. Extend via CLAWD_FOREGROUND_DENYLIST (comma-
 # separated process names, e.g. "Claude,Cursor,Code,Windsurf,MyIDE").
 # The same list as src/core/ai-hosts.ts (ai-host-guard.test.ts keeps them equal). Compared case-insensitively.
@@ -839,9 +839,9 @@ function Test-ForegroundDenylisted($procName, $title) {
     return $false
 }
 
-# ── Multi-monitor: physical virtual-desktop coordinates on ANY monitor ─────────
+# -- Multi-monitor: physical virtual-desktop coordinates on ANY monitor ---------
 # Main makes the command thread per-monitor-v2 aware for good (ScreenPM.Aware), so
-# every coordinate is a physical pixel on the whole virtual desktop — any monitor,
+# every coordinate is a physical pixel on the whole virtual desktop - any monitor,
 # any position (negative origins included), any per-monitor scaling. nut-js cannot
 # do this: it normalises absolute moves to the PRIMARY display only.
 
@@ -905,7 +905,7 @@ function Cmd-CaptureRect {
     } finally { [ScreenPM]::Restore($prev) }
 }
 
-# ── Command: capture-window ───────────────────────────────────────────────────
+# -- Command: capture-window ---------------------------------------------------
 # One window of a process, drawn by itself: PrintWindow with PW_RENDERFULLCONTENT renders the window's own content, so
 # a window behind others is read without what covers it, and nothing is raised or focused. The pid's largest normal
 # window (not a topmost / tool window), not minimized: a minimized window draws only its title bar. Physical pixels
@@ -951,7 +951,7 @@ function Cmd-CaptureWindow {
     } finally { [ScreenPM]::Restore($prev) }
 }
 
-# ── Command: activate-at-point ────────────────────────────────────────────────
+# -- Command: activate-at-point ------------------------------------------------
 # Before a coordinate click, ensure the window at (x, y) is the foreground.
 # This prevents clicks from landing on a background window when a dialog sits
 # over another window and the foreground changed between screenshot and click.
@@ -998,7 +998,7 @@ function Cmd-ActivateAtPoint {
         }
     }
 
-    # AttachThreadInput dance — needed to overcome Windows focus lock.
+    # AttachThreadInput dance - needed to overcome Windows focus lock.
     $currentThread = [Win32UIA]::GetCurrentThreadId()
     $pidTmp = 0
     $fgThread = 0
@@ -1023,7 +1023,7 @@ function Cmd-ActivateAtPoint {
     # Report the identity of the window we promoted (resolved above, before the
     # raise), so the click tool can warn when activation FAILED (Windows
     # foreground-lock) or when the window at the coords is NOT what the agent
-    # intended — a blind keystroke after a missed click leaked an OTP into the
+    # intended - a blind keystroke after a missed click leaked an OTP into the
     # wrong window (session 2026-06-11).
     return @{
         success   = $true
@@ -1035,7 +1035,7 @@ function Cmd-ActivateAtPoint {
     }
 }
 
-# ── Command: window-at-point ──────────────────────────────────────────────────
+# -- Command: window-at-point --------------------------------------------------
 # Read-only twin of activate-at-point: who owns the window a user SEES at (x, y)
 # (physical virtual-desktop pixels), without raising anything. smart_click uses it
 # to refuse a click that would land in another app's window (a system dialog over
@@ -1361,7 +1361,7 @@ function Get-AppName([int]$wpid, [string]$pName) {
     return $script:AppNames[$key]
 }
 
-# ── Command: get-foreground-window ────────────────────────────────────────────
+# -- Command: get-foreground-window --------------------------------------------
 function Cmd-GetForegroundWindow {
     $fgWin = [Win32UIA]::GetForegroundWindow()
     if ($fgWin -eq [IntPtr]::Zero) { return @{ error = "No foreground window" } }
@@ -1429,7 +1429,7 @@ function Get-PidWindowElement {
     try { return [System.Windows.Automation.AutomationElement]::FromHandle($h) } catch { return $null }
 }
 
-# ── Command: focus-window ─────────────────────────────────────────────────────
+# -- Command: focus-window -----------------------------------------------------
 # The reply of focus-window for a window that is the foreground window.
 function Get-FocusedReply($el, $hwnd) {
     $c = $el.Current
@@ -1645,14 +1645,14 @@ function Cmd-FocusWindow {
         processId  = $c.ProcessId
         handle     = $c.NativeWindowHandle
         # An owned window (dialog / message box): callers must not "assert focus"
-        # with a click at its centre — that lands on one of its controls.
+        # with a click at its centre - that lands on one of its controls.
         owned      = ([ScreenPM]::GetWindow($hwnd, 4) -ne [IntPtr]::Zero)
         # Rect.Empty (infinite X) for a window UIA deems not displayed: no bounds.
         bounds     = $(if ($c.BoundingRectangle.IsEmpty) { $null } else { @{ x = [int]$c.BoundingRectangle.X; y = [int]$c.BoundingRectangle.Y; width = [int]$c.BoundingRectangle.Width; height = [int]$c.BoundingRectangle.Height } })
     }
 }
 
-# ── Command: restore-foreground ───────────────────────────────────────────────
+# -- Command: restore-foreground -----------------------------------------------
 # Put window `handle` back in front after an act took the foreground (a UIA SetValue / Invoke can). Same lock workaround
 # as focus-window plus the Alt key event from this process that actually lifts it; verified by reading the foreground back.
 function Cmd-RestoreForeground {
@@ -1680,14 +1680,14 @@ function Cmd-RestoreForeground {
     return @{ success = $ok; restored = $ok }
 }
 
-# ── Command: get-idle ─────────────────────────────────────────────────────────
+# -- Command: get-idle ---------------------------------------------------------
 # GetLastInputInfo: the tick of the last input of ANY kind (this process's synthetic input too) and the ms since it.
 function Cmd-GetIdle {
     $i = [ClawdMsg]::Idle()
     return @{ success = $true; tick = $i[0]; idleMs = $i[1] }
 }
 
-# ── Command: deliver-to-window (rung R1) ──────────────────────────────────────
+# -- Command: deliver-to-window (rung R1) --------------------------------------
 # Text, a whole value or a click for a control of a BACKGROUND window, by window messages: no focus, no cursor.
 # Native Win32 / WinForms / WPF-hosted edits and buttons take them; Chromium and Electron ignore them (CDP is their route).
 # Refused: the user's foreground window, a password edit, a Chromium window. An elevated target (UIPI) answers access
@@ -1789,7 +1789,7 @@ function Cmd-DeliverToWindow {
     return @{ success = $true; rung = 'R1'; method = 'WM_CHAR'; verified = $ok; control = $control }
 }
 
-# ── Command: find-element (fuzzy name match) ──────────────────────────────────
+# -- Command: find-element (fuzzy name match) ----------------------------------
 # Does an element name match the requested name? Contains-match, as on macOS and Linux. The reverse (the element's
 # name inside the request: "File name" for "File name:") counts only for a real part of it: a lone "C" from a PDF
 # matched "User code 0" and "MCP Registry" (live, 2026-10-20).
@@ -1881,7 +1881,7 @@ function Cmd-FindElement {
         try {
             $c = if ($useCache) { $el.Cached } else { $el.Current }
             if ($name -ne "") {
-                # Fuzzy: strip keyboard shortcut suffix ("Save\tCtrl+S" → "save"), then contains-match
+                # Fuzzy: strip keyboard shortcut suffix ("Save\tCtrl+S" -> "save"), then contains-match
                 $elName = ($c.Name -replace '\t.*$', '').Trim().ToLower()
                 if (-not (Test-NameMatch $elName $nameLower)) { continue }
                 if ($elName.Length -eq 0) { continue }
@@ -1906,7 +1906,7 @@ function Cmd-FindElement {
     return ,$results
 }
 
-# ── Resolve a matched element to the EDITABLE control it represents ───────────
+# -- Resolve a matched element to the EDITABLE control it represents -----------
 # Name/label matching often lands on a static label (e.g. the Win11 Save dialog's
 # "File name:" is a Text label, not the editable field) or on a ComboBox wrapping
 # an Edit. Walk to the real editable target so set-value writes somewhere writable.
@@ -2144,7 +2144,7 @@ function Select-Item($element) {
     return $selected
 }
 
-# ── Command: invoke-element (fuzzy name match) ────────────────────────────────
+# -- Command: invoke-element (fuzzy name match) --------------------------------
 function Cmd-InvokeElement {
     param($cmd)
     $name        = if ($cmd.name)        { $cmd.name }           else { "" }
@@ -2315,7 +2315,7 @@ function Cmd-InvokeElement {
         "click" {
             # "click" is the generic ACTIVATE intent. A named target can be a
             # Button (InvokePattern), a checkbox (TogglePattern), or a ListItem /
-            # combo-item (SelectionItemPattern) — and a blind agent can't see
+            # combo-item (SelectionItemPattern) - and a blind agent can't see
             # which. Cascade through the activation patterns in ONE bridge call so
             # the agent never has to retry verbs or fall back to a coord-click
             # (which needs a screenshot). Live regression 2026-06-07: invoke
@@ -2388,7 +2388,7 @@ function Cmd-InvokeElement {
         "set-value" {
             if ($value -eq "") { return @{ success=$false; error="value required for set-value" } }
             # App-agnostic set-value. The named element is often NOT the editable field
-            # itself — e.g. the Win11 Save dialog's "File name:" is a read-only Text
+            # itself - e.g. the Win11 Save dialog's "File name:" is a read-only Text
             # label, and other fields are a ComboBox wrapping an Edit. Resolve to the
             # real editable target, set it via ValuePattern, VERIFY, then fall back to
             # keyboard entry. Verification catches silent no-ops (wrong-name saves).
@@ -2480,10 +2480,10 @@ function Cmd-InvokeElement {
         "get-value" {
             # Document/RichEdit controls (Win11 Notepad, WordPad, many editors)
             # expose a ValuePattern that GetCurrentPattern returns successfully
-            # but whose .Current.Value is ALWAYS "" — the real text lives in the
+            # but whose .Current.Value is ALWAYS "" - the real text lives in the
             # TextPattern. The old code returned that "" because the try only
             # caught a throw, not an empty value, so get_value /
-            # element_value_contains read blank while text was on screen →
+            # element_value_contains read blank while text was on screen ->
             # false DEVIATIONs that told the model to retry (duplicating writes).
             # Try ValuePattern, and if it yields nothing, fall through to
             # TextPattern, then Name. Prefer the first NON-EMPTY result.
@@ -2527,7 +2527,7 @@ function Cmd-InvokeElement {
                     if ($sel.Length -gt 0 -and $sel[0].Current.Name) { $val = $sel[0].Current.Name; $method = "SelectionPattern" }
                 } catch { }
             }
-            # An EMPTY field reads "" — not its own name (an empty "First name"
+            # An EMPTY field reads "" - not its own name (an empty "First name"
             # box read back as "First name"). Name is the value only for
             # elements that hold no text at all (a label, a button).
             if ($null -eq $val -and $holdsText) { $val = ""; $method = "ValuePattern" }
@@ -2586,7 +2586,7 @@ function Cmd-InvokeElement {
     }
 }
 
-# ── Command: scroll-into-view ─────────────────────────────────────────────────
+# -- Command: scroll-into-view -------------------------------------------------
 # Scroll an element that is inside its window but outside the visible part of it (below the fold of a web page, past the
 # end of a list) into view with UIA ScrollItemPattern.ScrollIntoView ONLY (no SetFocus: that moves focus). Sends no input;
 # never raises or activates a window. The search is limited to the ACTIVE window: the foreground window, which must belong
@@ -2659,7 +2659,7 @@ function Cmd-ScrollIntoView {
     return $out
 }
 
-# ── Command: get-focused-element ──────────────────────────────────────────────
+# -- Command: get-focused-element ----------------------------------------------
 function Cmd-GetFocusedElement {
     try {
         $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
@@ -2711,8 +2711,8 @@ function Cmd-GetFocusedElement {
     }
 }
 
-# ── Command: get-page-text ────────────────────────────────────────────────────
-# The whole text of the foreground window's document (a web page, an editor) through UIA TextPattern — what a screen
+# -- Command: get-page-text ----------------------------------------------------
+# The whole text of the foreground window's document (a web page, an editor) through UIA TextPattern - what a screen
 # reader reads. No keystrokes: nothing gets selected and the clipboard is not touched (copy_all_text used Ctrl+A / Ctrl+C,
 # which left every page it read highlighted, #249).
 function Cmd-GetPageText($cmd) {
@@ -2724,7 +2724,7 @@ function Cmd-GetPageText($cmd) {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($fgWin)
         if ($null -eq $root) { return @{ success=$false; error="foreground window has no UIA element" } }
         $docType = [System.Windows.Automation.ControlType]::Document
-        # The document holding the focus (a browser has one per tab and frame; an editor IS one)…
+        # The document holding the focus (a browser has one per tab and frame; an editor IS one)...
         $doc = $null
         $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
         $el = $null
@@ -2735,7 +2735,7 @@ function Cmd-GetPageText($cmd) {
             $el = $walker.GetParent($el); $hops++
         }
         if ($null -ne $doc -and $doc.Current.ProcessId -ne $root.Current.ProcessId) { $doc = $null }
-        # …else the window's first document (focus in a browser's address bar, say).
+        # ...else the window's first document (focus in a browser's address bar, say).
         if ($null -eq $doc) {
             $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $docType)
             $doc = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
@@ -2751,7 +2751,7 @@ function Cmd-GetPageText($cmd) {
     }
 }
 
-# ── Command: ocr (Windows.Media.Ocr, engine kept loaded) ──────────────────────
+# -- Command: ocr (Windows.Media.Ocr, engine kept loaded) ----------------------
 # The one-shot scripts/ocr-recognize.ps1 spent ~95% of its time starting
 # PowerShell and loading WinRT; recognition itself is ~35 ms for a window and
 # ~350 ms for a 4K screen. Loading once here makes every later read that cheap.
@@ -2834,7 +2834,7 @@ function Cmd-Ocr {
     }
 }
 
-# ── Main: signal ready, then read commands ────────────────────────────────────
+# -- Main: signal ready, then read commands ------------------------------------
 # Every command runs on this thread; make it per-monitor-v2 aware for good, so
 # UIA bounds and window rects are PHYSICAL virtual-desktop pixels on every
 # monitor. Otherwise Windows rescales them on any monitor whose scaling differs
@@ -2902,7 +2902,7 @@ while ($true) {
         }
         if ($cmd.cmd -eq "invoke-element" -and $result -is [hashtable] -and $result.success -and $script:invokeTarget) { $result.target = $script:invokeTarget }
         # -InputObject (NOT pipe): piping an EMPTY array sends zero objects to
-        # ConvertTo-Json, which then writes nothing → the bridge never answers
+        # ConvertTo-Json, which then writes nothing -> the bridge never answers
         # and PSRunner stalls for its full 20s timeout (every element MISS paid
         # this; it poisoned wait_for_element / element_exists / the reactive
         # settle-poll). -InputObject serializes @() as "[]" and also preserves

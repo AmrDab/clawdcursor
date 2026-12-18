@@ -21,19 +21,22 @@ export function handoffFile(runId: string, dataDir: string = DATA_DIR): string {
 let dir = DATA_DIR;
 export function __setHandoffDirForTests(d: string | null): void { dir = d ?? DATA_DIR; cache = null; }
 
+/** A release cannot be in the future: a stamp beyond now + the slack (a wrong clock, a bad file) would excuse all input until then. */
+const sane = (at: number): number => at > Date.now() + HANDOFF_SLACK_MS ? 0 : at;
+
 let cache: { file: string; mtimeMs: number; at: number } | null = null;
 
-/** The release time (epoch ms) this process's run was handed, or 0 when there is no stamp. Re-read only when the file changes. */
+/** The release time (epoch ms) this process's run was handed, or 0 when there is no stamp (or one dated in the future). Re-read only when the file changes. */
 export function handoffAt(env: NodeJS.ProcessEnv = process.env): number {
   const id = env.CLAWDCURSOR_RUN_ID;
   if (!id || !/^[\w.-]{1,64}$/.test(id)) return 0;
   const file = handoffFile(id, dir);
   try {
     const st = fs.statSync(file);
-    if (cache && cache.file === file && cache.mtimeMs === st.mtimeMs) return cache.at;
+    if (cache && cache.file === file && cache.mtimeMs === st.mtimeMs) return sane(cache.at);
     const j = JSON.parse(fs.readFileSync(file, 'utf8')) as { runId?: unknown; at?: unknown };
     const at = j.runId === id && typeof j.at === 'number' && Number.isFinite(j.at) ? j.at : 0;
     cache = { file, mtimeMs: st.mtimeMs, at };
-    return at;
+    return sane(at);
   } catch { return 0; }
 }

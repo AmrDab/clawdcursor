@@ -771,6 +771,21 @@ describe('the pill\'s Pause and Resume', () => {
     }
   });
 
+  it.runIf(process.platform === 'win32')('text bound for the pill is cut by code point: an emoji at the limit is whole or gone, never half', () => {
+    controlBanner.pin();
+    controlBanner.realtimeMic('idle');
+    controlBanner.realtimeLines([{ t: 'a'.repeat(299) + '\u{1F600}tail' }]);
+    const sent = spawned[0].written.filter(l => l.startsWith('LINES ')).at(-1)!;
+    expect(JSON.parse(sent.slice(6))[0].t).toBe('a'.repeat(299) + '\u{1F600}');
+    controlBanner.setActivity('b'.repeat(59) + '\u{1F600}tail');
+    const act = spawned[0].written.filter(l => l.startsWith('ACTIVITY ')).at(-1)!;
+    expect(act).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    expect(act).toContain('\u{1F600}');
+    expect(controlBanner.realtimeMenu({ title: 'x', state: 'c'.repeat(79) + '\u{1F600}z', kind: 'ok', items: [{ id: 'a', label: 'd'.repeat(59) + '\u{1F600}z' }] })).toBe(true);
+    const menu = spawned[0].written.filter(l => l.startsWith('MENU ')).at(-1)!;
+    expect(menu).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+
   it.runIf(process.platform === 'win32')('the right-click menu goes to the pill as MENU, again for a pill drawn again, and CHOOSE answers only with an id of the last menu', async () => {
     controlBanner.pin();
     controlBanner.realtimeMic('idle');
@@ -814,9 +829,33 @@ describe('the pill\'s Pause and Resume', () => {
       spawned.at(-1)!.emit('exit', 1);
       expect(spawned).toHaveLength(4);                 // given up
       expect(controlBanner.isVisible()).toBe(false);
-      controlBanner.realtimeMic('listening');          // finds no pill
+      controlBanner.realtimeMic('listening');          // finds no pill, but the cap holds: 3 spawns in 60 s
+      expect(spawned).toHaveLength(4);
+      vi.advanceTimersByTime(61_000);                  // the window has passed
+      controlBanner.realtimeMic('transcribing');
       expect(spawned).toHaveLength(5);
-      expect(spawned[4].written).toContain('MIC listening');
+      expect(spawned[4].written).toContain('MIC transcribing');
+    });
+
+    it('a pill that cannot start is not respawned on every mic change: at most 3 in 60 s', () => {
+      realtime();
+      for (let i = 0; i < 40; i++) {
+        spawned.at(-1)!.emit('exit', 1);               // exits at once
+        controlBanner.realtimeMic(i % 2 ? 'listening' : 'transcribing');
+        vi.advanceTimersByTime(500);
+      }
+      expect(spawned.length - 1).toBeLessThanOrEqual(3);
+    });
+
+    it('a pill that lived more than 10 s and then died is drawn again, with a fresh count', () => {
+      realtime();
+      for (let i = 0; i < 3; i++) { spawned.at(-1)!.emit('exit', 1); }   // three quick deaths use up the cap
+      expect(spawned).toHaveLength(4);
+      vi.advanceTimersByTime(11_000);
+      spawned.at(-1)!.emit('exit', 0);                 // the 4th pill had lived 11 s
+      expect(spawned).toHaveLength(5);
+      spawned.at(-1)!.emit('exit', 1);
+      expect(spawned).toHaveLength(6);                 // the history was forgotten: the cap starts again
     });
 
     it('revives are counted per minute: exits a minute apart never run out', () => {
@@ -1010,6 +1049,16 @@ describe('the full-screen glow is the foreground-mode drawer only', () => {
     expect(ps).toContain('foreach ($c in @($form, $dot, $title, $msg)) { Enable-Drag $c }');
     expect(ps).not.toMatch(/Enable-Drag \$(stop|yes|no|send|reply)/);
     expect(ps).toContain('if ($script:userPos) { $at = Get-OnScreen $script:userPos $f }');
+  });
+
+  it('the Windows pill menu is realtime-only: every path to it goes through Show-Menu, which returns before the first MIC line', () => {
+    const ps = read('scripts', 'banner.ps1');
+    const fn = /function Show-Menu \{([\s\S]*?)\n\}/.exec(ps)?.[1] ?? '';
+    expect(fn.indexOf('if ($null -eq $script:mic) { return }')).toBeGreaterThanOrEqual(0);
+    expect(fn.indexOf('if ($null -eq $script:mic)')).toBeLessThan(fn.indexOf('$menu.Open('));
+    // The only callers: the right-click handler and the test command; nothing else opens the menu.
+    expect((ps.match(/\$menu\.Open\(/g) ?? []).length).toBe(1);
+    expect((ps.match(/Show-Menu/g) ?? []).length).toBe(3);   // the definition, the right-click, MENUOPEN
   });
 
   it('the Windows pill is high definition: per-monitor-v2 DPI before any window, sizes through Px, a smooth layered backdrop under it', () => {
