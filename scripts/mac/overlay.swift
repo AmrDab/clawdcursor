@@ -82,6 +82,14 @@ func option(_ name: String, _ fallback: String) -> String {
     return fallback
 }
 
+/// A repeating timer that keeps firing while a menu (or any tracking loop) is open: the default run-loop mode pauses then,
+/// which froze the pill's orb, roll and marquee for as long as its menu was up.
+func commonTimer(_ interval: TimeInterval, _ block: @escaping (Timer) -> Void) -> Timer {
+    let t = Timer(timeInterval: interval, repeats: true, block: block)
+    RunLoop.main.add(t, forMode: .common)
+    return t
+}
+
 func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> NSColor {
     return NSColor(srgbRed: r / 255, green: g / 255, blue: b / 255, alpha: 1)
 }
@@ -280,7 +288,7 @@ final class ThreadLineView: NSView {
     func startRoll() {
         rollStart = Date()
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+        timer = commonTimer(1.0 / 30) { [weak self] _ in
             guard let self = self, let rows = self.shown else { self?.timer?.invalidate(); return }
             self.needsDisplay = true
             if self.rollPos(rows) >= CGFloat(rows.count - 1) { self.timer?.invalidate(); self.timer = nil }
@@ -472,7 +480,7 @@ final class OrbView: NSView {
     /// The breathing ring (idle and dormant, most of a realtime session) needs only about 4.
     func schedule() {
         redraw?.invalidate()
-        redraw = Timer.scheduledTimer(withTimeInterval: state == "breathing" ? 0.25 : 0.1, repeats: true) { [weak self] _ in
+        redraw = commonTimer(state == "breathing" ? 0.25 : 0.1) { [weak self] _ in
             guard let self = self else { return }
             // The glow eases toward 0.15 + 0.45 x level while the mic listens, and back to nothing.
             let target = self.glow ? 0.15 + 0.45 * self.level : 0
@@ -493,7 +501,7 @@ final class OrbView: NSView {
         let t = state == "paused" ? frozen : clock(state)
         let centre = box / 2, radius = centre * 0.82, scale = pow(box / 300, 0.6)
         // The running pill's orb view is larger than its 20 pt orb (the glow needs room): the orb sits in the middle.
-        let pad = (min(bounds.width, bounds.height) - box) / 2
+        let pad = (min(bounds.width, bounds.height) - CGFloat(box)) / 2
         // Behind the orb, while the mic listens: a soft blue radial glow, 0.15 + 0.45 x level, fading linearly to the edge.
         let target = glow ? 0.15 + 0.45 * level : 0
         let gl = redraw == nil ? target : glowNow
@@ -1573,8 +1581,8 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMen
 
         // The running pill's clock; the card's orb moves by itself.
         if !paused {
-            timer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] _ in self?.updateClock() }
-            marqueeTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.stepMarquee() }
+            timer = commonTimer(0.7) { [weak self] _ in self?.updateClock() }
+            marqueeTimer = commonTimer(1.0 / 30) { [weak self] _ in self?.stepMarquee() }
         }
     }
 
@@ -1643,7 +1651,7 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMen
     func windowOutline() {
         outlineColor = option("--color", "#f59e0b")
         listenForCommands()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        timer = commonTimer(0.1) { [weak self] _ in
             guard let self = self else { return }
             let frames = self.targetFrames()
             while self.outlineWindows.count < frames.count {
@@ -1787,7 +1795,7 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMen
         }
         listenForCommands()   // stdin: ON / OFF / HIDE <ms>, and its EOF ends the glow
         // A HIDE runs out by itself: the glow comes back if it is still wanted.
-        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.updateGlow() }
+        timer = commonTimer(0.1) { [weak self] _ in self?.updateGlow() }
     }
 }
 
