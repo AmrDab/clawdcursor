@@ -526,6 +526,8 @@ export class VoiceSession {
     const woke = stripWake(heard);
     const text = woke.text;
     if (woke.woke && source === 'hf' && this.state === 'dormant') this.wakeUp();
+    // Decoded after listening ended (a tap to dormant, the idle time): said before that, so not a request now.
+    if (source === 'hf' && this.state !== 'listening') return;
     if (!text) { if (woke.woke) this.thread?.add('ack', 'Listening.'); this.showPill(); return; }
     if (isStopWord(text)) { this.abortAll('Stopped.'); return; }
     if (this.card) {
@@ -856,8 +858,11 @@ export class VoiceSession {
   private tap(): void {
     if (this.state === 'listening') {
       this.takeRecording();
-      // Hands-free requests still waiting were room audio or said before this tap: they are not run now (the one already running is).
-      const dropped = this.queue.filter(q => q.hf).length;
+      // Hands-free requests still waiting were room audio or said before this tap: they are not run now (the one already running is),
+      // nor is a short one held to be joined to what comes next.
+      const held = this.joining ? 1 : 0;
+      if (this.joining) { clearTimeout(this.joining.timer); this.joining = null; }
+      const dropped = this.queue.filter(q => q.hf).length + held;
       if (dropped) { this.queue = this.queue.filter(q => !q.hf); this.d.out(`Dropped ${dropped} queued request${dropped === 1 ? '' : 's'}.`); }
       this.goDormant('tapped');
       return;
