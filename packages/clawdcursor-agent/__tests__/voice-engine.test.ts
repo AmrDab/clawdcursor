@@ -148,9 +148,9 @@ describe('keyboard hook (uiohook-napi faked)', () => {
     // Ctrl+Win+F24 is the Windows 11 touchpad on/off shortcut: a masking tap turned the touchpad off with every press.
     const KEYS = { Escape: 1, Ctrl: 29, Meta: 3675, F24: 107 };
     it('never calls keyTap, on any platform', () => {
-      for (const platform of ['win32', 'linux', 'darwin']) {
+      for (const platform of ['win32', 'linux']) {   // macOS reads keys from the Swift watcher: voice-mac-keys.test.ts
         const u = Object.assign(new EventEmitter(), { start: vi.fn(), stop: vi.fn(), keyTap: vi.fn() });
-        const hook = createHook(() => ({ uIOhook: u, UiohookKey: KEYS }), platform === 'darwin' ? 'Ctrl+Cmd' : 'Ctrl+Win', platform);
+        const hook = createHook(() => ({ uIOhook: u, UiohookKey: KEYS }), 'Ctrl+Win', platform);
         const seen: string[] = [];
         hook.start(e => seen.push(e));
         const ev = (keycode: number) => ({ keycode, ctrlKey: true, altKey: false, shiftKey: false, metaKey: true });

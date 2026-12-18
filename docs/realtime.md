@@ -142,7 +142,7 @@ clawdcursor waits a few seconds after you last touched the keyboard or mouse bef
 clawdcursor already needs Accessibility (see [MACOS-SETUP.md](MACOS-SETUP.md)). `clawdcursor realtime` also needs, for the app you run it from (Terminal, iTerm, VS Code and so on):
 
 - **Microphone.** macOS asks the first time the microphone opens (first time you hold the hotkey). Allow it under System Settings → Privacy & Security → Microphone.
-- **Input Monitoring**, so the global hotkey works while another app has focus. Add your terminal under System Settings → Privacy & Security → Input Monitoring, then restart the terminal. Without it the hotkey does nothing and no error appears.
+- **Input Monitoring**, so the global hotkey works while another app has focus. Add your terminal under System Settings → Privacy & Security → Input Monitoring, then restart the terminal. Realtime reads the keys with a small helper it compiles on first use (needs the Xcode Command Line Tools: `xcode-select --install`); without Input Monitoring the helper says so and the hotkey stays off while realtime keeps running.
 
 ## Linux and Windows notes
 
@@ -156,7 +156,7 @@ clawdcursor already needs Accessibility (see [MACOS-SETUP.md](MACOS-SETUP.md)). 
 | Speech recognition | `sherpa-onnx-node` 2.0.4 with the NVIDIA Parakeet TDT 0.6b v3 int8 model | Apache-2.0 (model below) |
 | Wake word | the same speech model: the first 2.5 s of each utterance heard while dormant | (as above) |
 | Microphone | `decibri` 5.8.0 | Apache-2.0 |
-| Global hotkey | `uiohook-napi` 1.5.5 | MIT |
+| Global hotkey | `uiohook-napi` 1.5.5 (Windows, Linux); on macOS a small built-in Swift key watcher | MIT |
 
 All three ship prebuilt binaries. They are installed with `npm ci` from a lockfile shipped with clawdcursor, so every sub-package is pinned and npm checks its integrity hash, with install scripts turned off.
 

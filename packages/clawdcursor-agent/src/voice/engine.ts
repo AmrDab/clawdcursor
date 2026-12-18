@@ -1,12 +1,13 @@
 /**
  * The three native pieces behind small interfaces, loaded from ~/.clawdcursor/voice/deps (setup.ts installs them):
- * the microphone (decibri), the global keyboard hook (uiohook-napi) and the offline recognizer (sherpa-onnx-node:
+ * the microphone (decibri), the global keyboard hook (uiohook-napi; a Swift key watcher on macOS) and the offline recognizer (sherpa-onnx-node:
  * Parakeet). Everything above this file sees only the interfaces, so it is tested with fakes.
  */
 import { createRequire } from 'module';
 import * as os from 'os';
 import * as path from 'path';
 import { ChordCapture, HotkeyTracker, parseHotkey, type HotkeyEvent, type KeyMap } from './hotkey';
+import { createMacKeySource, type KeySource, type MacKeyDeps } from './mac-keys';
 import type { ModelPaths } from './models';
 import { depsDir } from './setup';
 
@@ -83,8 +84,18 @@ export function createMicFactory(req: Requirer): (device?: number) => Mic {
   };
 }
 
-export function createHook(req: Requirer, hotkeySpec: string, platform: string = process.platform): Hook {
+/** The global key events behind a Hook: uiohook on Windows and Linux, the Swift watcher (mac-keys.ts) on macOS. */
+function uiohookSource(uIOhook: UiohookModule['uIOhook']): KeySource {
+  return {
+    start(down, up) { uIOhook.on('keydown', down); uIOhook.on('keyup', up); uIOhook.start(); },
+    stop() { try { uIOhook.stop(); } catch { /* not started */ } uIOhook.removeAllListeners(); },
+  };
+}
+
+export function createHook(req: Requirer, hotkeySpec: string, platform: string = process.platform, mac: MacKeyDeps = {}): Hook {
   const { uIOhook, UiohookKey } = req('uiohook-napi') as UiohookModule;
+  // On macOS uiohook is only the key-name table: its hook never starts (it deadlocks there; see mac-keys.ts).
+  const source = platform === 'darwin' ? createMacKeySource(UiohookKey, mac) : uiohookSource(uIOhook);
   const hotkey = parseHotkey(hotkeySpec);
   let tracker = new HotkeyTracker(hotkey, UiohookKey);
   let capturing: { chord: ChordCapture; done: (spec: string | null) => void } | null = null;
@@ -93,22 +104,20 @@ export function createHook(req: Requirer, hotkeySpec: string, platform: string =
   // of F24 turned the touchpad off and on with every press.
   return {
     start(onEvent) {
-      uIOhook.on('keydown', e => {
+      source.start(e => {
         if (capturing) { if (capturing.chord.keydown(e) === 'cancel') finish(null); return; }
         const r = tracker.keydown(e); if (r) onEvent(r);
-      });
-      uIOhook.on('keyup', e => {
+      }, e => {
         if (capturing) { const spec = capturing.chord.keyup(); if (spec !== null) finish(spec); return; }
         const r = tracker.keyup(e); if (r) onEvent(r);
       });
-      uIOhook.start();
     },
     rebind(spec) { tracker = new HotkeyTracker(parseHotkey(spec), UiohookKey); },
     capture(done) {
       capturing = { chord: new ChordCapture(UiohookKey), done };
       return () => { capturing = null; };
     },
-    stop() { try { uIOhook.stop(); } catch { /* not started */ } uIOhook.removeAllListeners(); },
+    stop() { source.stop(); },
   };
 }
 

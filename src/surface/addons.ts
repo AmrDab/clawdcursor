@@ -22,7 +22,7 @@ export const AGENT_ADDON = 'clawdcursor-agent';
 export const DOCTOR_ADDON = 'clawdcursor-doctor';
 
 /** What core hands an add-on. */
-export interface CoreContext { coreVersion: string; coreEntry: string; node: string; dataDir: string; startTimeOf?(pid: number): number | null }
+export interface CoreContext { coreVersion: string; coreEntry: string; node: string; dataDir: string; startTimeOf?(pid: number): number | null; macKeyWatcher?(): Promise<string | null> }
 
 interface TaskResult { exitCode: number }
 interface AgentAddon {
@@ -184,7 +184,7 @@ export function load<T extends object>(pkg: string, fn: keyof T & string, what: 
 }
 
 export function coreContext(): CoreContext {
-  return { coreVersion: VERSION, coreEntry: path.join(getPackageRoot(), 'dist', 'surface', 'cli.js'), node: process.execPath, dataDir: DATA_DIR, startTimeOf: pid => getProcessStartTime(pid) };
+  return { coreVersion: VERSION, coreEntry: path.join(getPackageRoot(), 'dist', 'surface', 'cli.js'), node: process.execPath, dataDir: DATA_DIR, startTimeOf: pid => getProcessStartTime(pid), macKeyWatcher: process.platform === 'darwin' ? async () => (await import('../platform/mac-keywatch')).macKeyWatcherPath() : undefined };
 }
 
 const CONSENT_FIRST = 'clawdcursor needs your one-time consent before an agent can drive the desktop: run `clawdcursor consent`, then try again.';
