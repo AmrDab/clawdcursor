@@ -73,6 +73,8 @@
 
     /* Motion. Only under .js, which the head script sets when motion is allowed. */
     @media (prefers-reduced-motion: no-preference) {
+      /* The top streak slides in from past the logo's right edge: clipped at the page's side padding, so it never adds a horizontal scrollbar. */
+      .js .hero { overflow-x: clip; overflow-clip-margin: 22px; }
       .logo i { position: absolute; inset: 0; background: center / 100% 100% no-repeat; }
       .logo .lt { background-image: url(/logo-letters.webp); clip-path: polygon(0 0, -2% 0, -12% 100%, 0 100%); }
       .logo .st { background-image: url(/logo-streaks.webp); opacity: 0; }
