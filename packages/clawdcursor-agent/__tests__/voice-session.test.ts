@@ -1799,3 +1799,54 @@ describe('the hotkey held in the middle of a hands-free utterance', () => {
     expect(h.recognizer.transcribe).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('typed in the terminal (session.typed)', () => {
+  const card: CardInfo = { id: 9, message: 'Send it?', choices: ['Yes, send it', "No, don't"] };
+  it('a typed line goes to the agent with no gate, even talk the gate would turn away, and is stamped as the person\'s own input', async () => {
+    const stamps: number[] = [];
+    const h = hands({ startDormant: true });
+    (h.session as unknown as { d: { handoff?: unknown } }).d.handoff = { stamp: (at: number) => stamps.push(at), clear() {} };
+    h.session.start();
+    h.session.typed('  the weather has been so nice lately  ');
+    await tick();
+    expect(h.agent.sent).toEqual(['the weather has been so nice lately']);
+    expect(stamps).toHaveLength(1);
+    expect(h.link.threads.at(-1)?.some(l => l.t.includes('the weather has been so nice lately'))).toBe(true);
+  });
+  it('an empty line does nothing', async () => {
+    const h = hands();
+    h.session.start();
+    h.session.typed('   ');
+    await tick();
+    expect(h.agent.sent).toEqual([]);
+  });
+  it('a typed "yes" answers a card, and nothing goes to the agent', async () => {
+    const h = hands();
+    h.session.start();
+    h.link.onCard!(card);
+    h.session.typed('yes');
+    await tick();
+    expect(h.link.answers).toEqual([[9, { choice: 0 }]]);
+    expect(h.agent.sent).toEqual([]);
+  });
+  it('a typed "stop" cancels the running request', async () => {
+    const h = hands();
+    h.session.start();
+    h.session.typed('write a long poem');
+    await tick();
+    expect(h.agent.sent).toEqual(['write a long poem']);
+    h.session.typed('stop');
+    await tick();
+    expect(h.lines).toContain('Stopped.');
+  });
+  it('typed "hey realtime" wakes a dormant realtime to listen', async () => {
+    const h = hands({ startDormant: true });
+    h.session.start();
+    expect(h.link.pills.at(-1)).toBe('dormant');
+    h.session.typed('hey realtime');
+    await tick();
+    h.mics[0].onChunk!(quiet(0.1));   // the pill says Listening once audio arrives
+    expect(h.link.pills.at(-1)).toBe('listening');
+    expect(h.agent.sent).toEqual([]);
+  });
+});

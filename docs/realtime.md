@@ -25,8 +25,10 @@ Nothing is installed globally. The packages go into `~/.clawdcursor/voice/deps` 
 
 ```
 clawdcursor realtime
-Ready (claude, Sonnet 5.5): tap Ctrl+Win to talk hands-free, or hold it to talk and release to send, or say 'hey realtime'. "stop" cancels. Ctrl+C to quit.
+Ready (claude, Sonnet 5.5): tap Ctrl+Win to talk hands-free, or hold it to talk and release to send, or say 'hey realtime', or type here. "stop" cancels. Ctrl+C to quit.
 ```
+
+You can also type a request in the same terminal and press Enter. A typed line is sent as it is, like one said holding the hotkey (no wake word needed), and a typed `yes` or `no` answers a question card. The conversation is printed in the terminal on every computer, and shown under the pill too.
 
 `clawdcursor realtime` prints Ready as soon as the hotkey is live. The microphone is opened at the start too, so that "hey realtime" can be heard (realtime starts dormant: see below); on a computer too slow for the wake word it is closed again at once (`Wake word off: this PC is too slow for it; tap Ctrl+Win.`) and opens when you first hold or tap the hotkey. The speech model, clawdcursor and your agent keep loading in the background, in parallel (no request is sent to the model until you speak). If you talk before they are up, it says `Still loading the speech model ...` or `Still starting clawdcursor ...` once, and your request waits and then runs, in order. If one of them cannot start, it says why and stops. Hold the hotkey, speak, release. The transcript is printed in the terminal (`You: ...  (0.4 s)`, the time from release to text), the request goes to the agent, and the agent's one-line result is printed when it finishes (`Done in 12.3 s: ...`).
 

@@ -849,6 +849,18 @@ export class VoiceSession {
     this.dispatch(text, 'hf', this.clock());
   }
 
+  /**
+   * A line typed in realtime's terminal: the person's own request, as deliberate as one said holding the hotkey, so no wake
+   * word or gate. It answers a card too. Typed "hey realtime" wakes a dormant realtime to listen.
+   */
+  typed(line: string): void {
+    const text = line.trim();
+    if (this.closed || !text) return;
+    this.d.handoff?.stamp(this.clock());   // the typing is the person's own input: clawdcursor need not wait for it to go quiet
+    if (this.state === 'dormant' && stripWake(text).woke) this.wakeUp();
+    this.dispatch(text, 'ptt');
+  }
+
   private listenNow(): void {
     if (this.closed || this.state === 'listening' || this.recording || this.armed) return;
     this.beginListening();

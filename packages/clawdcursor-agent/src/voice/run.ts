@@ -4,6 +4,7 @@
  * on-screen pill shows the work. No spoken reply, no cloud speech API, no key. Exit: 0 on Ctrl+C, 1 when it cannot start.
  */
 import * as path from 'path';
+import * as readline from 'readline';
 import { detectClaude, detectCodex, type CliStatus } from '../detect';
 import { mcpEntry } from '../runners';
 import type { CoreContext } from '../task';
@@ -71,6 +72,19 @@ export interface VoiceDeps {
   review?(which: 'claude' | 'codex', o: { exe: string; model?: string; prompt: string }): Review;
   openFile?(file: string): void;
   watchFeed?(file: string, onLine: (line: string) => void): () => void;
+  /** Lines typed in realtime's terminal (readTyped). */
+  typedInput?(onLine: (line: string) => void): (() => void) | null;
+}
+
+/**
+ * A request typed in realtime's terminal, sent with Enter. Read in the terminal's own line mode, so the terminal echoes and
+ * edits the line and Ctrl+C stays a signal. Only a terminal counts: piped input is not a person typing (the test feed is for that).
+ */
+export function readTyped(onLine: (line: string) => void, input: NodeJS.ReadStream = process.stdin): (() => void) | null {
+  if (!input.isTTY) return null;
+  const rl = readline.createInterface({ input, terminal: false });
+  rl.on('line', onLine);
+  return () => rl.close();
 }
 
 /** How realtime starts its clawdcursor: core's PowerShell bridge stops after 10 idle minutes and the next call pays a cold start of seconds, so it is kept for a day. */
@@ -223,6 +237,7 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
     void closeServer().then(() => finish(1));
   };
   let cancelWatch: () => void = () => {};
+  let stopTyping: (() => void) | null = null;
   const stoppedByPerson = () => {
     if (stopping) return;
     stopping = true;
@@ -375,6 +390,7 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
     session.start();
     const feed = process.env.CLAWD_REALTIME_TEST_FEED;
     if (feed) { const live = session; (d.watchFeed ?? watchTestFeed)(feed, line => live.feedLine(line)); }
+    { const live = session; stopTyping = (d.typedInput ?? readTyped)(line => live.typed(line)); }   // null: no terminal to type in
   } catch (e) {
     stopping = true;
     await closeServer();
@@ -382,7 +398,7 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   }
 
   const label = describeHotkey(hotkey, setup.platform);
-  out(`Ready (${picked.agent}${model ? `, ${modelLabel(model)}` : ''}${lazyAgent.followUps ? '' : ', one run per request'}): tap ${label} to talk hands-free, or hold it to talk and release to send${wakeCheck && wakeWanted ? ", or say 'hey realtime'" : ''}. "stop" cancels. Ctrl+C to quit.`);
+  out(`Ready (${picked.agent}${model ? `, ${modelLabel(model)}` : ''}${lazyAgent.followUps ? '' : ', one run per request'}): tap ${label} to talk hands-free, or hold it to talk and release to send${wakeCheck && wakeWanted ? ", or say 'hey realtime'" : ''}${stopTyping ? ', or type here' : ''}. "stop" cancels. Ctrl+C to quit.`);
   const sess = session;
   // The pill's Stop only stops the work (realtime stays, dormant, control stays stopped until the next request); any other stop ends realtime.
   cancelWatch = d.watchStop(ctx.dataDir, by => {
@@ -394,6 +410,7 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
     failed,
   ]);
   cancelWatch();
+  stopTyping?.();
   // The clawdcursor process is closed before this returns, so that it exits cleanly and the next start finds no unclean exit.
   await closeServer();
   return { exitCode: code };
