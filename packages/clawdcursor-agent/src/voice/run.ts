@@ -198,6 +198,8 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   }
 
   let agent: VoiceAgent | null = null;
+  /** The newest agent that is up (warmed): what a stop kills. One still starting has nothing to kill, and killing its warm-up process would end realtime. */
+  let ready: VoiceAgent | null = null;
   let modelUp = false;
   let agentUp = false;
   const said = new Set<string>();
@@ -218,6 +220,7 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
     const r = await (a.warm?.() ?? Promise.resolve({ ok: true } as { ok: boolean; note?: string }));
     if (!r.ok) throw new Error(`Could not start ${w.agent}: ${r.note ?? 'it exited'}`);
     agentUp = true;
+    ready = a;
     if (r.note) out(`(${r.note})`);
     return a;
   }, (e: Error) => { throw new Error(`clawdcursor did not start: ${e.message}`); });
@@ -259,10 +262,14 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
       return r.transcribe(samples);
     },
   };
+  // Counts "stop"s. A request still waiting for the agent to start (or for a model switch's fresh one) has no process to kill:
+  // it notices the count moved when the agent is up, and is not sent.
+  let aborts = 0;
   const lazyAgent: VoiceAgent = {
     get followUps() { return wanted.agent === 'claude'; },
     runId,
     async send(text) {
+      const abortsAtStart = aborts;
       if (!agentUp) once('server', 'Still starting clawdcursor ...');
       const key = `${wanted.agent}:${wanted.model ?? ''}`;
       if (key !== current.key) {   // the menu chose another model: this request starts a fresh conversation on it
@@ -270,9 +277,13 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
         current = { key, p: startAgent(wanted) };
         void old.then(a => a.close(), () => undefined);
       }
-      try { return await (await current.p).send(text); } catch (e) { return { ok: false, text: (e as Error).message }; }
+      try {
+        const a = await current.p;
+        if (aborts !== abortsAtStart) return { ok: false, text: 'stopped', stopped: true };
+        return await a.send(text);
+      } catch (e) { return { ok: false, text: (e as Error).message }; }
     },
-    abort() { agent?.abort(); },
+    abort() { aborts++; (ready as VoiceAgent | null)?.abort(); },
     close() { agent?.close(); },
   };
   const instant = opts.instant === false ? undefined : {
@@ -385,7 +396,7 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
     };
     const addonVersion = (() => { try { return (JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8')) as { version?: string }).version ?? 'unknown'; } catch { return 'unknown'; } })();
     const report = () => sendReport(ctx.dataDir, { clawdcursor: ctx.coreVersion, addon: addonVersion, agent: wanted.agent, model: wanted.model, speech: speechId, wake: readRealtimeConfig(ctx.dataDir).wake !== false });
-    session = new VoiceSession({ learn, report, hook: native.hook, newMic: native.newMic, mics: native.mics, menu, platform: setup.platform, recognizer, agent: lazyAgent, out, saveAudio: opts.saveAudio,
+    session = new VoiceSession({ quit: () => stoppedByPerson(), learn, report, hook: native.hook, newMic: native.newMic, mics: native.mics, menu, platform: setup.platform, recognizer, agent: lazyAgent, out, saveAudio: opts.saveAudio,
       instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId), link: deferredLink(serverP.then(b => b.link)), wakeCheck, startDormant: !!wakeCheck && wakeWanted, wakeTrace: wakeTraceWriter(ctx.dataDir, process.env), resume: () => d.resume(ctx), stopInForce: () => d.stopped(ctx.dataDir), hotkeyLabel: describeHotkey(hotkey, setup.platform) });
     session.start();
     const feed = process.env.CLAWD_REALTIME_TEST_FEED;
