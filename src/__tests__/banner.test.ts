@@ -1012,6 +1012,16 @@ describe('the full-screen glow is the foreground-mode drawer only', () => {
     expect(ps).toContain('if ($script:userPos) { $at = Get-OnScreen $script:userPos $f }');
   });
 
+  it('the Windows pill menu is realtime-only: every path to it goes through Show-Menu, which returns before the first MIC line', () => {
+    const ps = read('scripts', 'banner.ps1');
+    const fn = /function Show-Menu \{([\s\S]*?)\n\}/.exec(ps)?.[1] ?? '';
+    expect(fn.indexOf('if ($null -eq $script:mic) { return }')).toBeGreaterThanOrEqual(0);
+    expect(fn.indexOf('if ($null -eq $script:mic)')).toBeLessThan(fn.indexOf('$menu.Open('));
+    // The only callers: the right-click handler and the test command; nothing else opens the menu.
+    expect((ps.match(/\$menu\.Open\(/g) ?? []).length).toBe(1);
+    expect((ps.match(/Show-Menu/g) ?? []).length).toBe(3);   // the definition, the right-click, MENUOPEN
+  });
+
   it('the Windows pill is high definition: per-monitor-v2 DPI before any window, sizes through Px, a smooth layered backdrop under it', () => {
     const ps = read('scripts', 'banner.ps1');
     // DPI: set for the thread before the form exists (as edge-glow.ps1 does), re-read when the monitor changes.

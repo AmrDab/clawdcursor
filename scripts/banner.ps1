@@ -1633,6 +1633,7 @@ function Set-Menu([string]$json) {
     $menu.SetData((Limit-Text $(if ($m.title) { $m.title } else { 'clawdcursor realtime' }) 40), (Limit-Text $m.state 80), $kind, (ConvertTo-MenuRows $m.items))
 }
 function Show-Menu {
+    if ($null -eq $script:mic) { return }   # the menu is realtime-only: an ordinary pill has none (Open takes the foreground)
     if ($menu.IsOpen) { $menu.CloseMenu(); return }
     $menu.Open($form.Bounds, [System.Windows.Forms.Screen]::FromRectangle($form.Bounds).WorkingArea, $script:scale)
 }
