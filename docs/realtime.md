@@ -17,7 +17,7 @@ The speech is turned into text on your computer by an open-source model (NVIDIA 
 - **A one-time download of about 488 MB** for the speech model (about 640 MB once unpacked; the wake word uses the same model, there is no second one), plus three small npm packages for the speech engine, microphone and keyboard hook. Started in a terminal, `clawdcursor realtime` installs what it needs without asking, printing each step with its size (Ctrl+C cancels). With no terminal it downloads nothing and prints the exact command to run; `--yes` installs there too.
 - **The speech model is chosen for you.** The default is Parakeet 0.6B v3 (25 languages, Open ASR average word error rate 6.34). If this computer decodes 2 s of speech slower than 0.7 s with it and the system language is English, realtime downloads Parakeet 110M (108 MB, English only, word error rate 7.49, about 2-5 times faster), tries it, and uses it if it passes, which also brings the wake word back. A model you pick in the pill's menu is never replaced. The check runs at every start.
 - Windows (x64 or ARM64), macOS on Apple silicon, or Linux (x64 or ARM64, an X11 session). macOS on Intel is not supported: the microphone package has no build for it.
-- `clawdcursor consent` done once, as for any agent that drives the desktop.
+- The one-time desktop-control consent, as for any agent that drives the desktop. A first start in a terminal asks for it (the same question as `clawdcursor consent`); with no terminal, run `clawdcursor consent` first.
 
 Nothing is installed globally. The packages go into `~/.clawdcursor/voice/deps` and the model into `~/.clawdcursor/voice/models`; delete `~/.clawdcursor/voice` to remove them.
 

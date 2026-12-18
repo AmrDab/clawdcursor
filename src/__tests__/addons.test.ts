@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { AGENT_ADDON, DOCTOR_ADDON, addonPath, addonVersion, doctorSetupStep, ensureAddons, ensureVoiceAddon, installArgs, installCommandText, npmCli, type AddonDeps } from '../surface/addons';
+import { AGENT_ADDON, DOCTOR_ADDON, addonEnv, addonPath, addonVersion, doctorSetupStep, load, ensureAddons, ensureVoiceAddon, installArgs, installCommandText, npmCli, type AddonDeps } from '../surface/addons';
 import { VERSION } from '../version';
 
 let dataDir: string;
@@ -201,5 +201,30 @@ describe('realtime installs without asking in a terminal', () => {
     expect(await ensureAddons([AGENT_ADDON], '`clawdcursor task`', { deps: m.d })).toBe(1);
     expect(m.asked).toHaveLength(1);
     expect(m.npmCalls).toEqual([]);
+  });
+});
+
+describe('the add-on that is loaded is the one built with this core', () => {
+  it('a source checkout loads its own packages/, never npm\'s copy of the same version', () => {
+    const root = path.join(dataDir, 'checkout');
+    plant(AGENT_ADDON, VERSION, path.join(root, 'packages'));
+    expect(addonEnv({}, root)).toEqual({});                       // no .git: an npm install
+    fs.mkdirSync(path.join(root, '.git'));
+    expect(addonEnv({}, root).CLAWDCURSOR_ADDONS_DIR).toBe(path.join(root, 'packages'));
+    expect(addonEnv({ CLAWDCURSOR_ADDONS_DIR: '/x' }, root).CLAWDCURSOR_ADDONS_DIR).toBe('/x');   // set by hand: kept
+  });
+
+  it('an add-on without the function the command calls is a clear message, not a crash', () => {
+    plant(AGENT_ADDON, VERSION);                                  // exports {}: an older build with the same version
+    const lines: string[] = [];
+    const d = { env: {}, dataDir, out: (l: string) => lines.push(l) };
+    expect(load<{ runVoice(): void }>(AGENT_ADDON, 'runVoice', '`clawdcursor realtime`', d)).toBeNull();
+    expect(lines.join('\n')).toContain('has no runVoice, which `clawdcursor realtime` needs');
+    expect(lines.join('\n')).toContain(`Delete ${path.join(dataDir, 'addons')}`);
+
+    const ws = path.join(dataDir, 'packages');
+    plant(AGENT_ADDON, VERSION, ws);
+    fs.writeFileSync(path.join(ws, AGENT_ADDON, 'dist', 'index.js'), 'module.exports = { runVoice() {} };');
+    expect(load<{ runVoice(): void }>(AGENT_ADDON, 'runVoice', '`clawdcursor realtime`', { ...d, env: { CLAWDCURSOR_ADDONS_DIR: ws } })).not.toBeNull();
   });
 });

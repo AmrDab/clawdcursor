@@ -221,6 +221,13 @@ program
   .option('--no-instant', 'Send every request to the agent: no instant commands (open, close, scroll, back, type ... run directly with no model)')
   .option('--yes', 'Download the add-on, speech packages and model without asking')
   .action(async (opts: { agent?: string; model?: string; hotkey?: string; saveAudio?: string; yes?: boolean; instant?: boolean }) => {
+    // Install to talking is two commands (npm i -g clawdcursor, clawdcursor): a first start in a terminal asks the
+    // one-time consent here. With no terminal, realtime prints how to give it.
+    const { hasConsent, runOnboarding } = await import('./onboarding');
+    if (!hasConsent() && process.stdin.isTTY && process.stdout.isTTY) {
+      if (!(await runOnboarding('realtime'))) process.exit(1);
+      await autoRegisterSkill();
+    }
     const { runVoiceCommand } = await import('./addons');
     process.exit(await runVoiceCommand(opts));
   });
