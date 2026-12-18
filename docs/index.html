@@ -477,9 +477,9 @@
 
   <!-- Hero -->
   <div class="hero">
-    <div class="hero-badge"><div class="pulse"></div> v2.5.0 &middot; free and open source &middot; Windows, macOS, Linux</div>
+    <div class="hero-badge"><div class="pulse"></div> v2.5.0 &middot; free and open source &middot; 14,000+ npm downloads &middot; Windows, macOS, Linux</div>
     <h1>Gives any AI control<br><span class="gr">over the GUI.</span></h1>
-    <p>The fallback execution layer: when there's no API, CLI or file edit for the job, your AI uses the screen through clawdcursor. It picks the fastest way into each app: the page itself in browsers, the accessibility tree in desktop apps, text recognition when there's no tree, and screenshots last. After every action it tells your AI whether it worked.</p>
+    <p>The fallback execution layer: when there's no API, CLI or file edit for the job, your AI uses the screen through clawdcursor. It picks the fastest way into each app: the page itself in browsers, the accessibility tree in desktop apps, text recognition when there's no tree, and screenshots last. After every action it tells your AI whether it worked. And it works in the background, beside you: on Windows and macOS you keep using your computer while your AI drives other apps by name, and it never moves your mouse or types while you do.</p>
     <div class="hero-btns">
       <a href="https://github.com/AmrDab/clawdcursor" class="btn-p" id="star-btn">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/></svg>
@@ -516,6 +516,9 @@
       </div>
     </div>
     <p style="color:var(--text2);font-size:0.88rem;margin-top:18px;line-height:1.65;">
+      <strong style="color:var(--text);">You and your AI, at the same time.</strong> On Windows and macOS your AI works in the background while you keep using your computer. It reads other apps, presses their buttons and fills their fields by name, without your mouse or keyboard. On Windows it works in its own window and leaves yours where it is. A step that truly needs the mouse or keyboard waits until you pause, and the pill on screen says "running in background" or "requires foreground".
+    </p>
+    <p style="color:var(--text2);font-size:0.88rem;margin-top:12px;line-height:1.65;">
       <strong style="color:var(--text);">Uninterrupted workflow.</strong> When your AI needs you for a step only you can take, such as a sign-in, a 2FA code or a choice, the screen glows blue and a card says what it needs. You do that one step, and your AI carries on with the task where it left off, with nothing to redo. If you take the mouse or keyboard mid-task, it waits and then picks up again.
     </p>
     <p class="sub" style="margin:18px 0 10px;">Works with any AI that can call tools:</p>
@@ -536,7 +539,17 @@
     <h2>What we measured.</h2>
     <p class="sub">Our own benchmarks, each run on one machine. The scope of every result is stated with it. None of it is a general claim.</p>
 
-    <h3 style="font-size:1.05rem;font-weight:700;margin:24px 0 12px;">Speed and accuracy on macOS (2.2)</h3>
+    <h3 style="font-size:1.05rem;font-weight:700;margin:24px 0 12px;">The 2.5.0 benchmark</h3>
+    <div class="stats" style="margin-bottom:14px;">
+      <div class="stat"><div class="stat-val">16/16</div><div class="stat-lbl">Tasks passed on Windows</div></div>
+      <div class="stat"><div class="stat-val">16/16</div><div class="stat-lbl">Tasks passed on macOS</div></div>
+      <div class="stat"><div class="stat-val">0</div><div class="stat-lbl">False successes on Windows</div></div>
+    </div>
+    <p style="color:var(--text2);font-size:0.88rem;line-height:1.65;">
+      Windows, one machine, Claude Sonnet 5.5 driving: 69 tool calls and 4 screenshots across all 16 tasks. macOS, one machine. Success is read from each test fixture's own state, not judged by a model, and a release ships only when this benchmark passes.
+    </p>
+
+    <h3 style="font-size:1.05rem;font-weight:700;margin:32px 0 12px;">Speed and accuracy on macOS (2.2)</h3>
     <p style="color:var(--text2);font-size:0.88rem;line-height:1.65;margin-bottom:14px;">
       macOS, one machine, 2.2, 13 scored tasks per model. The whole run took 10 min 44 s for both models.
     </p>
@@ -886,24 +899,24 @@ claude plugin install clawdcursor@clawdcursor</code></pre>
 
   <!-- Release notes and roadmap -->
   <section class="sect" id="whats-new">
-    <div class="sect-label">2.0.0</div>
+    <div class="sect-label">2.5.0</div>
     <h2>What changed, and what is next.</h2>
-    <p class="sub">2.0.0 is a breaking release. It was first published as 1.6.0 and renumbered to follow semver; 1.6.0 is deprecated on npm.</p>
+    <p class="sub">2.5.0 is out: your keyboard stays yours, and the browser tool attaches by itself.</p>
     <div class="feat-grid">
       <div class="feat-card">
-        <div class="feat-icon">🧰</div>
-        <h4>A tool layer</h4>
-        <p>The built-in agent loop, the <code>task</code> tool, <code>clawdcursor task</code> and every provider, model and API-key setting are gone. Your agent drives the six tools.</p>
-      </div>
-      <div class="feat-card">
-        <div class="feat-icon">🚧</div>
-        <h4>No policy gate</h4>
-        <p>Tiers, "confirm" and blocked labels are removed: a click by coordinates went around them. The protections above replace them.</p>
-      </div>
-      <div class="feat-card">
         <div class="feat-icon">🧭</div>
-        <h4>2.2</h4>
-        <p>It works beside you. On Windows and macOS it never types or moves the mouse while you use the computer, and the screen shows three states: an amber outline, an amber glow, a blue glow. The pill has Pause and Resume. On Windows the agent works in its own window without taking yours.</p>
+        <h4>2.5.0</h4>
+        <p>A window you click into is never taken as the agent's, and bringing a window to the front waits until you have been quiet for 3 seconds. The browser tool attaches to the agent's own browser on its first read, and <code>navigate</code> says where it landed. On Windows the tray and Start flyouts can be driven; on macOS <code>set_value</code> in Safari writes the field it names; on Linux a server started without <code>DISPLAY</code> stays up. The token file and the dashboard link are owner-only.</p>
+      </div>
+      <div class="feat-card">
+        <div class="feat-icon">🏁</div>
+        <h4>2.4.0</h4>
+        <p>The agent finishes the steps it used to leave for you, and keeps for you only what only you can do: a password, a 2FA code, a CAPTCHA, a decision. When a step needs you, the pause card opens by itself and your answer comes back in the same result.</p>
+      </div>
+      <div class="feat-card">
+        <div class="feat-icon">🤝</div>
+        <h4>2.3.0</h4>
+        <p>You keep your computer. While the agent works in the background you can use it: a step that needs the mouse or keyboard waits while you use them, and the agent goes on by name meanwhile. The pill says "running in background" or "requires foreground".</p>
       </div>
     </div>
     <p style="color:var(--text3);font-size:0.78rem;margin-top:14px;line-height:1.6;">

@@ -9,6 +9,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/AmrDab/clawdcursor?color=a855f7" alt="MIT license"></a>
   <a href="https://github.com/AmrDab/clawdcursor/releases/latest"><img src="https://img.shields.io/github/v/release/AmrDab/clawdcursor?color=22c55e&label=release" alt="Latest release"></a>
   <a href="https://www.npmjs.com/package/clawdcursor"><img src="https://img.shields.io/npm/v/clawdcursor?color=cb3837&logo=npm" alt="npm"></a>
+  <a href="https://www.npmjs.com/package/clawdcursor"><img src="https://img.shields.io/npm/dt/clawdcursor?color=cb3837&label=downloads" alt="npm downloads"></a>
   <img src="https://img.shields.io/badge/node-%E2%89%A520-339933?logo=nodedotjs&logoColor=white" alt="Node 20+">
   <img src="https://img.shields.io/badge/platform-win%20%7C%20mac%20%7C%20linux-0ea5e9" alt="Cross-platform">
   <a href="https://glama.ai/mcp/servers/AmrDab/clawdcursor"><img src="https://glama.ai/mcp/servers/AmrDab/clawdcursor/badges/score.svg" alt="clawdcursor MCP server on Glama" height="20"></a>
@@ -35,6 +36,8 @@ Clawd Cursor is a free, open-source (MIT) MCP server. Your AI (Claude, Codex, Cu
 
 It sees the parts of an app by name, through the same data screen readers use: "Email field", "Confirm button". Your AI acts on those parts by name: type into Email, press Confirm, choose High. After each change Clawd Cursor reads the result back and reports `confirmed`, `unverified` or `failed`. Text is read exactly.
 
+**You and your AI, at the same time.** On Windows and macOS your AI works in the background while you keep using your computer. It reads other apps, presses their buttons and fills their fields by name, without your mouse or keyboard. On Windows it works in its own window and leaves yours where it is. A step that truly needs the mouse or keyboard waits until you pause, and the pill on screen says "running in background" or "requires foreground".
+
 **Uninterrupted workflow.** When your AI needs you for a step only you can take, such as a sign-in, a 2FA code or a choice, it tells you on screen: the screen glows blue and a card says what it needs. You do that one step, and your AI carries on with the task where it left off, with nothing to redo. If you take the mouse or keyboard mid-task, it waits and then picks up again ([details](#what-protects-you)).
 
 Clawd Cursor has no model and no API key of its own: your AI makes every decision. Use it for the steps that only exist in a GUI. If an API, a command-line tool or a file edit does the job, use that instead.
@@ -44,6 +47,17 @@ Clawd Cursor has no model and no API key of its own: your AI makes every decisio
 ## Proof
 
 Our own benchmarks, each run on one machine. The scope of every result is stated with it. None of it is a general claim.
+
+### The 2.5.0 benchmark
+
+| | Windows | macOS |
+|---|---|---|
+| Tasks passed | **16 of 16** | **16 of 16** |
+| Driver | Claude Sonnet 5.5 | |
+| Tool calls / screenshots, all 16 tasks | 69 / 4 | |
+| False successes | 0 | |
+
+One machine per OS. Success is read from each test fixture's own state, not judged by a model, and a release ships only when this benchmark passes. Method: [bench/README.md](bench/README.md).
 
 ### Speed and accuracy on macOS (2.2)
 
