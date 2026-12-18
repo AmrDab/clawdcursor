@@ -141,6 +141,8 @@ export interface SessionDeps {
   hotkeyLabel?: string;
   /** Gives control back (`clawdcursor resume`) after the pill's Stop: asked for at the next deliberate request, not before. */
   resume?: () => Promise<boolean>;
+  /** A typed "exit" or "quit": ends realtime the way Ctrl+C does. */
+  quit?: () => void;
   /** Whether a stop is in force right now (stopped.json). After the pill's Stop, something else may already have lifted it. */
   stopInForce?: () => boolean;
   /** The wake word is on: realtime starts dormant (mic open, wake word only) and returns to dormant after a request. */
@@ -177,7 +179,8 @@ export class VoiceSession {
   private texts: Promise<string>[] = [];            // the closed chunks of this recording, decoding in order
   private decoding: Promise<unknown> = Promise.resolve();   // one decode at a time, across recordings
   private chain: Promise<void> = Promise.resolve();   // transcriptions, one after another
-  private queue: string[] = [];
+  /** Requests waiting for the one running. `hf`: said hands-free (a tap to dormant drops those); held-hotkey and typed ones are deliberate and stay. */
+  private queue: { text: string; hf: boolean }[] = [];
   private running = false;
   private closed = false;
   private saved = 0;
@@ -194,6 +197,7 @@ export class VoiceSession {
   private pillState: PillState | null = null;
   private thread: Thread | null = null;
   private card: CardInfo | null = null;
+  private cardWakeHinted = false;
   private cardFromDormant = false;                  // the card woke it from dormant: back to dormant when it ends
   private cardForced = false;                         // hands-free was started only to hear this card's answer
   private cardWrong = false;
@@ -517,14 +521,24 @@ export class VoiceSession {
   }
 
   /** What was heard, from the held hotkey ('ptt': meant for realtime) or hands-free ('hf': only if the gate says it is). */
-  private dispatch(heard: string, source: 'ptt' | 'hf', endedAt?: number): void {
+  private dispatch(heard: string, source: 'ptt' | 'hf', endedAt?: number, typed = false): void {
     if (this.closed) return;
     const woke = stripWake(heard);
     const text = woke.text;
     if (woke.woke && source === 'hf' && this.state === 'dormant') this.wakeUp();
     if (!text) { if (woke.woke) this.thread?.add('ack', 'Listening.'); this.showPill(); return; }
     if (isStopWord(text)) { this.abortAll('Stopped.'); return; }
-    if (this.card) { this.answerCard(text, source === 'ptt'); return; }
+    if (this.card) {
+      // A card that woke a dormant realtime is not an invitation to anything said in the room: a spoken hands-free answer counts
+      // only after the wake phrase ("hey realtime, yes"). Held-key and typed answers always count.
+      if (this.cardFromDormant && source === 'hf' && !typed && !woke.woke) {
+        if (!this.cardWakeHinted) { this.cardWakeHinted = true; this.d.out('Say "hey realtime, yes" or tap the card.'); }
+        this.showPill();
+        return;
+      }
+      this.answerCard(text, source === 'ptt', typed);
+      return;
+    }
     // A lone filler, "okay", "and" or "yes" (the start of a sentence, or said to oneself) is never a request, follow-up or not. Keep listening, still addressed if it was.
     if (source === 'hf' && isLoneWord(text)) { this.showPill(); return; }
     if (source === 'hf' && this.joining) { this.joinHeld(text, endedAt); return; }
@@ -543,7 +557,7 @@ export class VoiceSession {
     // they said is theirs, and must not make the agent's first act wait or be refused as user activity (core/handoff.ts).
     if (source === 'hf' && endedAt !== undefined) this.d.handoff?.stamp(endedAt);
     this.thread?.add('you', `You: ${text}`);
-    this.submit(text);
+    this.submit(text, source === 'hf');
   }
 
   /**
@@ -577,31 +591,31 @@ export class VoiceSession {
     this.sendHeard(`${h.text.replace(/[\s.,;:!?]+$/, '')} ${lower}`, 'hf', endedAt ?? h.endedAt);
   }
 
-  private submit(text: string): void {
+  private submit(text: string, hf = false): void {
     this.noteCorrection(text);
     if (this.resumeNeeded && this.d.stopInForce && !this.d.stopInForce()) this.resumeNeeded = false;   // lifted by someone else already
-    if (!this.resumeNeeded || !this.d.resume) { this.submitNow(text); return; }
+    if (!this.resumeNeeded || !this.d.resume) { this.submitNow(text, hf); return; }
     // The stop halts every clawdcursor process, other agents included, so it is lifted only now that the person asks for something.
     this.resuming ??= this.d.resume().then(ok => ok, () => false).then(ok => ok || !(this.d.stopInForce?.() ?? true)).then(ok => { if (ok) this.resumeNeeded = false; this.resuming = null; return ok; });
     void this.resuming.then(ok => {
       if (this.closed) return;
-      if (ok) this.submitNow(text);
+      if (ok) this.submitNow(text, hf);
       else { this.d.out('Could not give control back; run `clawdcursor resume`.'); this.thread?.add('ack', 'Could not give control back.'); this.showPill(); }
     });
   }
 
-  private submitNow(text: string): void {
+  private submitNow(text: string, hf = false): void {
     const media = this.d.media ? matchMedia(text) : null;
     if (media) {
-      void this.runMedia(media).then(why => { if (why !== null && !this.closed) this.enqueue(`${text}\n\n${TRIED_DIRECTLY}`); });
+      void this.runMedia(media).then(why => { if (why !== null && !this.closed) this.enqueue(`${text}\n\n${TRIED_DIRECTLY}`, hf); });
       return;
     }
-    this.enqueue(text);
+    this.enqueue(text, hf);
   }
 
-  private enqueue(text: string): void {
+  private enqueue(text: string, hf = false): void {
     this.dropReview();   // a new request always goes first
-    if (this.running) { this.queue.push(text); this.d.out('queued'); return; }
+    if (this.running) { this.queue.push({ text, hf }); this.d.out('queued'); return; }
     void this.run(text);
   }
 
@@ -634,10 +648,10 @@ export class VoiceSession {
       const direct = await this.tryInstant(next);
       if (this.stopEpoch !== epoch) {   // Stop came while the instant command was working: the request is over, not handed to the agent
         this.thread?.add('ack', 'Stopped.');
-        next = this.queue.shift();
+        next = this.queue.shift()?.text;
         continue;
       }
-      if (direct === 'done') { this.lastRun = null; next = this.queue.shift(); continue; }
+      if (direct === 'done') { this.lastRun = null; next = this.queue.shift()?.text; continue; }
       this.thread?.add('ack', 'On it.');
       this.d.certainty?.reset();
       const asked = next;
@@ -661,7 +675,7 @@ export class VoiceSession {
       this.lastDoneAt = this.clock();
       this.noteRun(asked, this.clock() - submitted, reply, tooLong);
       if (!reply.stopped && startsMedia(asked)) this.goDormant('media is playing');
-      next = this.queue.shift();
+      next = this.queue.shift()?.text;
     }
     this.running = false;
     this.startReview();
@@ -840,7 +854,14 @@ export class VoiceSession {
 
   /** A short press of the hotkey: hands-free starts, or pauses. */
   private tap(): void {
-    if (this.state === 'listening') { this.takeRecording(); this.goDormant('tapped'); return; }
+    if (this.state === 'listening') {
+      this.takeRecording();
+      // Hands-free requests still waiting were room audio or said before this tap: they are not run now (the one already running is).
+      const dropped = this.queue.filter(q => q.hf).length;
+      if (dropped) { this.queue = this.queue.filter(q => !q.hf); this.d.out(`Dropped ${dropped} queued request${dropped === 1 ? '' : 's'}.`); }
+      this.goDormant('tapped');
+      return;
+    }
     this.beginListening();
   }
 
@@ -862,8 +883,10 @@ export class VoiceSession {
     const text = line.trim();
     if (this.closed || !text) return;
     this.d.handoff?.stamp(this.clock());   // the typing is the person's own input: clawdcursor need not wait for it to go quiet
+    // Only the exact word ends realtime (as Ctrl+C does); it never reaches the agent, which could close the person's front app.
+    if (/^(?:exit|quit)$/i.test(text)) { this.d.quit?.(); return; }
     if (this.state === 'dormant' && stripWake(text).woke) this.wakeUp();
-    this.dispatch(text, 'ptt');
+    this.dispatch(text, 'ptt', undefined, true);
   }
 
   private listenNow(): void {
@@ -1009,7 +1032,7 @@ export class VoiceSession {
 
   private cardUp(c: CardInfo): void {
     if (this.closed) return;
-    this.card = c; this.cardWrong = false; this.cardHinted = false;
+    this.card = c; this.cardWrong = false; this.cardHinted = false; this.cardWakeHinted = false;
     this.d.out(`Question: ${c.message}${c.choices ? `  [${c.choices.join(' / ')}]` : ''}  (say your answer)`);
     // Hands-free is started just for the answer (and ended after it) when it was not on.
     if (this.state === 'idle') { this.cardForced = true; this.startListening(true); }
@@ -1029,9 +1052,9 @@ export class VoiceSession {
     this.showPill();
   }
 
-  private answerCard(text: string, held: boolean): void {
+  private answerCard(text: string, held: boolean, typed = false): void {
     const card = this.card!;
-    const a = matchCard(text, card, held);
+    const a = matchCard(text, card, held, typed);
     if (!a) {
       // A text box is answered by dictating while the hotkey is held; anything else is only said once what to say.
       if (card.input && !held) { if (!this.cardHinted) { this.cardHinted = true; this.d.out(`Hold ${this.key()} to dictate your reply.`); } return; }

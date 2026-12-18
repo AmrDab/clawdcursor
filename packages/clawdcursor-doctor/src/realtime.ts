@@ -34,6 +34,15 @@ export function describeWake(api: RealtimeApi, dataDir: string): string | null {
   return s.ok ? `on (2.5 s of speech decoded in ${s.ms} ms, limit ${limit} ms)` : `off: this PC is too slow for it (2.5 s of speech took ${s.ms} ms to decode, limit ${limit} ms); tap the hotkey instead`;
 }
 
+/** The saved file as it is on disk, so keys this step does not know survive; `fallback` when it cannot be read. */
+function rawConfig(file: string, fallback: object): Record<string, unknown> {
+  try {
+    const c = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
+    if (c && typeof c === 'object' && !Array.isArray(c)) return c as Record<string, unknown>;
+  } catch { /* none yet, or unreadable: start from what the add-on read */ }
+  return { ...fallback };
+}
+
 export async function realtimeStep(api: RealtimeApi, dataDir: string, io: RealtimeIo): Promise<void> {
   io.out('');
   io.out(`Realtime (clawdcursor realtime): ${describeRealtime(api, dataDir)}`);
@@ -46,7 +55,9 @@ export async function realtimeStep(api: RealtimeApi, dataDir: string, io: Realti
   const defAgent = cur.agent === 'codex' ? 2 : 1;
   const a = Number((await io.ask(`  Agent: 1) ${AGENTS.claude}  2) ${AGENTS.codex} [${defAgent}]: `)) || defAgent);
   const agent: 'claude' | 'codex' = a === 2 ? 'codex' : 'claude';
-  const next: { agent: 'claude' | 'codex'; model?: string; hotkey?: string } = { ...(cur.hotkey ? { hotkey: cur.hotkey } : {}), agent };
+  // Everything else in the file (wake, mic, speech, speechAuto, any key a newer build adds) is the pill menu's: keep it.
+  const next: Record<string, unknown> = { ...rawConfig(api.realtimeConfigPath(dataDir), cur), agent };
+  delete next.model;
   if (agent === 'claude') {
     const models = api.CLAUDE_MODELS;
     const keep = cur.agent === 'claude' && cur.model ? models.findIndex(m => m.alias === cur.model) + 2 : 1;

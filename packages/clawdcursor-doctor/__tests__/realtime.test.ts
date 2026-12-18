@@ -81,3 +81,20 @@ describe('doctor reports the wake word', () => {
     expect(t.lines.join('\n')).toMatch(/Wake word \("hey realtime"\): off: this PC is too slow/);
   });
 });
+
+describe('changing the model keeps the pill menu\'s settings', () => {
+  it('every other key survives, including one this step does not know', async () => {
+    const saved = { hotkey: 'Ctrl+Win', agent: 'claude', model: 'opus', wake: false, mic: 'USB Mic', speech: 'small', speechAuto: 'tiny', future: { a: 1 } };
+    fs.writeFileSync(file(), JSON.stringify(saved));
+    await realtimeStep(api, dir, io(['y', '1', '4']).io);
+    expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ ...saved, model: 'haiku' });
+  });
+  it('choosing the default model removes only model; switching to Codex keeps the rest', async () => {
+    const saved = { agent: 'claude', model: 'opus', wake: false, mic: 'USB Mic' };
+    fs.writeFileSync(file(), JSON.stringify(saved));
+    await realtimeStep(api, dir, io(['y', '1', '1']).io);
+    expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ agent: 'claude', wake: false, mic: 'USB Mic' });
+    await realtimeStep(api, dir, io(['y', '2']).io);
+    expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ agent: 'codex', wake: false, mic: 'USB Mic' });
+  });
+});

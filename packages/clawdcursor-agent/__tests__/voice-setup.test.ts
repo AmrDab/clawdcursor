@@ -332,6 +332,27 @@ describe('the speech model catalog', () => {
     expect(progress.at(-1)).toBe(100);
     expect(installedSpeech(dataDir)).toEqual(['parakeet-110m']);
   });
+  it('installAsset: a second request for an asset already downloading joins it (one fetch, one .part file), with its own progress', async () => {
+    const arch = Buffer.from('fake 110m');
+    const asset: ModelAsset = { ...PARAKEET_110M, size: arch.length, sha256: createHash('sha256').update(arch).digest('hex') };
+    let fetches = 0; let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    const fetch = async () => { fetches++; await gate; return new Response(arch, { status: 200 }); };
+    const extract = async (_a: string, into: string) => { const d = path.join(into, asset.dir); fs.mkdirSync(d); for (const n of ['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt']) fs.writeFileSync(path.join(d, n), 'x'); };
+    const first: number[] = []; const second: number[] = [];
+    const a = installAsset(dataDir, asset, { fetch, extract, onProgress: (d, t) => first.push(Math.round((d / t) * 100)) });
+    const b = installAsset(dataDir, asset, { fetch, extract, onProgress: (d, t) => second.push(Math.round((d / t) * 100)) });
+    release();
+    await Promise.all([a, b]);
+    expect(fetches).toBe(1);
+    expect(first.at(-1)).toBe(100);
+    expect(second.at(-1)).toBe(100);
+    expect(installedSpeech(dataDir)).toEqual(['parakeet-110m']);
+    // once it is done a new request starts afresh
+    fs.rmSync(path.join(modelsDir(dataDir), asset.dir), { recursive: true, force: true });
+    await installAsset(dataDir, asset, { fetch, extract });
+    expect(fetches).toBe(2);
+  });
   it('installAsset: a wrong hash installs nothing', async () => {
     const asset: ModelAsset = { ...PARAKEET_110M, size: 4, sha256: 'a'.repeat(64) };
     await expect(installAsset(dataDir, asset, { fetch: async () => new Response(Buffer.from('abcd'), { status: 200 }), extract: async () => { throw new Error('not reached'); } })).rejects.toThrow(/SHA-256/);

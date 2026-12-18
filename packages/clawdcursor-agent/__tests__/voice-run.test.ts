@@ -37,7 +37,7 @@ function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: bo
     ask: async () => false, npm: async () => 1, fetch: (async () => { throw new Error('no network'); }) as never,
   };
   const sent: string[] = [];
-  const agent: VoiceAgent = { followUps: true, ...(o.warm ? { warm: () => { events.push('agent warm'); return o.warm!(); } } : {}), send: async (t: string) => { sent.push(t); return { ok: true, text: 'ok' }; }, abort() {}, close: () => events.push('agent closed') };
+  const agent: VoiceAgent = { followUps: true, ...(o.warm ? { warm: () => { events.push('agent warm'); return o.warm!(); } } : {}), send: async (t: string) => { sent.push(t); return { ok: true, text: 'ok' }; }, abort() { events.push('agent abort'); }, close: () => events.push('agent closed') };
   let quit: () => void = () => {};
   const keys: { onKey: (e: string) => void; onChunk: ((s: Float32Array) => void) | null } = { onKey: () => {}, onChunk: null };
   const load = vi.fn((_d: string, hotkey: string) => {
@@ -255,7 +255,7 @@ describe('clawdcursor realtime', () => {
     expect(r.newAgent).not.toHaveBeenCalled();
     r.cleanup();
   });
-  it('--hotkey is used; the macOS default is Ctrl+Option+Space', async () => {
+  it('--hotkey is used; the macOS default is Ctrl+Cmd', async () => {
     const a = rig();
     await runVoice({ hotkey: 'Ctrl+Shift+F9' }, ctx(a.dataDir), a.deps);
     expect(a.lines.find(l => l.startsWith('Ready'))).toMatch(/tap Ctrl\+Shift\+F9/);
@@ -555,6 +555,67 @@ describe('CLAWD_WAKE_TRACE', () => {
     w('2026-12-16T00:00:00.000Z kws-hit'); w('2026-12-16T00:00:01.000Z rejected text="hello"');
     expect(fs.readFileSync(path.join(dir, 'logs', 'realtime-wake.log'), 'utf8')).toBe('2026-12-16T00:00:00.000Z kws-hit\n2026-12-16T00:00:01.000Z rejected text="hello"\n');
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('stop while the agent is starting', () => {
+  const tick = () => new Promise(res => setTimeout(res, 30));
+  it('a "stop" typed while the agent is still starting cancels the request: it is never sent, and the warm-up is left alone', async () => {
+    let up!: () => void;
+    const r = rig({ hold: true, warm: () => new Promise(res => { up = () => res({ ok: true }); }) });
+    let typed: (l: string) => void = () => {};
+    r.deps.typedInput = cb => { typed = cb; return () => {}; };
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true));
+    typed('draw a clock');
+    await tick();
+    typed('stop');
+    await tick();
+    expect(r.lines).toContain('Stopped.');
+    up();
+    await tick();
+    expect(r.sent).toEqual([]);
+    expect(r.events).not.toContain('agent abort');
+    typed('draw a clock');
+    await vi.waitFor(() => expect(r.sent).toEqual(['draw a clock']));
+    r.quit(); await done; r.cleanup();
+  });
+  it('the same after a model switch: the request waiting for the fresh agent is cancelled', async () => {
+    let warms = 0; let up!: () => void;
+    const r = rig({ hold: true, codex: true, warm: () => (++warms === 1 ? Promise.resolve({ ok: true }) : new Promise(res => { up = () => res({ ok: true }); })) });
+    const link = { pill() {}, level() {}, lines() {}, answer() {}, menu() {} } as unknown as Link;
+    (r.bridge as unknown as { link: Link }).link = link;
+    let typed: (l: string) => void = () => {};
+    r.deps.typedInput = cb => { typed = cb; return () => {}; };
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true));
+    await vi.waitFor(() => expect(r.newAgent).toHaveBeenCalledTimes(1));
+    link.onChoose!('model:codex:default');
+    typed('draw a clock');
+    await vi.waitFor(() => expect(r.newAgent).toHaveBeenCalledTimes(2));
+    typed('stop');
+    await tick();
+    up();
+    await tick();
+    expect(r.sent).toEqual([]);
+    r.quit(); await done; r.cleanup();
+  });
+});
+
+describe('typed exit and quit', () => {
+  it('end realtime like the menu\'s Quit (exit 0, server closed) and never reach the agent', async () => {
+    for (const word of ['exit', ' Quit ']) {
+      const r = rig({ hold: true });
+      let typed: (l: string) => void = () => {};
+      r.deps.typedInput = cb => { typed = cb; return () => {}; };
+      const done = runVoice({}, ctx(r.dataDir), r.deps);
+      await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true));
+      typed(word);
+      expect((await done).exitCode).toBe(0);
+      expect(r.closed.bridge).toBe(1);
+      expect(r.sent).toEqual([]);
+      r.cleanup();
+    }
   });
 });
 

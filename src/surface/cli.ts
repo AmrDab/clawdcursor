@@ -223,6 +223,10 @@ program
   .action(async (opts: { agent?: string; model?: string; hotkey?: string; saveAudio?: string; yes?: boolean; instant?: boolean }) => {
     // Install to talking is two commands (npm i -g clawdcursor, clawdcursor): a first start in a terminal asks the
     // one-time consent here. With no terminal, realtime prints how to give it.
+    // An unsupported machine hears so before the consent question and before anything is downloaded.
+    const { voiceUnsupportedReason } = await import('./addons');
+    const unsupported = voiceUnsupportedReason();
+    if (unsupported) { console.log(unsupported); process.exit(1); return; }
     const { hasConsent, runOnboarding } = await import('./onboarding');
     if (!hasConsent() && process.stdin.isTTY && process.stdout.isTTY) {
       if (!(await runOnboarding('realtime'))) { process.exit(1); return; }

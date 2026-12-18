@@ -75,6 +75,15 @@ describe('isInstruction: what hands-free acts on', () => {
 });
 
 describe('matchCard', () => {
+  it('a lone y or n answers only when it was typed', () => {
+    const c = () => ({ id: 1, message: 'ok?' });
+    expect(matchCard('y', c())).toBeNull();
+    expect(matchCard('n', c())).toBeNull();
+    expect(matchCard('y', c(), false, true)).toEqual({ resume: true });
+    expect(matchCard('n', c(), false, true)).toEqual({ end: true });
+    expect(matchCard('y please', c(), false, true)).toEqual({ resume: true });
+    expect(matchCard('yo', c(), false, true)).toBeNull();
+  });
   const card = (choices?: string[], input = false): CardInfo => ({ id: 1, message: 'q', ...(choices ? { choices } : {}), ...(input ? { input } : {}) });
   it('"yes" approves any card, an irreversible one too', () => {
     expect(matchCard('yes', card())).toEqual({ resume: true });

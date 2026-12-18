@@ -28,6 +28,8 @@ export interface Upstream {
   /** `signal` aborts the call (the agent was killed): core's pause gate and waits honour it. */
   callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult>;
   close(): Promise<void>;
+  /** Shutdown has begun: the server ending from now on (it gets Ctrl+C too) is not a crash to restart. Called before anything else is closed. */
+  beginClose?(): void;
   /** Realtime's own channel to the server (link.ts): custom notifications each way. Not reachable from the agent's side of the bridge. */
   notify?(method: string, params: Record<string, unknown>): void;
   onNotification?(fn: (method: string, params: Record<string, unknown>) => void): void;
@@ -93,6 +95,7 @@ export async function connectUpstream(entry: McpEntry): Promise<Upstream> {
     listTools: async () => ({ tools: (await (await live).listTools()).tools }),
     // pause_for_user waits for the person at the screen
     callTool: async (name, args, signal) => await (await live).callTool({ name, arguments: args }, undefined, { timeout: 900_000, ...(signal ? { signal } : {}) }) as ToolResult,
+    beginClose: () => { closing = true; },
     close: () => { closing = true; return current.close(); },
     notify: (method, params) => { void live.then(c => c.notification({ method, params } as never)).catch(() => { /* the server is gone */ }); },
     onNotification: fn => { noteFn = fn; current.fallbackNotificationHandler = async n => { fn(n.method, (n.params ?? {}) as Record<string, unknown>); }; },
@@ -210,6 +213,7 @@ export async function startBridge(upstream: Upstream, o: { token?: string; rtTok
       },
     },
     close: async () => {
+      upstream.beginClose?.();   // before the HTTP server closes: the clawdcursor process may end in that window and must not be restarted
       await new Promise<void>(r => { server.close(() => r()); server.closeAllConnections?.(); });
       await upstream.close().catch(() => { /* gone */ });
     },

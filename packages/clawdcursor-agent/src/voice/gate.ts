@@ -150,17 +150,18 @@ const sig = (t: string): string[] => norm(t).split(' ').filter(w => w && !STOPWO
  * The person's spoken answer to a card, or null when it is not clearly one. Only 1 to 4 words count: yes (yes, yeah, yep, yup,
  * approve, confirm, go ahead, do it), no (no, nope, cancel, don't), or a choice by its number or name. A bare "yes" approves
  * whatever the card is (owner's choice); on a card with choices it picks the affirmative one. Longer speech is ignored, except
- * a typed-style reply to a card with a text box, which counts only while the hotkey is held (`held`).
+ * a typed-style reply to a card with a text box, which counts only while the hotkey is held (`held`). A line typed in the
+ * terminal (`typed`) may also be just "y" or "n"; said aloud, a lone letter is never an answer.
  */
-export function matchCard(text: string, card: CardInfo, held = false): CardAnswer | null {
+export function matchCard(text: string, card: CardInfo, held = false, typed = false): CardAnswer | null {
   const t = norm(text);
   if (!t) return null;
   const words = t.split(' ');
   const reply = card.input && held ? { reply: text.trim() } : null;
   if (words.length > MAX_ANSWER_WORDS) return reply;
   const core = words.filter(w => !NEUTRAL.has(w)).join(' ');
-  const yes = core !== '' && SAID_YES.test(core) && (core !== 'do' || /\bdo it\b/.test(t));
-  const no = !yes && SAID_NO.test(core);
+  const yes = core !== '' && (SAID_YES.test(core) || (typed && core === 'y')) && (core !== 'do' || /\bdo it\b/.test(t));
+  const no = !yes && (SAID_NO.test(core) || (typed && core === 'n'));
   const choices = card.choices;
   if (choices?.length) {
     const at = ordinal(t);

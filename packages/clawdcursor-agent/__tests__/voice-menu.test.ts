@@ -231,7 +231,7 @@ describe('the Lessons row', () => {
 });
 
 describe('the Send report row', () => {
-  const card = 'Send a report to the clawdcursor team? Resume sends it. It has what you asked realtime, each step\'s name, time and error code, and its lessons. No screenshots or screen text.';
+  const card = 'Realtime would like to send a report to the clawdcursor team. Resume sends it, End task cancels. It has what you asked realtime, each step\'s name, time and error code, and its lessons. No screenshots or screen text.';
   it('is there when reports can be sent; choosing it asks first and sends only on Send; the line is shown', async () => {
     const report = vi.fn(async () => '✓ Report sent. Thank you! (id abcdef12)');
     const t = setup({ report });
@@ -242,6 +242,11 @@ describe('the Send report row', () => {
     expect(t.link.asked).toEqual([[card, ['Send', 'Cancel']]]);
     expect(report).toHaveBeenCalledTimes(1);
     expect(t.lines).toEqual(['Sending report…', '✓ Report sent. Thank you! (id abcdef12)']);
+  });
+  it('the card reads as realtime\'s own question and fits the link\'s 400-character limit', () => {
+    expect(card.startsWith('Realtime would like to send a report')).toBe(true);
+    expect(card).not.toMatch(/the agent/i);
+    expect(card.length).toBeLessThanOrEqual(400);
   });
   it('Cancel, or a card that was ended, sends nothing', async () => {
     const report = vi.fn(async () => 'x');

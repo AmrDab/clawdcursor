@@ -1423,7 +1423,7 @@ describe('after the pill Stop, the next request gives control back first', () =>
 describe('a card from dormant: answered, then dormant again, nothing addressed', () => {
   const card: CardInfo = { id: 5, message: 'Send it?', choices: ['Yes, send it', "No, don't"] };
   it('after the card ends it is dormant, and the next speech is not submitted unasked', async () => {
-    const h = hands({ startDormant: true, transcripts: ['yes', 'and then she told me that she was never coming back to the city'] });
+    const h = hands({ startDormant: true, transcripts: ['hey realtime, yes', 'and then she told me that she was never coming back to the city'] });
     h.session.start();
     h.link.onCard!(card);
     h.mics[0].onChunk!(quiet(0.1));
@@ -1437,14 +1437,59 @@ describe('a card from dormant: answered, then dormant again, nothing addressed',
     await h.say();
     expect(h.agent.sent).toEqual([]);
   });
+  it('a bare spoken "yes" does not answer a card that arrived while dormant; one hint line, once; typed and "hey realtime, yes" and a held key do', async () => {
+    const h = hands({ startDormant: true, transcripts: ['yes', 'yeah', 'hey realtime yes'] });
+    h.session.start();
+    h.link.onCard!(card);
+    h.mics[0].onChunk!(quiet(0.1));
+    await h.say(); await h.say();
+    expect(h.link.answers).toEqual([]);
+    expect(h.lines.filter(l => l === 'Say "hey realtime, yes" or tap the card.')).toHaveLength(1);
+    await h.say();
+    expect(h.link.answers).toEqual([[5, { choice: 0 }]]);
+    const t = hands({ startDormant: true });
+    t.session.start(); t.link.onCard!(card);
+    t.session.typed('yes'); await tick();
+    expect(t.link.answers).toEqual([[5, { choice: 0 }]]);
+    const k = hands({ startDormant: true, transcripts: ['no'] });
+    k.session.start(); k.link.onCard!(card);
+    k.session.onKey('down'); k.advance(1000); k.mics.at(-1)!.onChunk!(loud(1)); k.session.onKey('up');
+    await tick(); await tick();
+    expect(k.link.answers).toEqual([[5, { choice: 1 }]]);
+  });
   it('a card while already listening stays listening after', async () => {
     const h = hands({ transcripts: ['yes'] });
     h.session.start();
     await h.tap(); h.mics[0].onChunk!(quiet(0.1));
     h.link.onCard!(card);
     await h.say();
+    expect(h.link.answers).toEqual([[5, { choice: 0 }]]);   // already engaged: a plain yes counts
     h.link.onCardEnd!(5);
     expect(h.link.pills.at(-1)).toBe('listening');
+  });
+});
+
+describe('a tap to dormant', () => {
+  it('drops the hands-free requests still queued (said once), keeps held-key and typed ones, and the running one carries on', async () => {
+    const h = hands({ transcripts: ['open notepad', 'open calculator', 'open paint'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    expect(h.agent.sent).toEqual(['open notepad']);
+    await h.say(); await h.say();
+    h.session.typed('write a note'); await tick();
+    expect(h.lines.filter(l => l === 'queued')).toHaveLength(3);
+    await h.tap();
+    expect(h.lines.filter(l => /^Dropped 2 queued requests\.$/.test(l))).toHaveLength(1);
+    h.agent.settle({ ok: true, text: 'one' }); await tick(); await tick();
+    expect(h.agent.sent).toEqual(['open notepad', 'write a note']);
+  });
+  it('says nothing when nothing hands-free was queued', async () => {
+    const h = hands();
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.tap();
+    expect(h.lines.some(l => /^Dropped/.test(l))).toBe(false);
   });
 });
 
@@ -1862,6 +1907,42 @@ describe('typed in the terminal (session.typed)', () => {
     await tick();
     expect(h.link.answers).toEqual([[9, { choice: 0 }]]);
     expect(h.agent.sent).toEqual([]);
+  });
+  it('a typed "y" or "n" alone answers a question card; spoken, a lone letter answers nothing', async () => {
+    const yes = hands();
+    yes.session.start(); yes.link.onCard!(card);
+    yes.session.typed('y'); await tick();
+    expect(yes.link.answers).toEqual([[9, { choice: 0 }]]);
+    const no = hands();
+    no.session.start(); no.link.onCard!(card);
+    no.session.typed(' N '); await tick();
+    expect(no.link.answers).toEqual([[9, { choice: 1 }]]);
+    expect(no.agent.sent).toEqual([]);
+    const said = hands({ transcripts: ['y'] });
+    said.session.start(); said.link.onCard!(card);
+    await said.speak(1);
+    expect(said.link.answers).toEqual([]);
+    expect(said.agent.sent).toEqual([]);
+  });
+  it('a typed "exit" or "quit" (any case) ends realtime and never reaches the agent; spoken, it is a request as before', async () => {
+    const h = hands({ transcripts: ['exit'] });
+    const quit = vi.fn();
+    (h.session as unknown as { d: { quit?: () => void } }).d.quit = quit;
+    h.session.start();
+    for (const w of ['exit', ' QUIT ', 'Exit']) h.session.typed(w);
+    await tick();
+    expect(quit).toHaveBeenCalledTimes(3);
+    expect(h.agent.sent).toEqual([]);
+    h.session.typed('exit the program'); await tick();
+    expect(quit).toHaveBeenCalledTimes(3);
+    expect(h.agent.sent).toEqual(['exit the program']);
+    const said = rig({ transcripts: ['exit'] });
+    const quit2 = vi.fn();
+    (said.session as unknown as { d: { quit?: () => void } }).d.quit = quit2;
+    said.session.start();
+    await said.speak(1);
+    expect(quit2).not.toHaveBeenCalled();
+    expect(said.agent.sent).toEqual(['exit']);
   });
   it('a typed "stop" cancels the running request', async () => {
     const h = hands();

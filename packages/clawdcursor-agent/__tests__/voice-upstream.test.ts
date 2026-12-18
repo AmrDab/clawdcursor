@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { createRequire } from 'module';
-import { connectUpstream } from '../src/voice/bridge';
+import { connectUpstream, startBridge } from '../src/voice/bridge';
 
 const req = createRequire(import.meta.url);
 const sdk = (p: string) => JSON.stringify(req.resolve(`@modelcontextprotocol/sdk/${p}`));
@@ -45,6 +45,22 @@ describe('the clawdcursor server dying under realtime', () => {
     expect(deaths).toHaveLength(1);
     expect(deaths[0].message).toMatch(/stopped twice within a minute/);
     await up.close().catch(() => undefined);
+  }, 30_000);
+
+  it('the server ending while the bridge is closing (it gets Ctrl+C too) is not restarted', async () => {
+    const up = await connectUpstream({ command: process.execPath, args: [server()], env: {} } as never);
+    const restarts: number[] = [];
+    const deaths: Error[] = [];
+    up.onRestart!(() => restarts.push(1));
+    up.onDeath!(e => deaths.push(e));
+    // The window between "the bridge starts closing" and "the upstream is closed" widened, as if the process died first.
+    const bridge = await startBridge({ ...up, close: async () => { await wait(1200); await up.close(); } });
+    const closing = bridge.close();
+    await up.callTool('die', {}).catch(() => { /* the connection closed under it */ });
+    await closing;
+    await wait(1500);
+    expect(restarts).toEqual([]);
+    expect(deaths).toEqual([]);
   }, 30_000);
 
   it('closing it on purpose is not a death', async () => {

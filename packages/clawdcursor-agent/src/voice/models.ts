@@ -185,7 +185,25 @@ export interface FetchModelsDeps {
  * The folder inside the archive is expected to be `asset.dir`; failing that, the only folder in it is used (a model whose
  * archive was not seen when this was written).
  */
-export async function installAsset(dataDir: string, asset: ModelAsset, d: { fetch?: FetchFn; extract?: FetchModelsDeps['extract']; onProgress?(done: number, total: number): void; onVerified?(): void }): Promise<void> {
+export function installAsset(dataDir: string, asset: ModelAsset, d: { fetch?: FetchFn; extract?: FetchModelsDeps['extract']; onProgress?(done: number, total: number): void; onVerified?(): void }): Promise<void> {
+  // One download per asset at a time: a second request (the automatic faster model and a menu download, say) joins the one in
+  // flight and gets its progress, instead of writing the same .part file and failing the hash check.
+  const key = path.join(modelsDir(dataDir), asset.name);
+  const running = installing.get(key);
+  if (running) {
+    if (d.onProgress) running.listeners.add(d.onProgress);
+    return running.done;
+  }
+  const entry: { done: Promise<void>; listeners: Set<(done: number, total: number) => void> } = { done: Promise.resolve(), listeners: new Set() };
+  if (d.onProgress) entry.listeners.add(d.onProgress);
+  entry.done = installAssetOnce(dataDir, asset, { ...d, onProgress: (done, total) => { for (const l of [...entry.listeners]) l(done, total); } })
+    .finally(() => { installing.delete(key); });
+  installing.set(key, entry);
+  return entry.done;
+}
+const installing = new Map<string, { done: Promise<void>; listeners: Set<(done: number, total: number) => void> }>();
+
+async function installAssetOnce(dataDir: string, asset: ModelAsset, d: { fetch?: FetchFn; extract?: FetchModelsDeps['extract']; onProgress?(done: number, total: number): void; onVerified?(): void }): Promise<void> {
   const root = modelsDir(dataDir);
   fs.mkdirSync(root, { recursive: true });
   const extract = d.extract ?? systemTarExtract;
