@@ -99,11 +99,9 @@ let wanted: CGEventMask = (CGEventMask(1) << CGEventMask(CGEventType.keyDown.raw
     | (CGEventMask(1) << CGEventMask(CGEventType.keyUp.rawValue))
     | (CGEventMask(1) << CGEventMask(CGEventType.flagsChanged.rawValue))
 
-// Without Input Monitoring tapCreate may hand back a tap that never sees a key: ask first (macOS 10.15+; it does not prompt).
-if !CGPreflightListenEventAccess() {
-    fputs("keywatch: cannot watch the keyboard: allow Input Monitoring for your terminal in System Settings > Privacy & Security, then restart it\n", stderr)
-    exit(1)
-}
+// Without Input Monitoring tapCreate may hand back a tap that never sees a key, so the pre-check (macOS 10.15+; it does not
+// prompt) is asked too. It only warns: it may say no where the tap still works, and a working hotkey must not be switched off.
+let listenAllowed = CGPreflightListenEventAccess()
 
 guard let port = CGEvent.tapCreate(
     tap: .cgSessionEventTap,
@@ -117,6 +115,9 @@ guard let port = CGEvent.tapCreate(
     exit(1)
 }
 tapPort = port
+if !listenAllowed {
+    fputs("keywatch: warn: if the hotkey does nothing, allow Input Monitoring for your terminal in System Settings > Privacy & Security, then restart it\n", stderr)
+}
 
 // The parent's commands, one per line, read on a background thread and applied on the main queue. Parent gone (stdin closed):
 // exit, from this thread so the run loop below never has to notice.

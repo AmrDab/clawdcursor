@@ -125,7 +125,14 @@ export function createMacKeySource(keys: KeyMap, deps: MacKeyDeps = {}): KeySour
             }
           }
         });
-        proc.stderr?.on('data', (d: Buffer | string) => { lastErr = String(d).trim().split('\n').pop() ?? lastErr; });
+        let warned = false;
+        proc.stderr?.on('data', (d: Buffer | string) => {
+          for (const l of String(d).split('\n').map(x => x.trim()).filter(Boolean)) {
+            const w = /^keywatch: warn: (.+)$/.exec(l);
+            if (w) { if (!warned && !stopped) { warned = true; say(`The push-to-talk hotkey may not work: ${w[1]}.`); } }   // it runs: a hint, once
+            else lastErr = l;
+          }
+        });
         proc.on('error', e => off(`the key watcher would not start (${e.message})`));
         proc.on('exit', code => {
           if (stopped) return;

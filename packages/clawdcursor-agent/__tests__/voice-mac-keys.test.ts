@@ -251,6 +251,11 @@ describe('the hotkey cannot start on macOS: one clear line, no crash', () => {
     expect(said).toHaveLength(1);
     expect(said[0]).toMatch(/Input Monitoring/);
   });
+  it('the pre-check says no but the tap runs: one hint, the hotkey stays on', async () => {
+    const warn = 'keywatch: warn: if the hotkey does nothing, allow Input Monitoring for your terminal in System Settings > Privacy & Security, then restart it\n';
+    const { said } = await lines({}, c => { c.stdout.emit('data', Buffer.from('ready\n')); c.stderr.emit('data', Buffer.from(warn)); c.stderr.emit('data', Buffer.from(warn)); });
+    expect(said).toEqual(['The push-to-talk hotkey may not work: if the hotkey does nothing, allow Input Monitoring for your terminal in System Settings > Privacy & Security, then restart it.']);
+  });
   it('the helper dies without a word', async () => {
     const { said } = await lines({}, c => c.emit('exit', 1));
     expect(said[0]).toMatch(/exited \(code 1\) before it was ready.*Input Monitoring/);
