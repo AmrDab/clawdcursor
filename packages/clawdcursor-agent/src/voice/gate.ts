@@ -39,7 +39,7 @@ function joinedCall(w: string): boolean {
  *   - "Hey Rio time" is taken (the transcriber did write it for "hey real time"), but not across a comma ("Hey Rio, time to
  *     go"), and "rio" is only accepted as the first of the two words, after "hey". Not taken: "hey there", "hey Ryan",
  *     "hey Rita" (a name), "it's time", "in real life".
- * The cost of a wrong match: realtime says Listening and waits 20 s, and the next thing said goes through the usual checks.
+ * The cost of a wrong match: realtime says Listening and waits 45 s, and the next thing said goes through the usual checks.
  */
 export function matchWake(text: string): { woke: boolean; rest: string; called: boolean } {
   const toks = text.replace(/(\p{L})-(\p{L})/gu, '$1 $2').trim().split(/\s+/).filter(Boolean)

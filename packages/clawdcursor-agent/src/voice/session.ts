@@ -34,8 +34,9 @@ export const ARM_TIMEOUT_MS = 1500;
 export const POSTROLL_MS = 250;
 /** A press of the hotkey shorter than this is a tap: it starts or pauses hands-free listening. */
 export const TAP_MS = 300;
-/** Hands-free: nothing said to realtime for this long, and it goes dormant. */
-export const IDLE_MS = 20_000;
+/** Hands-free: nothing said to realtime for this long, and it goes dormant. Counted from the wake, the last answer or the last
+ *  card; 20 s had people saying "hey realtime" again while still thinking of the next request (owner, 2026-12-17). */
+export const IDLE_MS = 45_000;
 /** Dormant: the first this much of each utterance is what is checked for the wake phrase ("hey realtime" takes about a second). */
 export const WAKE_HEAD_SECONDS = 2;
 /** ... at most one such check this often, only for speech that follows this much quiet (a call starts after a pause; running talk does not), and only for speech of MIN_UTTERANCE_SECONDS or more. */

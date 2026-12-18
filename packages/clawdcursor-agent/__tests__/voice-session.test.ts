@@ -10,7 +10,7 @@ vi.mock('fs', async importOriginal => {
 import type { AgentReply, VoiceAgent } from '../src/voice/agent';
 import { SAMPLE_RATE, floatsOf, type Hook, type Mic } from '../src/voice/engine';
 import type { RunRecord } from '../src/voice/learn';
-import { MAX_REPLY_CHARS, MAX_SECONDS, MIN_SECONDS, VoiceSession, isStopWord, wholeReply } from '../src/voice/session';
+import { IDLE_MS, MAX_REPLY_CHARS, MAX_SECONDS, MIN_SECONDS, VoiceSession, isStopWord, wholeReply } from '../src/voice/session';
 import { Certainty } from '../src/voice/certainty';
 import type { ToolCaller } from '../src/voice/instant-runner';
 import { wavBytes } from '../src/voice/wav';
@@ -1070,6 +1070,20 @@ describe('hands-free: what it acts on', () => {
     await h.tap(); const m = h.mics[0]; m.onChunk!(quiet(0.1));
     m.onChunk!(loud(0.1)); m.onChunk!(quiet(1)); await tick(); await tick();
     expect(h.recognizer.transcribe).not.toHaveBeenCalled();
+  });
+  it('the idle time is 45 s by default: still listening at 44 s, dormant at 45 s', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });   // the helpers' tick (setImmediate) stays real
+    try {
+      const h = hands();
+      h.session.start();
+      await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+      expect(IDLE_MS).toBe(45_000);
+      await vi.advanceTimersByTimeAsync(44_000);
+      expect(h.link.pills.at(-1)).not.toBe('dormant');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.link.pills.at(-1)).toBe('dormant');
+      h.session.shutdown();
+    } finally { vi.useRealTimers(); }
   });
   it('nothing said for the idle time: dormant', async () => {
     const h = hands({ idleMs: 30 });
