@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Realtime: talk to your computer · clawdcursor</title>
+  <meta name="description" content="Say what you want done. Your own Claude Code or Codex does it on your desktop through clawdcursor. Speech is turned into text on your computer.">
+  <meta property="og:title" content="clawdcursor realtime">
+  <meta property="og:description" content="Say what you want done. Your own Claude Code or Codex does it on your desktop.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://realtime.clawdcursor.com/">
+  <meta property="og:image" content="https://realtime.clawdcursor.com/logo.png">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <meta name="theme-color" content="#09090b">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #09090b; --bg2: #111113; --surface: #18181b; --border: #27272a;
+      --text: #fafafa; --text2: #a1a1aa; --text3: #71717a;
+      --cyan: #22d3ee; --cyan2: #67e8f9;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Inter', -apple-system, system-ui, sans-serif; background: var(--bg); color: var(--text);
+      line-height: 1.6; -webkit-font-smoothing: antialiased;
+      background-image: radial-gradient(ellipse 70% 40% at 50% 0%, rgba(34,211,238,0.10), transparent 70%);
+    }
+    a { color: var(--cyan2); text-decoration: none; }
+    a:hover { color: var(--text); }
+    code { font-family: 'JetBrains Mono', monospace; font-size: 0.9em; color: var(--cyan2); }
+    .wrap { max-width: 760px; margin: 0 auto; padding: 0 22px; }
+
+    .hero { text-align: center; padding: 72px 0 40px; }
+    .hero img { width: min(560px, 100%); height: auto; display: block; margin: 0 auto 18px; }
+    .hero h1 { font-size: 1.9rem; font-weight: 800; letter-spacing: -0.02em; margin-bottom: 10px; }
+    .hero p { color: var(--text2); max-width: 560px; margin: 0 auto; font-size: 1.02rem; }
+
+    h2 { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 2px; color: var(--cyan); margin: 44px 0 14px; }
+
+    .steps { display: grid; gap: 12px; }
+    .step { display: grid; grid-template-columns: 34px 1fr; gap: 14px; background: var(--bg2); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
+    .num { width: 34px; height: 34px; border-radius: 50%; background: rgba(34,211,238,0.12); color: var(--cyan2); font-weight: 800; display: grid; place-items: center; font-family: 'JetBrains Mono', monospace; }
+    .step > div { min-width: 0; }
+    .step h3 { font-size: 1rem; font-weight: 700; margin-bottom: 8px; }
+    .step p { color: var(--text2); font-size: 0.92rem; }
+    .cmd { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #000; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 4px 0 8px; }
+    .cmd code { color: var(--text); font-size: 0.88rem; overflow-x: auto; white-space: nowrap; }
+    .cmd code::before { content: '$ '; color: var(--text3); }
+    .copy { background: var(--surface); color: var(--text2); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; font: 600 0.72rem 'Inter', sans-serif; cursor: pointer; flex-shrink: 0; }
+    .copy:hover { color: var(--text); border-color: var(--cyan); }
+    kbd { font-family: 'JetBrains Mono', monospace; font-size: 0.82em; background: var(--surface); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; color: var(--text); }
+
+    table { width: 100%; border-collapse: collapse; background: var(--bg2); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; font-size: 0.92rem; }
+    td { padding: 12px 16px; border-top: 1px solid var(--border); color: var(--text2); vertical-align: top; }
+    tr:first-child td { border-top: 0; }
+    td:first-child { white-space: nowrap; width: 1%; }
+
+    .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .card { background: var(--bg2); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
+    .card h3 { font-size: 0.98rem; font-weight: 700; margin-bottom: 6px; }
+    .card p { color: var(--text2); font-size: 0.9rem; }
+    .needs { color: var(--text2); font-size: 0.92rem; }
+    .needs li { margin: 4px 0 4px 18px; }
+
+    footer { text-align: center; color: var(--text3); font-size: 0.8rem; padding: 48px 0 40px; }
+    footer a { color: var(--text2); }
+    @media (max-width: 600px) { .cards { grid-template-columns: 1fr; } .hero { padding-top: 48px; } .step { padding: 14px; gap: 10px; } td { padding: 10px 12px; } td:first-child { white-space: normal; width: 45%; } .cmd { padding: 9px 10px; } .cmd code { font-size: 0.76rem; } }
+  </style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="hero">
+    <img src="/logo.png" alt="Realtime" width="820" height="193">
+    <h1>Say it. Your AI does it.</h1>
+    <p>Talk to your computer. Your own Claude Code or Codex carries out what you say on your desktop through clawdcursor. Speech is turned into text on your computer.</p>
+  </div>
+
+  <h2>Run it</h2>
+  <div class="steps">
+    <div class="step">
+      <div class="num">1</div>
+      <div>
+        <h3>Install clawdcursor</h3>
+        <div class="cmd"><code>npm i -g clawdcursor</code><button class="copy">Copy</button></div>
+        <div class="cmd"><code>clawdcursor consent --accept</code><button class="copy">Copy</button></div>
+        <p>Needs Node 20+. On macOS also run <code>clawdcursor grant</code>.</p>
+      </div>
+    </div>
+    <div class="step">
+      <div class="num">2</div>
+      <div>
+        <h3>Start realtime</h3>
+        <div class="cmd"><code>clawdcursor</code><button class="copy">Copy</button></div>
+        <p>Run it in a terminal. The first start downloads the speech model (about 488 MB) and shows each step.</p>
+      </div>
+    </div>
+    <div class="step">
+      <div class="num">3</div>
+      <div>
+        <h3>Talk</h3>
+        <p>Tap <kbd>Ctrl</kbd>+<kbd>Win</kbd> and say what you want done, or just say <strong>"hey realtime"</strong>. Say <strong>"stop"</strong> to cancel. On macOS the keys are <kbd>Ctrl</kbd>+<kbd>Cmd</kbd>, on Linux <kbd>Ctrl</kbd>+<kbd>Super</kbd>.</p>
+      </div>
+    </div>
+  </div>
+
+  <h2>Commands</h2>
+  <table>
+    <tr><td><code>clawdcursor hotkey</code></td><td>Pick different keys to talk.</td></tr>
+    <tr><td><code>clawdcursor doctor --setup</code></td><td>Choose Claude Code or Codex, and the model.</td></tr>
+    <tr><td><code>clawdcursor stop</code></td><td>End realtime.</td></tr>
+  </table>
+
+  <h2>Good to know</h2>
+  <div class="cards">
+    <div class="card">
+      <h3>Light on tokens</h3>
+      <p>Simple commands such as "open Spotify", "scroll down" or "switch to Chrome" run on your computer with no model call. Everything else is one request to your agent, on your agent's plan.</p>
+    </div>
+    <div class="card">
+      <h3>It can make mistakes</h3>
+      <p>Speech can be misheard and agents can slip. Realtime works to finish every task as efficiently as it can, learns from what went wrong, and asks on screen before anything it can't undo.</p>
+    </div>
+  </div>
+
+  <h2>What you need</h2>
+  <ul class="needs">
+    <li>Claude Code or Codex, installed and signed in</li>
+    <li>A microphone</li>
+    <li>Windows, macOS on Apple silicon, or Linux (X11). On Windows the pill shows the conversation; on macOS and Linux it prints in the terminal.</li>
+  </ul>
+
+  <footer>
+    <a href="https://github.com/AmrDab/clawdcursor/blob/main/docs/realtime.md">Full guide</a> ·
+    <a href="https://clawdcursor.com">clawdcursor.com</a> ·
+    <a href="https://github.com/AmrDab/clawdcursor">GitHub</a>
+  </footer>
+</div>
+<script>
+  document.querySelectorAll('.copy').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var text = b.previousElementSibling.textContent;
+      navigator.clipboard.writeText(text).then(function () {
+        b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy'; }, 1200);
+      });
+    });
+  });
+</script>
+</body>
+</html>
