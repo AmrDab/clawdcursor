@@ -1,7 +1,8 @@
 /**
  * The thread under the pill (layout A): the last three lines, the older ones dimmed. A done line fades after 8 s and an
  * instant command's answer after 3 s. The pill only draws what it is given; the timing is here, and `onChange` sends the
- * list again each time it changes.
+ * list again each time it changes. A line too long for the pill rolls up like a teleprompter, so it stays longer: the fade
+ * grows by 60 ms for each character past the first row.
  */
 import type { PillLine } from './link';
 
@@ -9,6 +10,8 @@ export type LineKind = 'you' | 'ack' | 'step' | 'done' | 'instant';
 export const SHOWN = 3;
 export const DONE_FADE_MS = 8000;
 export const INSTANT_FADE_MS = 3000;
+export const ROW_CHARS = 48;      // about one row of the pill's thread
+export const READ_MS_PER_CHAR = 60;   // the pill's reading speed (about 200 words a minute)
 
 interface Entry { kind: LineKind; text: string; timer: ReturnType<typeof setTimeout> | null }
 
@@ -24,7 +27,8 @@ export class Thread {
     if (kind === 'done' || kind === 'instant') this.entries = this.drop(e => e.kind === 'step' || e.kind === 'ack');
     if (kind === 'you') this.entries = this.drop(e => e.kind === 'done' || e.kind === 'instant' || e.kind === 'ack');
     const entry: Entry = { kind, text: line, timer: null };
-    const fade = kind === 'done' ? DONE_FADE_MS : kind === 'instant' ? INSTANT_FADE_MS : 0;
+    const base = kind === 'done' ? DONE_FADE_MS : kind === 'instant' ? INSTANT_FADE_MS : 0;
+    const fade = base ? base + Math.max(0, line.length - ROW_CHARS) * READ_MS_PER_CHAR : 0;
     if (fade) {
       entry.timer = setTimeout(() => { this.entries = this.entries.filter(e => e !== entry); this.send(); }, fade);
       entry.timer.unref?.();

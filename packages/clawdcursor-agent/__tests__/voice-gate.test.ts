@@ -149,6 +149,17 @@ describe('Thread: the last three lines, the older ones dimmed, fading', () => {
       vi.advanceTimersByTime(200); expect(seen).toEqual([]);
     } finally { vi.useRealTimers(); }
   });
+  it('a long done line stays longer: 60 ms for each character past 48', async () => {
+    const { vi } = await import('vitest');
+    vi.useFakeTimers();
+    try {
+      let seen: { t: string }[] = [];
+      const th = new Thread(l => { seen = l; });
+      th.add('done', 'x'.repeat(110));
+      vi.advanceTimersByTime(8000 + 62 * 60 - 100); expect(seen).toHaveLength(1);
+      vi.advanceTimersByTime(200); expect(seen).toEqual([]);
+    } finally { vi.useRealTimers(); }
+  });
 });
 
 describe('matchWake: the phrase at the start of what Parakeet heard', () => {
