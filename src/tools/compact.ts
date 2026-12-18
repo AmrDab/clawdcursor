@@ -318,8 +318,19 @@ async function dispatchCompound(
       return exposed ?? pname;
     });
   if (missing.length) {
+    // Name what the caller sent that this action does not take, in the caller's own words (`points` for `path`), so the
+    // agent sees the mismatch at once instead of guessing. Same rules as `ignored` below; realtime's lesson parser reads it.
+    const takes = new Set(Object.keys(granular.parameters));
+    const surplus = Object.entries(args)
+      .filter(([k, v]) => k !== 'action' && k !== 'shot' && v !== undefined && v !== null
+        && !(k === 'coordinate' && 'x' in point)
+        && (k !== 'expect' || (!granular.honorsExpect && !ctx.platform))
+        && !takes.has(route.argRemap?.[k] ?? k))
+      .map(([k]) => k)
+      .slice(0, 5);
+    const tail = surplus.length ? ` It does not take: ${surplus.join(', ')}.` : '';
     return {
-      text: `${compoundName} ${actionName}: missing required field(s): ${missing.join(', ')}.`,
+      text: `${compoundName} ${actionName}: missing required field(s): ${missing.join(', ')}.${tail}`,
       isError: true,
     };
   }

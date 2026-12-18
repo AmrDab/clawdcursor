@@ -43,3 +43,21 @@ describe('compound dispatch: known-but-unused arguments', () => {
     expect(m.text).toMatch(/missing required field\(s\): text/);
   });
 });
+
+describe('compound dispatch: a missing field names what the action does not take', () => {
+  const computer = () => getCompactTools().find(t => t.name === 'computer')!;
+  it('drag_path with points and no path names both', async () => {
+    const r = await computer().handler({ action: 'drag_path', points: [[1, 2], [3, 4]] } as any, ctx() as any);
+    expect(r.isError).toBe(true);
+    expect(r.text).toBe('computer drag_path: missing required field(s): path. It does not take: points.');
+  });
+  it('a missing field with no surplus keys is unchanged', async () => {
+    const r = await system().handler({ action: 'clipboard_write' } as any, ctx() as any);
+    expect(r.text).toBe('system clipboard_write: missing required field(s): text.');
+  });
+  it('lists at most 5 surplus names', async () => {
+    const extra = Object.fromEntries(['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7'].map(k => [k, 1]));
+    const r = await computer().handler({ action: 'drag_path', ...extra } as any, ctx() as any);
+    expect(r.text).toBe('computer drag_path: missing required field(s): path. It does not take: a1, a2, a3, a4, a5.');
+  });
+});
