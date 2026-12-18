@@ -310,7 +310,7 @@ export class VoiceSession {
   private closeMic(force = false): void {
     if (!force && this.state !== 'idle') return;
     this.mic?.stop(); this.mic = null;
-    this.micLive = false;
+    this.micLive = false; this.reopened = null;
     this.showPill();
   }
 
@@ -319,8 +319,13 @@ export class VoiceSession {
   private micRetry: ReturnType<typeof setTimeout> | null = null;
   private retrying = false;
 
+  /** The attempt that reopened the mic, until it delivers audio: only then is it back. Lost before that, it is the same outage. */
+  private reopened: number | null = null;
+
   private micLost(m: Mic, why: string): void {
     if (this.mic !== m || this.closed) return;
+    const again = this.reopened;
+    this.reopened = null;
     try { m.stop(); } catch { /* gone */ }
     this.mic = null; this.micLive = false; this.armed = false; this.clearArmTimer();
     if (this.recording) { this.recording = false; this.chunks = []; this.samples = 0; }
@@ -328,9 +333,8 @@ export class VoiceSession {
     this.showPill();
     if (this.state === 'idle') return;   // nothing needs it until the next hold
     this.retrying = true; this.micGone = true;
-    this.d.out(`Microphone lost (${why}), retrying.`);
-    this.thread?.add('ack', 'Microphone lost, retrying');
-    this.retryMic(0);
+    if (again === null) { this.d.out(`Microphone lost (${why}), retrying.`); this.thread?.add('ack', 'Microphone lost, retrying'); }
+    this.retryMic(again === null ? 0 : again + 1);   // a reopen that died before any audio: the wait keeps growing
   }
 
   private micGone = false;                       // the mic is lost and being retried: the menu offers a retry now
@@ -343,8 +347,7 @@ export class VoiceSession {
       if (this.closed || this.mic || this.state === 'idle') { this.retrying = false; this.micGone = false; this.refreshMenu(); return; }
       if (this.openMic()) {
         this.retrying = false; this.micGone = false;
-        this.d.out('Microphone is back.');
-        this.thread?.add('ack', 'Microphone is back');
+        this.reopened = attempt;   // said to be back at its first audio (onAudio): an open that fails a moment later is not back
         this.rewake();
         this.showPill();
       } else this.retryMic(attempt + 1);
@@ -355,6 +358,7 @@ export class VoiceSession {
   private onAudio(c: Float32Array): void {
     // The pill says Listening only once the open mic has really delivered audio, and (for the pre-open at a chord's first key) not before the chord formed.
     if (!this.micLive) { this.micLive = true; this.showPill(); }   // audio flows: from now on a recording or listening is real
+    if (this.reopened !== null) { this.reopened = null; this.d.out('Microphone is back.'); this.thread?.add('ack', 'Microphone is back'); }
     if (this.armed) {   // before the chord: only the last PREROLL_SECONDS are kept
       this.preroll.push(c); this.prerollSamples += c.length;
       while (this.preroll.length > 1 && this.prerollSamples - this.preroll[0].length >= PREROLL_SECONDS * SAMPLE_RATE) this.prerollSamples -= this.preroll.shift()!.length;
