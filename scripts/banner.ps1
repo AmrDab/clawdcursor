@@ -1034,7 +1034,10 @@ public class ThreadLine : Control {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         SetStyle(ControlStyles.Selectable, false);
         timer.Interval = 15;
-        timer.Tick += delegate { Invalidate(); if (RollPos() >= rows.Count - 1) timer.Stop(); };
+        timer.Tick += delegate {
+            if (rows == null) { timer.Stop(); return; }   // a tick already queued when the line was reset
+            Invalidate(); if (RollPos() >= rows.Count - 1) timer.Stop();
+        };
     }
     protected override void Dispose(bool disposing) {
         if (disposing) timer.Dispose();
@@ -1050,14 +1053,17 @@ public class ThreadLine : Control {
     }
     static readonly TextFormatFlags Measure = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
     int W(Graphics g, string s) { return TextRenderer.MeasureText(g, s, Font, new Size(int.MaxValue, Height), Measure).Width; }
-    // Greedy word wrap into rows that fit Width; a word wider than a row alone is broken inside. Row 1 leaves room for "You:".
+    // Greedy word wrap into rows that fit Width; a word wider than a row alone is broken inside. Row 1 leaves room for "You:"
+    // and keeps the space after it.
     void Wrap(Graphics g, string t) {
         rows = new System.Collections.Generic.List<string>();
+        string lead = t.StartsWith(" ") ? " " : "";
+        t = t.TrimStart();
         string line = "";
         foreach (string word in t.Split(' ')) {
             int avail = Math.Max(1, Width - (rows.Count == 0 ? labelW : 0));
             string cand = line.Length == 0 ? word : line + " " + word;
-            if (W(g, cand) <= avail) { line = cand; continue; }
+            if (W(g, (rows.Count == 0 ? lead : "") + cand) <= avail) { line = cand; continue; }
             if (line.Length > 0) { rows.Add(line); line = ""; avail = Math.Max(1, Width); }
             string rest = word;
             while (W(g, rest) > avail && rest.Length > 1) {
@@ -1068,6 +1074,7 @@ public class ThreadLine : Control {
             line = rest;
         }
         rows.Add(line);
+        if (rows[0].Length > 0) rows[0] = lead + rows[0];
     }
     // Where the roll is, in rows from the top: row i is held for max(1.2 s, 60 ms a character), then slides up over 250 ms.
     float RollPos() {
@@ -1098,11 +1105,12 @@ public class ThreadLine : Control {
             }
         }
         bool one = rows.Count == 1;
-        if (label) TextRenderer.DrawText(g, "You:", Font, new Rectangle(0, 0, Math.Min(labelW, Width), Height), Color.FromArgb(137, 182, 255), f | TextFormatFlags.EndEllipsis);
         float pos = one ? 0 : RollPos();
         for (int i = 0; i < rows.Count; i++) {
             int y = (int)Math.Round((i - pos) * Height);
             if (y <= -Height || y >= Height) continue;
+            // The blue label belongs to row 1 and rolls up with it.
+            if (i == 0 && label) TextRenderer.DrawText(g, "You:", Font, new Rectangle(0, y, Math.Min(labelW, Width), Height), Color.FromArgb(137, 182, 255), f | TextFormatFlags.EndEllipsis);
             int x = (i == 0) ? labelW : 0;
             if (x < Width) TextRenderer.DrawText(g, rows[i], Font, new Rectangle(x, y, Width - x, Height), main, one ? f | TextFormatFlags.EndEllipsis : f);
         }
