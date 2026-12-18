@@ -1863,6 +1863,42 @@ describe('typed in the terminal (session.typed)', () => {
     expect(h.link.answers).toEqual([[9, { choice: 0 }]]);
     expect(h.agent.sent).toEqual([]);
   });
+  it('a typed "y" or "n" alone answers a question card; spoken, a lone letter answers nothing', async () => {
+    const yes = hands();
+    yes.session.start(); yes.link.onCard!(card);
+    yes.session.typed('y'); await tick();
+    expect(yes.link.answers).toEqual([[9, { choice: 0 }]]);
+    const no = hands();
+    no.session.start(); no.link.onCard!(card);
+    no.session.typed(' N '); await tick();
+    expect(no.link.answers).toEqual([[9, { choice: 1 }]]);
+    expect(no.agent.sent).toEqual([]);
+    const said = hands({ transcripts: ['y'] });
+    said.session.start(); said.link.onCard!(card);
+    await said.speak(1);
+    expect(said.link.answers).toEqual([]);
+    expect(said.agent.sent).toEqual([]);
+  });
+  it('a typed "exit" or "quit" (any case) ends realtime and never reaches the agent; spoken, it is a request as before', async () => {
+    const h = hands({ transcripts: ['exit'] });
+    const quit = vi.fn();
+    (h.session as unknown as { d: { quit?: () => void } }).d.quit = quit;
+    h.session.start();
+    for (const w of ['exit', ' QUIT ', 'Exit']) h.session.typed(w);
+    await tick();
+    expect(quit).toHaveBeenCalledTimes(3);
+    expect(h.agent.sent).toEqual([]);
+    h.session.typed('exit the program'); await tick();
+    expect(quit).toHaveBeenCalledTimes(3);
+    expect(h.agent.sent).toEqual(['exit the program']);
+    const said = rig({ transcripts: ['exit'] });
+    const quit2 = vi.fn();
+    (said.session as unknown as { d: { quit?: () => void } }).d.quit = quit2;
+    said.session.start();
+    await said.speak(1);
+    expect(quit2).not.toHaveBeenCalled();
+    expect(said.agent.sent).toEqual(['exit']);
+  });
   it('a typed "stop" cancels the running request', async () => {
     const h = hands();
     h.session.start();

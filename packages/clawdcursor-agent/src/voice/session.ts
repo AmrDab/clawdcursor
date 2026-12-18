@@ -141,6 +141,8 @@ export interface SessionDeps {
   hotkeyLabel?: string;
   /** Gives control back (`clawdcursor resume`) after the pill's Stop: asked for at the next deliberate request, not before. */
   resume?: () => Promise<boolean>;
+  /** A typed "exit" or "quit": ends realtime the way Ctrl+C does. */
+  quit?: () => void;
   /** Whether a stop is in force right now (stopped.json). After the pill's Stop, something else may already have lifted it. */
   stopInForce?: () => boolean;
   /** The wake word is on: realtime starts dormant (mic open, wake word only) and returns to dormant after a request. */
@@ -517,14 +519,14 @@ export class VoiceSession {
   }
 
   /** What was heard, from the held hotkey ('ptt': meant for realtime) or hands-free ('hf': only if the gate says it is). */
-  private dispatch(heard: string, source: 'ptt' | 'hf', endedAt?: number): void {
+  private dispatch(heard: string, source: 'ptt' | 'hf', endedAt?: number, typed = false): void {
     if (this.closed) return;
     const woke = stripWake(heard);
     const text = woke.text;
     if (woke.woke && source === 'hf' && this.state === 'dormant') this.wakeUp();
     if (!text) { if (woke.woke) this.thread?.add('ack', 'Listening.'); this.showPill(); return; }
     if (isStopWord(text)) { this.abortAll('Stopped.'); return; }
-    if (this.card) { this.answerCard(text, source === 'ptt'); return; }
+    if (this.card) { this.answerCard(text, source === 'ptt', typed); return; }
     // A lone filler, "okay", "and" or "yes" (the start of a sentence, or said to oneself) is never a request, follow-up or not. Keep listening, still addressed if it was.
     if (source === 'hf' && isLoneWord(text)) { this.showPill(); return; }
     if (source === 'hf' && this.joining) { this.joinHeld(text, endedAt); return; }
@@ -862,8 +864,10 @@ export class VoiceSession {
     const text = line.trim();
     if (this.closed || !text) return;
     this.d.handoff?.stamp(this.clock());   // the typing is the person's own input: clawdcursor need not wait for it to go quiet
+    // Only the exact word ends realtime (as Ctrl+C does); it never reaches the agent, which could close the person's front app.
+    if (/^(?:exit|quit)$/i.test(text)) { this.d.quit?.(); return; }
     if (this.state === 'dormant' && stripWake(text).woke) this.wakeUp();
-    this.dispatch(text, 'ptt');
+    this.dispatch(text, 'ptt', undefined, true);
   }
 
   private listenNow(): void {
@@ -1029,9 +1033,9 @@ export class VoiceSession {
     this.showPill();
   }
 
-  private answerCard(text: string, held: boolean): void {
+  private answerCard(text: string, held: boolean, typed = false): void {
     const card = this.card!;
-    const a = matchCard(text, card, held);
+    const a = matchCard(text, card, held, typed);
     if (!a) {
       // A text box is answered by dictating while the hotkey is held; anything else is only said once what to say.
       if (card.input && !held) { if (!this.cardHinted) { this.cardHinted = true; this.d.out(`Hold ${this.key()} to dictate your reply.`); } return; }
