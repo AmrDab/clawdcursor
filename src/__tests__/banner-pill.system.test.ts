@@ -18,7 +18,7 @@ async function runPill(mode: OverlayMode, lines: string[], holdMs = 2000, whileU
   const child = spawn(powershellExe(), psArgs(script, pillArgs(mode)), {
     // cwd: a private run dir, and the parent's LOCALAPPDATA kept in the env (PowerShell writes its module cache there; with
     // it missing it wrote Microsoft/Windows/PowerShell/ModuleAnalysisCache into the cwd).
-    ...psOpts({ stdio: ['pipe', 'pipe', 'pipe'] as ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...overlayEnv(mode), CLAWD_PAUSE_SOUND: '0', LOCALAPPDATA: process.env.LOCALAPPDATA } }),
+    ...psOpts({ stdio: ['pipe', 'pipe', 'pipe'] as ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...overlayEnv(mode), CLAWD_PAUSE_SOUND: '0', CLAWD_BANNER_TEST: '1', LOCALAPPDATA: process.env.LOCALAPPDATA } }),
   });
   let err = '';
   child.stderr!.on('data', d => { err += d; });
