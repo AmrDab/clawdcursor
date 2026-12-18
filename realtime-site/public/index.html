@@ -14,16 +14,16 @@
   <meta name="theme-color" content="#09090b">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
   <style>
     :root {
       --bg: #09090b; --bg2: #111113; --surface: #18181b; --border: #27272a;
-      --text: #fafafa; --text2: #a1a1aa; --text3: #71717a;
+      --text: #fafafa; --text2: #c4c4cc; --text3: #71717a;
       --cyan: #22d3ee; --cyan2: #67e8f9;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      font-family: 'Inter', -apple-system, system-ui, sans-serif; background: var(--bg); color: var(--text);
+      font-family: 'Space Grotesk', -apple-system, system-ui, sans-serif; font-weight: 500; background: var(--bg); color: var(--text);
       line-height: 1.6; -webkit-font-smoothing: antialiased;
       background-image: radial-gradient(ellipse 70% 40% at 50% 0%, rgba(34,211,238,0.10), transparent 70%);
     }
@@ -34,21 +34,21 @@
 
     .hero { text-align: center; padding: 72px 0 40px; }
     .hero img { width: min(560px, 100%); height: auto; display: block; margin: 0 auto 18px; }
-    .hero h1 { font-size: 1.9rem; font-weight: 800; letter-spacing: -0.02em; margin-bottom: 10px; }
+    .hero h1 { font-size: 2rem; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 10px; }
     .hero p { color: var(--text2); max-width: 560px; margin: 0 auto; font-size: 1.02rem; }
 
     h2 { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 2px; color: var(--cyan); margin: 44px 0 14px; }
 
     .steps { display: grid; gap: 12px; }
     .step { display: grid; grid-template-columns: 34px 1fr; gap: 14px; background: var(--bg2); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
-    .num { width: 34px; height: 34px; border-radius: 50%; background: rgba(34,211,238,0.12); color: var(--cyan2); font-weight: 800; display: grid; place-items: center; font-family: 'JetBrains Mono', monospace; }
+    .num { width: 34px; height: 34px; border-radius: 50%; background: rgba(34,211,238,0.12); color: var(--cyan2); font-weight: 700; display: grid; place-items: center; font-family: 'JetBrains Mono', monospace; }
     .step > div { min-width: 0; }
     .step h3 { font-size: 1rem; font-weight: 700; margin-bottom: 8px; }
     .step p { color: var(--text2); font-size: 0.92rem; }
     .cmd { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #000; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 4px 0 8px; }
     .cmd code { color: var(--text); font-size: 0.88rem; overflow-x: auto; white-space: nowrap; }
     .cmd code::before { content: '$ '; color: var(--text3); }
-    .copy { background: var(--surface); color: var(--text2); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; font: 600 0.72rem 'Inter', sans-serif; cursor: pointer; flex-shrink: 0; }
+    .copy { background: var(--surface); color: var(--text2); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; font: 600 0.72rem 'Space Grotesk', sans-serif; cursor: pointer; flex-shrink: 0; }
     .copy:hover { color: var(--text); border-color: var(--cyan); }
     kbd { font-family: 'JetBrains Mono', monospace; font-size: 0.82em; background: var(--surface); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; color: var(--text); }
 
