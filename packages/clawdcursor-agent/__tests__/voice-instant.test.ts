@@ -90,6 +90,12 @@ describe('matchInstant: never instant', () => {
     'focus on writing', 'go to the next page', 'go to paint', 'go to sleep', 'go to', 'go to the store', 'go to example.com/path',
     'go home', 'go', 'go up', 'back', 'forward', 'scroll', 'scroll left', 'scroll down to the bottom and stop', 'scroll to the top',
     'type', 'type in the search box', 'type something', 'type it', 'type a message to Bob', 'type the whole thing again',
+    // where to type, not what: the agent finds the place (macOS run, 2026-12-17: typed "...in TextEdit" literally)
+    'type hello from realtime in TextEdit', 'type hello world into the search box', 'type hello on notepad',
+    'type my notes inside the document', 'please type hello in the chrome address bar',
+    // the same for every other rule: a place or time after the command is never dropped
+    'open notepad on my second screen', 'switch to chrome in the background', 'close paint in 5 minutes',
+    'scroll down in chrome', 'go to youtube in edge', 'minimize chrome on the left', 'open paint in a new window',
     'write a poem', 'write hello', 'draw a clock', 'hello', 'what time is it', 'now draw a clock in it', 'now close it',
     'make it bigger', 'undo that', 'minimize it', 'maximize everything', 'open', 'open please', 'launch', 'new', 'tab',
     'open the new tab', 'open new window', 'open two apps', 'open one two three four', 'maybe open paint if you can',

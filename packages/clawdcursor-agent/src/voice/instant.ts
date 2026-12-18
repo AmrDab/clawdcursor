@@ -121,6 +121,9 @@ export function matchInstant(text: string): InstantCommand | null {
     const t = typed[1].trim();
     const first = t.toLowerCase().split(/\s+/)[0];
     if (!t || t.length > MAX_TYPED || ['in', 'into', 'out', 'up', 'something', 'anything', 'it', 'this', 'that', 'here', 'there', 'a', 'an', 'my', 'your', 'the', 'what', 'whatever'].includes(first)) return null;
+    // A place at the end ("... in TextEdit", "... into the search box", "... on Notepad") is where to type, not what:
+    // the agent finds it. Dictation that only sounds like one ("I'm on it") goes to the agent too.
+    if (/\s(?:in|into|inside|on|onto)\s+\S+(?:\s+\S+){0,3}$/i.test(t)) return null;
     return { call: { tool: 'computer', args: { action: 'type', text: t } }, done: 'Typed it.' };
   }
 
