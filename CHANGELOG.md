@@ -128,6 +128,9 @@ All notable changes to Clawd Cursor will be documented in this file.
   the release, so a drag is no longer lost on a canvas that reads pointer input. `drag_path` and `mouse_down` rest on the
   point and hold the button before moving, a two-point path is moved as a line, and `mouse_down` / `mouse_up` take `x`,
   `y` and `space` as `click` does.
+- **The agent's browser is used only when clawdcursor can prove it is its own.** It now starts on a free port that the
+  browser picks, and is attached to, reused or closed only when the browser running on the agent's profile confirms it;
+  no fixed port (formerly 9333) is treated as the agent's browser. `CLAWD_AGENT_CDP_PORT`, when set, still names it.
 
 ### Security
 - **Realtime cannot answer its own questions.** Only a card clawdcursor itself opened can be answered by voice. The link

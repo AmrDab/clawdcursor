@@ -13,24 +13,41 @@ const h = vi.hoisted(() => ({ browser: null as unknown }));
 vi.mock('playwright-core', () => ({ chromium: { connectOverCDP: vi.fn(async () => h.browser) } }));
 
 import { CDPDriver, downloadsDir, freeDownloadPath, keptDownload } from '../platform/cdp-driver';
-import { AGENT_CDP_PORT } from '../platform/browser-config';
+import { __setAgentProfileDirForTests } from '../platform/agent-browser-proof';
 
 let tmp: string;
-beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'clawd-dl-')); });
-afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+let profile: string;
+beforeEach(() => {
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'clawd-dl-'));
+  profile = fs.mkdtempSync(path.join(os.tmpdir(), 'clawd-dl-profile-'));
+  __setAgentProfileDirForTests(profile);
+});
+afterEach(() => {
+  __setAgentProfileDirForTests(null);
+  vi.unstubAllGlobals();
+  fs.rmSync(tmp, { recursive: true, force: true });
+  fs.rmSync(profile, { recursive: true, force: true });
+});
 
 const fakePage = () => Object.assign(new EventEmitter(), { url: () => 'https://upload.wikimedia.org/a.jpg', title: async () => 'a.jpg' });
 /** A download Playwright reports: saveAs writes the finished file where it is told. */
 const fakeDownload = (name: string) => ({ suggestedFilename: () => name, saveAs: async (to: string) => fs.writeFileSync(to, 'x') });
 
-/** A driver connected to a browser with one page, in the agent's own browser (its port) unless `port` says otherwise. */
-async function connected(dir: string, port = AGENT_CDP_PORT) {
+/** A driver connected to a browser with one page: the agent's own browser (proved by its profile), or one on `userPort`. */
+async function connected(dir: string, userPort?: number) {
   const page = fakePage();
   const context = Object.assign(new EventEmitter(), { pages: () => [page] });
   h.browser = { contexts: () => [context] };
   const driver = new CDPDriver(9223);
   driver.__setDownloadsDirForTests(dir);
-  expect(await driver.connect(port)).toBe(true);
+  if (userPort !== undefined) {
+    expect(await driver.connect(userPort)).toBe(true);
+  } else {
+    const id = '/devtools/browser/3f2b9c1e-0000-4000-8000-00000000d0d0';
+    fs.writeFileSync(path.join(profile, 'DevToolsActivePort'), `41777\n${id}`);
+    vi.stubGlobal('fetch', async () => ({ ok: true, json: async () => ({ webSocketDebuggerUrl: `ws://127.0.0.1:41777${id}` }) }));
+    expect(await driver.connectOwn()).toBe(true);
+  }
   return { driver, page, context };
 }
 

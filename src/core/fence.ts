@@ -14,7 +14,7 @@
  *   - read / act: one window, which must be fenced: the handle or process it names, else the window in front;
  *   - window: focus / close / resize, only of a window identified as fenced;
  *   - capture: every image is built by `fenceImage`, which blacks out everything but the fenced window in front;
- *   - cdp: the browser driver, which attaches only to the agent's own debug port and launches nothing;
+ *   - cdp: the browser driver, which attaches only to the agent's own browser and launches nothing;
  *   - refuse: the window list, the clipboard, launches and URL openers, script injection, shortcuts, reports and logs,
  *     a pause for the user.
  * OCR (and the smart_* tools that fall back to it) is a read of one window: the engine's captures go through the same
@@ -331,7 +331,7 @@ export async function fencePointer(method: string, args: unknown[], env: NodeJS.
  * fence until someone classifies it here (a test lists every registered tool and every compact action against this table).
  *
  *   free     touches no window and reveals nothing about the desktop
- *   cdp      talks to the browser driver, which the fence limits to the agent's own debug port
+ *   cdp      talks to the browser driver, which the fence limits to the agent's own browser
  *   read     reads one window: the fenced process it names, else the fenced window in front
  *   act      acts on one window, the same way; pointer and key input are checked again where they are sent
  *   window   moves, closes or focuses a window: only a window that is identified as fenced
@@ -613,9 +613,4 @@ export async function fenceOcrText<T extends { elements: Array<{ text: string; x
   const lines = new Map<number, string[]>();
   for (const e of inside) lines.set(e.line, [...(lines.get(e.line) ?? []), e.text]);
   return { ...result, elements: inside, fullText: [...lines.values()].map(words => words.join(' ')).join('\n') };
-}
-
-/** The browser driver may attach to this port only (its own), and may launch nothing. Undefined with no fence. */
-export function fenceCdpOnly(agentPort: number, env: NodeJS.ProcessEnv = process.env): number | undefined {
-  return fenceActive(env) ? agentPort : undefined;
 }
