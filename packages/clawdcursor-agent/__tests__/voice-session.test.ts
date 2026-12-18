@@ -2156,10 +2156,21 @@ describe('barge-in: speech while a request runs', () => {
     expect(h.link.pills.at(-1)).toBe('listening');
   });
   it('a question, or a sentence that starts as talk between people does, never stops the work: it waits its turn', async () => {
-    const h = await working(['write a long report', 'What time is it?', 'Can you pass me the remote?']);
+    const h = await working(['write a long report', 'How long will you take?', 'Can you pass me the remote?']);
     await h.say(); await h.say();
     expect(h.agent.aborted).toBe(0);
     expect(h.lines.filter(l => l === 'queued')).toHaveLength(2);
+  });
+  it('a question overheard while it works is ignored, and is not run after Done', async () => {
+    const h = await working(['write a long report', 'Is she?', 'Does this even test for court results?']);
+    await h.say(); await h.say();
+    expect(h.agent.aborted).toBe(0);
+    expect(h.lines.filter(l => l === '(not an instruction: ignored while working)')).toHaveLength(2);
+    expect(h.lines).not.toContain('queued');
+    expect(h.link.pills.at(-1)).toBe('working');
+    h.agent.settle({ ok: true, text: 'Written.' }); await tick(); await tick();
+    expect(h.agent.sent).toEqual(['write a long report']);
+    expect(h.link.pills.at(-1)).toBe('listening');
   });
   it('an instruction too faint or too short to be the person at the microphone does not stop the work: it waits its turn', async () => {
     for (const audio of [new Float32Array(Math.round(0.6 * SAMPLE_RATE)).fill(0.02), loud(0.45)]) {

@@ -144,27 +144,39 @@ const CHANGE = /^(?:(?:no|nope|wait|hold on|actually|never mind|nevermind|scratc
 const REFERS_BACK = /\b(?:it|it's|its|that|that's|this|them|those|these|again|too|same)\b/;
 /** Words that also start a great deal of talk between people ("look, ...", "tell me about it", "give me a second"): never enough to stop work. */
 const SOFT = new Set(['can', 'could', 'would', 'will', 'please', 'now', 'let', 'give', 'bring', 'put', 'get', 'look', 'tell', 'take', 'try', 'help', 'call']);
+/** Words that make a question one put to realtime, not to someone in the room. */
+const TO_REALTIME = /\b(?:you|your|yours|you're|you'll)\b/;
+/** "do it", "do that again": "do" as a command, not as the start of a question. */
+const DO_COMMAND = /^do (?:it|that|this|them|those|these|the same)\b/;
 export const MIN_INTERRUPT_WORDS = 2;
 
 /**
  * What hands-free speech means while a request is running (the wake phrase and the stop words are handled before this):
  *   - 'interrupt': a new instruction that stands on its own, two words or more, starting with a command verb ("open Notepad
  *     instead", "no, search for flights to Rome"). The running request is stopped and this one runs.
- *   - 'queue': an addition ("and then save it", "also ..."), an instruction about the task under way ("make it bigger"), a
- *     question, or one that starts with a word people also say to each other ("can you ...", "look ...", "tell ..."). It runs
- *     after the request that is running, as before. A media command is here too: it is pressed at once and the work goes on.
- *   - 'ignore': anything else. Talk in the room neither stops the work nor waits in the queue.
+ *   - 'queue': an addition ("and then save it", "also ..."), an instruction about the task under way ("make it bigger"), or
+ *     one that starts with a word people also say to each other ("can you ...", "look ...", "tell ..."). It runs after the
+ *     request that is running, as before. A media command is here too: it is pressed at once and the work goes on. A question
+ *     (its first word is a question word: "is", "does", "what", "how" ...) is queued only when it is put to realtime: it says
+ *     you, your, yours, you're or you'll ("are you done?"), or it is an addition ("and then is it saved?").
+ *   - 'ignore': anything else, and any other question ("Is she?", "Is it done?"). Talk in the room neither stops the work nor
+ *     waits in the queue. Ignoring a question is cheap (the person sees Done and can ask then); queueing one that was not for
+ *     realtime runs a request nobody made.
  * Stopping is the costly mistake (the work and its conversation are lost), so it asks for more than queueing does.
+ * `addressed`: the sentence is known to be for realtime (its start stopped the work), so a question in it needs no "you".
  */
-export function whileRunning(text: string): 'interrupt' | 'queue' | 'ignore' {
+export function whileRunning(text: string, addressed = false): 'interrupt' | 'queue' | 'ignore' {
   if (matchMedia(text)) return 'queue';
   const t = norm(text).replace(LEAD_IN, '');
   const body = t.replace(ADD_ON, '');
   const rest = body.replace(CHANGE, '');
   if (!rest || !isInstruction(rest, { followUp: false })) return 'ignore';
-  if (body !== t || REFERS_BACK.test(rest)) return 'queue';
+  if (body !== t) return 'queue';
+  const said = rest.replace(FILLER, '');
+  const words = said.split(' ');
+  if (!addressed && QUESTIONS.has(words[0]) && !DO_COMMAND.test(said) && !TO_REALTIME.test(rest)) return 'ignore';
+  if (REFERS_BACK.test(rest)) return 'queue';
   if (matchInstant(rest)) return 'interrupt';
-  const words = rest.replace(FILLER, '').split(' ');
   return words.length >= MIN_INTERRUPT_WORDS && IMPERATIVES.has(words[0]) && !SOFT.has(words[0]) ? 'interrupt' : 'queue';
 }
 

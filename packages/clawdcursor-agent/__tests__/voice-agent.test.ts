@@ -99,6 +99,7 @@ describe('the agent command line', () => {
     // Drawing and canvas work: the one case that starts with a screenshot.
     expect(VOICE_PROMPT).toMatch(/Drawing, or placing or moving things on a canvas or board \(Paint, a whiteboard, sticky notes on a board\): one screenshot at the start/);
     expect(VOICE_PROMPT).toMatch(/plan every stroke or move and send them in ONE batch \(up to 40 steps; drag_path takes many points\), then one screenshot_region check/);
+    expect(VOICE_PROMPT).toMatch(/In that batch pick tools and colours by name \(accessibility invoke or smart_click\): only strokes and moves use coordinates\./);
     expect(VOICE_PROMPT).toMatch(/Otherwise, a screenshot only after a name-based action has failed/);
   });
   it('acts blind when the result is predictable, and keeps "the note" in the app in front', () => {

@@ -240,8 +240,21 @@ describe('whileRunning: hands-free speech while a request runs', () => {
   it('an instruction about the task under way is queued: it needs the conversation a stop would end', () => {
     for (const t of ['make it bigger', 'save that', 'no, make it red', 'actually make it bigger', 'do that again', 'print this too']) expect(whileRunning(t), t).toBe('queue');
   });
-  it('a question, or words people also say to each other, never interrupt: queued as before', () => {
-    for (const t of ['what time is it', 'is the door open', 'can you pass me the remote', 'could you turn the page', 'look at the size of the thing', 'tell him I said hello', 'give me a second', 'let us go', 'call me tomorrow', 'please']) expect(whileRunning(t), t).toBe('queue');
+  it('words people also say to each other never interrupt: queued as before', () => {
+    for (const t of ['can you pass me the remote', 'could you turn the page', 'look at the size of the thing', 'tell him I said hello', 'give me a second', 'let us go', 'call me tomorrow', 'please']) expect(whileRunning(t), t).toBe('queue');
+  });
+  it('a question is queued only when it is put to realtime: it says "you", or it adds to the task', () => {
+    for (const t of ['are you done?', 'how long will you take?', "what's your progress", 'is that yours', "when do you think you'll finish", 'can you also save it', 'can you make it blue too', 'and then is it saved?', 'also what time is it']) expect(whileRunning(t), t).toBe('queue');
+  });
+  it('any other question is the room talking: ignored, not run after the work', () => {
+    for (const t of ['Is she?', 'Does this even test for court results?', 'Is it done?', 'what time is it', 'is the door open', 'So, why did that happen?', 'no, where is it', 'do they know about this']) expect(whileRunning(t), t).toBe('ignore');
+  });
+  it('"do it", "do that again" is an instruction, not a question', () => {
+    for (const t of ['do that again', 'do it again', 'do the same for this one']) expect(whileRunning(t), t).toBe('queue');
+  });
+  it('after a stop the sentence was said to realtime: a question in it counts', () => {
+    expect(whileRunning('Wait, what time is it?', true)).toBe('queue');
+    expect(whileRunning('Wait, the weather has been nice', true)).toBe('ignore');
   });
   it('a media command is not an interruption: it is pressed at once and the work goes on', () => {
     for (const t of ['pause', 'volume up', 'next song', 'stop the music']) expect(whileRunning(t), t).toBe('queue');

@@ -29,6 +29,9 @@ All notable changes to Clawd Cursor will be documented in this file.
   and hands-free so do "stop", "cancel", "wait" and "hold on", heard at your first 0.3 s pause or 1.5 s in. A new
   instruction that stands on its own stops it and runs instead; "and then ..." and "make it bigger" are queued; talk in
   the room is ignored and neither stops the work nor waits in the queue.
+- **A question overheard while it works is not run afterwards.** While a request runs, a hands-free question is queued only
+  when it is put to realtime: it says "you" or "your" ("are you done?"), or it adds to the task ("and then is it saved?").
+  Any other question ("is it done?") is ignored as talk in the room; ask it after Done.
 - **A stop says what it heard, and never sends realtime dormant.** Each stop prints its cause (`Stopped (heard "wait").`,
   `Stopped (heard "hey realtime").`, `Stopped (typed "stop").`, `Stopped (the pill).`). A sentence whose start stopped
   the work was said to realtime: it stays listening, sends the rest on only if it is an instruction, and takes what you
