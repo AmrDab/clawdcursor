@@ -132,7 +132,7 @@ describe('a microphone that dies', () => {
 describe('keyboard hook (uiohook-napi faked)', () => {
   it('turns global key events into down / up / escape and releases the hook on stop', () => {
     const u = Object.assign(new EventEmitter(), { start: vi.fn(), stop: vi.fn(), keyTap: vi.fn() });
-    const hook = createHook(() => ({ uIOhook: u, UiohookKey: { Space: 57, Escape: 1, Ctrl: 29, Alt: 56 } }), 'Ctrl+Alt+Space');
+    const hook = createHook(() => ({ uIOhook: u, UiohookKey: { Space: 57, Escape: 1, Ctrl: 29, Alt: 56 } }), 'Ctrl+Alt+Space', 'win32');   // the uiohook path; macOS: voice-mac-keys.test.ts
     const seen: string[] = [];
     hook.start(e => seen.push(e));
     expect(u.start).toHaveBeenCalled();
