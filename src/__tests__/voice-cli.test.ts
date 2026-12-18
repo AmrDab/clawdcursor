@@ -6,6 +6,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const addons = vi.hoisted(() => ({ runVoiceCommand: vi.fn(async () => 0), runHotkeyCommand: vi.fn(async (_k?: string, _o?: unknown) => 0) }));
 vi.mock('../surface/addons', async importOriginal => ({ ...(await importOriginal<typeof import('../surface/addons')>()), runVoiceCommand: addons.runVoiceCommand, runHotkeyCommand: addons.runHotkeyCommand }));
+// The first start in a terminal asks the one-time consent (onboarding.ts); here it is given unless a test says otherwise.
+const consent = vi.hoisted(() => ({ given: true, answer: true, asked: 0 }));
+vi.mock('../surface/onboarding', async importOriginal => ({
+  ...(await importOriginal<typeof import('../surface/onboarding')>()),
+  hasConsent: () => consent.given,
+  runOnboarding: async () => { consent.asked++; return consent.answer; },
+}));
+vi.mock('../surface/skill-register', () => ({ registerSkills: () => ({ registered: 0, results: [] }) }));
 
 describe('cli wiring', () => {
   const argv = process.argv;
@@ -31,6 +39,25 @@ describe('cli wiring', () => {
       await vi.waitFor(() => expect(exit).toHaveBeenCalled());
       expect(addons.runVoiceCommand).toHaveBeenCalledWith({ instant: true });
     } finally { tty(process.stdin, !!was[0]); tty(process.stdout, !!was[1]); }
+  });
+  it('no consent yet, in a terminal: realtime asks for it, goes on after a yes and exits after a no', async () => {
+    const tty = (s: NodeJS.ReadStream | NodeJS.WriteStream, v: boolean) => Object.defineProperty(s, 'isTTY', { value: v, configurable: true });
+    const was = [process.stdin.isTTY, process.stdout.isTTY];
+    tty(process.stdin, true); tty(process.stdout, true);
+    try {
+      for (const answer of [true, false]) {
+        vi.resetModules(); addons.runVoiceCommand.mockClear();
+        Object.assign(consent, { given: false, answer, asked: 0 });
+        process.argv = ['node', 'cli.js', 'realtime'];
+        const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+        await import('../surface/cli');
+        await vi.waitFor(() => expect(exit).toHaveBeenCalled());
+        expect(consent.asked).toBe(1);
+        if (answer) expect(addons.runVoiceCommand).toHaveBeenCalled();
+        else { expect(exit).toHaveBeenCalledWith(1); expect(addons.runVoiceCommand).not.toHaveBeenCalled(); }
+        exit.mockRestore();
+      }
+    } finally { tty(process.stdin, !!was[0]); tty(process.stdout, !!was[1]); Object.assign(consent, { given: true, answer: true }); }
   });
   it('`hotkey` and `hotkey Ctrl+Alt+F9` go to the hotkey command', async () => {
     for (const [args, keys] of [[['hotkey'], undefined], [['hotkey', 'Ctrl+Alt+F9'], 'Ctrl+Alt+F9']] as const) {
