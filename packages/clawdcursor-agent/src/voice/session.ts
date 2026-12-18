@@ -392,7 +392,7 @@ export class VoiceSession {
     else if (!this.dz.speaking) this.dzQuiet += c.length;
   }
 
-  /** An utterance heard while dormant: its first 2.5 s are decoded; only if that starts with the phrase is the rest looked at. Nothing is kept or logged unless CLAWD_WAKE_TRACE is on. */
+  /** An utterance heard while dormant: its first 2 s are decoded; only if that starts with the phrase is the rest looked at. Nothing is kept or logged unless CLAWD_WAKE_TRACE is on. */
   private endDormant(): void {
     const h = this.dz;
     const spoken = h.samples - h.silent;

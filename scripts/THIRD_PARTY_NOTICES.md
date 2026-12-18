@@ -33,7 +33,7 @@ SOFTWARE.
 
 ## Speech model for `clawdcursor realtime`
 
-This model is not part of clawdcursor's own files: `clawdcursor realtime` downloads it, after you say yes, into `~/.clawdcursor/voice/models`. It also hears the wake word "hey realtime".
+This model is not part of clawdcursor's own files: `clawdcursor realtime` downloads it into `~/.clawdcursor/voice/models` (in a terminal after a one-time consent; with no terminal only with `--yes`). It also hears the wake word "hey realtime".
 
 ### NVIDIA Parakeet TDT 0.6B v3
 
@@ -42,3 +42,11 @@ Speech recognition uses NVIDIA Parakeet TDT 0.6B v3, converted to ONNX (int8) by
 - Original model: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3 (by NVIDIA)
 - Converted model: https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models (`sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8`)
 - License: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/), as stated on the model card. Attribution: "NVIDIA Parakeet TDT 0.6B v3, (c) NVIDIA, licensed CC-BY-4.0; converted to ONNX int8 by sherpa-onnx". The model was changed (converted and quantized); that is the only change.
+
+### NVIDIA Parakeet TDT-CTC 110M (English)
+
+Realtime may instead download NVIDIA Parakeet 110M (English only), converted to ONNX (int8) by the sherpa-onnx project, when the default model is too slow on a computer with an English system language, or when you pick it in the pill menu.
+
+- Original model: https://huggingface.co/nvidia/parakeet-tdt_ctc-110m (by NVIDIA)
+- Converted model: https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models (`sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8`)
+- License: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/), as stated on the model card. Attribution: "NVIDIA Parakeet TDT-CTC 110M, (c) NVIDIA, licensed CC-BY-4.0; converted to ONNX int8 by sherpa-onnx". The model was changed (converted and quantized); that is the only change.
