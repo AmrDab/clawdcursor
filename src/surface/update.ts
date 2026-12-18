@@ -96,7 +96,7 @@ export async function runUpdate(): Promise<void> {
   if (r.status !== 0) {
     console.error(`\nnpm did not finish (${r.error?.message ?? `exit ${r.status ?? r.signal}`}). Nothing was run with elevated rights.`);
     console.error(process.platform === 'win32'
-      ? `  If a file was busy (EBUSY / EPERM), a running clawdcursor holds it: quit the apps that run it (Claude Desktop, Claude Code, Cursor...), then run clawdcursor update again.`
+      ? `  If a file was busy (EBUSY / EPERM), a running clawdcursor holds it: quit the apps that run it (Claude Desktop, Claude Code, Cursor...) and realtime (clawdcursor stop), then run clawdcursor update again.`
       : `  If npm could not write to ${prefix}, that folder is not yours: run \`sudo ${command}\` yourself, or give npm a folder you own (npm config set prefix ~/.npm-global, then add ~/.npm-global/bin to PATH).`);
     process.exitCode = 1;
     return;
@@ -106,5 +106,6 @@ export async function runUpdate(): Promise<void> {
   try { now = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf-8')).version ?? latest; } catch { /* report what was asked for */ }
   console.log(`clawdcursor v${VERSION} → v${now}`);
   console.log('Restart your MCP host (Claude Desktop, Claude Code, Cursor, ...): a clawdcursor server it already started keeps running the old version until then.');
+  console.log('Realtime too, if it is running: clawdcursor stop, then clawdcursor. Its add-on is updated on that start; the speech model is kept.');
   otherCopies(now);
 }

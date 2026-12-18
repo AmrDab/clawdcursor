@@ -52,6 +52,16 @@ export function addonVersion(pkg: string, env: NodeJS.ProcessEnv = process.env, 
   } catch { return null; }
 }
 
+/**
+ * The add-on directory for this copy of core. A source checkout (a git clone, built) loads the add-ons built beside it,
+ * never npm's: between releases npm's add-on has the same version number but older code. An npm install has no .git.
+ */
+export function addonEnv(env: NodeJS.ProcessEnv = process.env, root: string = getPackageRoot()): NodeJS.ProcessEnv {
+  if (env.CLAWDCURSOR_ADDONS_DIR || !fs.existsSync(path.join(root, '.git'))) return env;
+  const dir = path.join(root, 'packages');
+  return fs.existsSync(path.join(dir, AGENT_ADDON, 'package.json')) ? { ...env, CLAWDCURSOR_ADDONS_DIR: dir } : env;
+}
+
 /** The npm command that installs the add-ons at core's version (printed as typed; run without a shell). */
 export function installArgs(pkgs: string[], version: string, dataDir: string = DATA_DIR): string[] {
   return ['install', '--prefix', installDir(dataDir), '--no-audit', '--no-fund', '--save-exact', ...pkgs.map(p => `${p}@${version}`)];
@@ -101,7 +111,7 @@ export const DEFAULT_DEPS: AddonDeps = {
   ask: askYesNo,
   npm: runNpm,
   out: line => process.stdout.write(`${line}\n`),
-  env: process.env,
+  env: addonEnv(),
   dataDir: DATA_DIR,
 };
 
@@ -120,8 +130,8 @@ export async function ensureAddons(pkgs: string[], what: string, o: { version?: 
   if (d.env.CLAWDCURSOR_ADDONS_DIR) {
     for (const h of need) {
       d.out(h.v === null
-        ? `${what} needs ${h.pkg}, and CLAWDCURSOR_ADDONS_DIR has no built copy at ${addonPath(h.pkg, d.env, d.dataDir)}: run \`npm run build:addons\` in the clawdcursor repo.`
-        : `${h.pkg} ${h.v} in CLAWDCURSOR_ADDONS_DIR does not match clawdcursor ${version}: they must be the same version.`);
+        ? `${what} needs ${h.pkg}, which is not built at ${addonPath(h.pkg, d.env, d.dataDir)}: run \`npm run build:addons\` in the clawdcursor repo.`
+        : `${h.pkg} ${h.v} at ${addonPath(h.pkg, d.env, d.dataDir)} does not match clawdcursor ${version}: they must be the same version.`);
     }
     return 1;
   }
@@ -157,9 +167,20 @@ export async function ensureAddons(pkgs: string[], what: string, o: { version?: 
   return 'ready';
 }
 
-function load<T>(pkg: string): T {
+/**
+ * The add-on, checked for the function `what` calls: a copy with the right version number but other code (a hand-made
+ * install, an unreleased build) gets a clear message instead of a crash. Null when it lacks that function.
+ */
+export function load<T extends object>(pkg: string, fn: keyof T & string, what: string, d: Pick<AddonDeps, 'env' | 'dataDir' | 'out'> = DEFAULT_DEPS): T | null {
+  const dir = addonPath(pkg, d.env, d.dataDir);
   // A path computed at run time: the CLI bundle (scripts/bundle-cli.mjs) leaves this require alone.
-  return require(addonPath(pkg)) as T;
+  const mod = require(dir) as T;
+  if (typeof mod[fn] === 'function') return mod;
+  d.out(`The ${pkg} add-on at ${dir} is a different build of ${VERSION} and has no ${fn}, which ${what} needs.`);
+  d.out(d.env.CLAWDCURSOR_ADDONS_DIR
+    ? 'Run `npm run build:addons` in the clawdcursor repo, then try again.'
+    : `Delete ${installDir(d.dataDir)} and try again: the matching add-on is installed.`);
+  return null;
 }
 
 export function coreContext(): CoreContext {
@@ -173,7 +194,9 @@ export async function runTaskCommand(task: string, opts: { with?: string; model?
   if (!hasConsent()) { DEFAULT_DEPS.out(CONSENT_FIRST); return 1; }
   const ready = await ensureAddons([AGENT_ADDON], '`clawdcursor task`', { preApproved: opts.yes });
   if (ready !== 'ready') return ready;
-  const r = await load<AgentAddon>(AGENT_ADDON).runTask({ task, with: opts.with, model: opts.model, granular: opts.granular }, coreContext());
+  const agent = load<AgentAddon>(AGENT_ADDON, 'runTask', '`clawdcursor task`');
+  if (!agent) return 1;
+  const r = await agent.runTask({ task, with: opts.with, model: opts.model, granular: opts.granular }, coreContext());
   return r.exitCode;
 }
 
@@ -181,7 +204,8 @@ export async function runTaskCommand(task: string, opts: { with?: string; model?
 export async function runLogsCommand(opts: { follow?: boolean; session?: string; tool?: string; errors?: boolean; since?: string; run?: string; yes?: boolean }): Promise<number> {
   const ready = await ensureAddons([AGENT_ADDON], '`clawdcursor logs`', { preApproved: opts.yes });
   if (ready !== 'ready') return ready;
-  return load<AgentAddon>(AGENT_ADDON).runLogs(opts, coreContext());
+  const agent = load<AgentAddon>(AGENT_ADDON, 'runLogs', '`clawdcursor logs`');
+  return agent ? agent.runLogs(opts, coreContext()) : 1;
 }
 
 /**
@@ -204,7 +228,9 @@ export async function runVoiceCommand(opts: { agent?: string; model?: string; ho
   if (!hasConsent()) { DEFAULT_DEPS.out(CONSENT_FIRST); return 1; }
   const a = await ensureVoiceAddon(opts);
   if (a.ready !== 'ready') return a.ready;
-  const r = await load<AgentAddon>(AGENT_ADDON).runVoice({ ...opts, yes: a.yes, announced: a.announced }, coreContext());
+  const agent = load<AgentAddon>(AGENT_ADDON, 'runVoice', '`clawdcursor realtime`');
+  if (!agent) return 1;
+  const r = await agent.runVoice({ ...opts, yes: a.yes, announced: a.announced }, coreContext());
   return r.exitCode;
 }
 
@@ -212,7 +238,8 @@ export async function runVoiceCommand(opts: { agent?: string; model?: string; ho
 export async function runHotkeyCommand(arg: string | undefined, opts: { yes?: boolean } = {}): Promise<number> {
   const ready = await ensureAddons([AGENT_ADDON], '`clawdcursor hotkey`', { preApproved: opts.yes });
   if (ready !== 'ready') return ready;
-  return load<AgentAddon>(AGENT_ADDON).runHotkey(arg, coreContext());
+  const agent = load<AgentAddon>(AGENT_ADDON, 'runHotkey', '`clawdcursor hotkey`');
+  return agent ? agent.runHotkey(arg, coreContext()) : 1;
 }
 
 /**
@@ -238,5 +265,7 @@ export async function doctorSetupStep(direct: boolean, deps: Partial<AddonDeps> 
   const ready = await ensureAddons(pkgs, '`clawdcursor doctor --setup`', { preApproved, deps: d });
   if (ready !== 'ready') return ready;
   if (!d.isTTY) { d.out('Setup asks a few questions: run `clawdcursor doctor --setup` in a terminal.'); return 1; }
-  return load<DoctorAddon>(DOCTOR_ADDON).runSetup({ ...coreContext(), agent: load<AgentAddon>(AGENT_ADDON), hasConsent });
+  const doctor = load<DoctorAddon>(DOCTOR_ADDON, 'runSetup', '`clawdcursor doctor --setup`', d);
+  const agent = load<AgentAddon>(AGENT_ADDON, 'runTask', '`clawdcursor doctor --setup`', d);
+  return doctor && agent ? doctor.runSetup({ ...coreContext(), agent, hasConsent }) : 1;
 }
