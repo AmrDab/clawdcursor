@@ -47,7 +47,7 @@ export interface VoiceDeps {
   setup: SetupDeps;
   detect: { claude(): Promise<CliStatus>; codex(): Promise<CliStatus> };
   /** Load the native pieces (after setup). */
-  load(dataDir: string, hotkey: string, modelsFor: ModelPaths): { hook: Hook; newMic(device?: number): Mic; mics?(): MicDevice[]; recognizer: Promise<Recognizer>; /** Another speech model, loaded (the menu's Speech model). */ loadRecognizer?(paths: ModelPaths): Promise<Recognizer> };
+  load(dataDir: string, hotkey: string, modelsFor: ModelPaths, ctx?: CoreContext): { hook: Hook; newMic(device?: number): Mic; mics?(): MicDevice[]; recognizer: Promise<Recognizer>; /** Another speech model, loaded (the menu's Speech model). */ loadRecognizer?(paths: ModelPaths): Promise<Recognizer> };
   /** How long to wait before probing the default model a second time, before it is given up for the faster one (default 15 s). */
   autoRetryMs?: number;
   /** The system language (Intl locale), for the faster English model. */
@@ -96,9 +96,9 @@ export function realtimeEntry(ctx: CoreContext, runId: string, rtToken?: string)
 
 const REAL: Omit<VoiceDeps, 'setup'> = {
   detect: { claude: detectClaude, codex: detectCodex },
-  load(dataDir, hotkey, models) {
+  load(dataDir, hotkey, models, ctx) {
     const req = depsRequire(dataDir);
-    return { hook: createHook(req, hotkey), newMic: createMicFactory(req), mics: createMicList(req), recognizer: createRecognizer(req, models), loadRecognizer: p => createRecognizer(req, p) };
+    return { hook: createHook(req, hotkey, process.platform, { watcher: ctx?.macKeyWatcher }), newMic: createMicFactory(req), mics: createMicList(req), recognizer: createRecognizer(req, models), loadRecognizer: p => createRecognizer(req, p) };
   },
   downloadSpeech: (dataDir, asset, onProgress) => installAsset(dataDir, asset, { onProgress }),
   startServer: async (ctx, runId) => {
@@ -191,7 +191,7 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   const closeServer = (): Promise<void> => (closing ??= serverP.then(b => b.close(), () => undefined));
   let native: ReturnType<VoiceDeps['load']>;
   try {
-    native = d.load(ctx.dataDir, describeSpec(hotkey), speechPaths(ctx.dataDir, speechId)!);
+    native = d.load(ctx.dataDir, describeSpec(hotkey), speechPaths(ctx.dataDir, speechId)!, ctx);
   } catch (e) {
     await closeServer();
     return fail(`Could not start voice: ${(e as Error).message}${setup.platform === 'darwin' ? ' (macOS: allow the Microphone and Input Monitoring for your terminal; see docs/realtime.md.)' : ''}`);
