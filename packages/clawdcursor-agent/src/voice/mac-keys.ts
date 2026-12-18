@@ -5,6 +5,11 @@
  *
  * The helper prints `d <code>` / `u <code>` (macOS virtual key codes, kVK_*) per key event, and `ready` once its listen-only
  * tap is live. Here the codes become uiohook-shaped events, so the same HotkeyTracker / ChordCapture read them.
+ *
+ * So that the helper never prints what is typed, it reports by code only the modifiers, Escape and the keys named to it on
+ * its stdin (`watch <code>,<code>`: the hotkey's own keys); every other key is `d *` / `u *`, which becomes an event with
+ * ANY_KEY_CODE: enough for the tracker to see "another key" (Ctrl+C abandons a Ctrl+Cmd hold). `capture on` / `capture off`
+ * switches every key to a code while "Change hotkey" reads a chord.
  */
 import { spawn as nodeSpawn, type ChildProcess } from 'child_process';
 import type { KeyEvent, KeyMap } from './hotkey';
@@ -23,27 +28,40 @@ export const MAC_KEY_NAMES: Record<number, string> = {
   123: 'ArrowLeft', 124: 'ArrowRight', 125: 'ArrowDown', 126: 'ArrowUp',
 };
 
-/** One line of the helper's output: a key event, 'ready', or null for anything else. */
-export type WatcherLine = { type: 'key'; down: boolean; code: number } | { type: 'ready' } | null;
+/** The keycode of a key the helper reported without its code (`d *`): no hotkey can use it, so a tracker reads it as another key. */
+export const ANY_KEY_CODE = -1;
+
+/** One line of the helper's output: a key event (`code` null for `*`, some other key), 'ready', or null for anything else. */
+export type WatcherLine = { type: 'key'; down: boolean; code: number | null } | { type: 'ready' } | null;
 export function parseWatcherLine(line: string): WatcherLine {
   const t = line.trim();
   if (t === 'ready') return { type: 'ready' };
-  const m = /^([du]) (\d{1,3})$/.exec(t);
-  return m ? { type: 'key', down: m[1] === 'd', code: Number(m[2]) } : null;
+  const m = /^([du]) (\d{1,3}|\*)$/.exec(t);
+  return m ? { type: 'key', down: m[1] === 'd', code: m[2] === '*' ? null : Number(m[2]) } : null;
+}
+
+const MAC_CODE_OF: Record<string, number> = Object.fromEntries(Object.entries(MAC_KEY_NAMES).map(([code, name]) => [name, Number(code)]));
+
+/** The line that tells the helper which keys to report by code: the key names (uiohook's) as macOS codes; unknown names are left out. */
+export function watchLine(names: string[]): string {
+  const codes = names.map(n => MAC_CODE_OF[n]).filter((c): c is number => typeof c === 'number');
+  return codes.length ? `watch ${codes.join(',')}\n` : 'watch\n';
 }
 
 /** Turns macOS key codes into uiohook-shaped events, with the modifier flags of the keys held. */
-export function macEventMaker(keys: KeyMap): (down: boolean, code: number) => KeyEvent | null {
+export function macEventMaker(keys: KeyMap): (down: boolean, code: number | null) => KeyEvent | null {
   const name = (code: number) => MAC_KEY_NAMES[code];
   const codeOf = (n: string) => keys[n];
   const heldMods = new Set<number>();
   const flag = (...names: string[]) => names.some(n => heldMods.has(codeOf(n)));
+  const flags = () => ({ ctrlKey: flag('Ctrl', 'CtrlRight'), altKey: flag('Alt', 'AltRight'), shiftKey: flag('Shift', 'ShiftRight'), metaKey: flag('Meta', 'MetaRight') });
   return (down, code) => {
+    if (code === null) return { keycode: ANY_KEY_CODE, ...flags() };
     const n = name(code);
     const keycode = n === undefined ? undefined : codeOf(n);
     if (keycode === undefined) return null;
     if (/^(Ctrl|Alt|Shift|Meta)(Right)?$/.test(n)) { if (down) heldMods.add(keycode); else heldMods.delete(keycode); }
-    return { keycode, ctrlKey: flag('Ctrl', 'CtrlRight'), altKey: flag('Alt', 'AltRight'), shiftKey: flag('Shift', 'ShiftRight'), metaKey: flag('Meta', 'MetaRight') };
+    return { keycode, ...flags() };
   };
 }
 
@@ -59,6 +77,10 @@ export interface MacKeyDeps {
 export interface KeySource {
   start(down: (e: KeyEvent) => void, up: (e: KeyEvent) => void): void;
   stop(): void;
+  /** macOS only: the key names (uiohook's) the helper reports by code, besides modifiers and Escape. Before start() is fine. */
+  setWatched?(names: string[]): void;
+  /** macOS only: report every key by code (on) while a chord is being captured, or only the watched ones (off). */
+  setCapture?(on: boolean): void;
 }
 
 export function createMacKeySource(keys: KeyMap, deps: MacKeyDeps = {}): KeySource {
@@ -66,7 +88,12 @@ export function createMacKeySource(keys: KeyMap, deps: MacKeyDeps = {}): KeySour
   const say = deps.say ?? ((l: string) => { process.stderr.write(`${l}\n`); });
   let child: ChildProcess | null = null;
   let stopped = false;
+  let watched: string[] | null = null;
+  let capture = false;
+  const write = (line: string) => { try { child?.stdin?.write(line); } catch { /* it exited */ } };
   return {
+    setWatched(names) { watched = names; write(watchLine(names)); },
+    setCapture(on) { if (capture === on) return; capture = on; write(`capture ${on ? 'on' : 'off'}\n`); },
     start(down, up) {
       const off = (why: string) => { if (!stopped) say(`The push-to-talk hotkey is off: ${why}. Realtime keeps running without it.`); };
       void (async () => {
@@ -82,6 +109,8 @@ export function createMacKeySource(keys: KeyMap, deps: MacKeyDeps = {}): KeySour
         try { proc = spawn(bin, [], { stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { return off(`the key watcher would not start (${(e as Error).message})`); }
         child = proc;
         proc.stdin?.on('error', () => { /* it exited */ });
+        if (watched) write(watchLine(watched));
+        if (capture) write('capture on\n');
         let buf = '';
         proc.stdout?.on('data', (d: Buffer | string) => {
           buf += String(d);

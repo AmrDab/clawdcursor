@@ -4,7 +4,10 @@
 //   ready        the tap is live (printed once)
 //   d <code>     key down      (<code> is the macOS virtual key code, kVK_*)
 //   u <code>     key up
-// Key CODES only, never characters: it sees every keystroke system-wide and reports no text.
+//   d * / u *    some other key went down / up: no code, so what is typed cannot be read back from the output
+// Only what the hotkey needs carries a code: the modifiers (they reveal no text), Escape, and the keys the parent names on
+// stdin with `watch <code>,<code>,...` (sent at start and after a rebind; none until then). `capture on` reports EVERY key
+// by code, for the "Change hotkey" capture, until `capture off`.
 // Modifiers come from flagsChanged, told apart left/right by the device-dependent flag bits.
 //
 // Listen-only: it never blocks or alters input and does no Unicode lookup (libuiohook's per-key TIS lookup on the
@@ -29,10 +32,42 @@ let modifierMasks: [Int64: UInt64] = [
 
 var modifierDown: [Int64: Bool] = [:]
 var tapPort: CFMachPort? = nil
+let escapeCode: Int64 = 53
+
+// Set by the parent's stdin commands. They are applied on the main queue, the thread the tap callback runs on, so no lock is needed.
+var watched = Set<Int64>()
+var captureAll = false
 
 func emit(_ kind: String, _ code: Int64) {
     fputs("\(kind) \(code)\n", stdout)
     fflush(stdout)
+}
+
+// A key event of the keyDown / keyUp kind: its code only when the hotkey (or a capture) needs it.
+func report(_ kind: String, _ code: Int64) {
+    if captureAll || code == escapeCode || modifierMasks[code] != nil || watched.contains(code) {
+        emit(kind, code)
+    } else {
+        fputs("\(kind) *\n", stdout)
+        fflush(stdout)
+    }
+}
+
+// One command line from the parent: `watch 49,53` or `capture on` / `capture off`.
+func applyCommand(_ line: String) {
+    let parts = line.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ", omittingEmptySubsequences: true)
+    guard let command = parts.first else { return }
+    if command == "watch" {
+        var codes = Set<Int64>()
+        if parts.count > 1 {
+            for piece in parts[1].split(separator: ",") {
+                if let code = Int64(piece) { codes.insert(code) }
+            }
+        }
+        watched = codes
+    } else if command == "capture" {
+        captureAll = parts.count > 1 && parts[1] == "on"
+    }
 }
 
 let tapCallback: CGEventTapCallBack = { _, type, event, _ in
@@ -41,10 +76,10 @@ let tapCallback: CGEventTapCallBack = { _, type, event, _ in
         if let port = tapPort { CGEvent.tapEnable(tap: port, enable: true) }
     case .keyDown:
         if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
-            emit("d", event.getIntegerValueField(.keyboardEventKeycode))
+            report("d", event.getIntegerValueField(.keyboardEventKeycode))
         }
     case .keyUp:
-        emit("u", event.getIntegerValueField(.keyboardEventKeycode))
+        report("u", event.getIntegerValueField(.keyboardEventKeycode))
     case .flagsChanged:
         let code = event.getIntegerValueField(.keyboardEventKeycode)
         if let mask = modifierMasks[code] {
@@ -64,6 +99,12 @@ let wanted: CGEventMask = (CGEventMask(1) << CGEventMask(CGEventType.keyDown.raw
     | (CGEventMask(1) << CGEventMask(CGEventType.keyUp.rawValue))
     | (CGEventMask(1) << CGEventMask(CGEventType.flagsChanged.rawValue))
 
+// Without Input Monitoring tapCreate may hand back a tap that never sees a key: ask first (macOS 10.15+; it does not prompt).
+if !CGPreflightListenEventAccess() {
+    fputs("keywatch: cannot watch the keyboard: allow Input Monitoring for your terminal in System Settings > Privacy & Security, then restart it\n", stderr)
+    exit(1)
+}
+
 guard let port = CGEvent.tapCreate(
     tap: .cgSessionEventTap,
     place: .headInsertEventTap,
@@ -77,14 +118,26 @@ guard let port = CGEvent.tapCreate(
 }
 tapPort = port
 
-// Parent gone (stdin closed): exit, from a background thread so the run loop below never has to notice.
+// The parent's commands, one per line, read on a background thread and applied on the main queue. Parent gone (stdin closed):
+// exit, from this thread so the run loop below never has to notice.
 Thread.detachNewThread {
     let capacity = 256
     var buffer = [UInt8](repeating: 0, count: capacity)
+    var pending = [UInt8]()
     while true {
         let n = read(0, &buffer, capacity)
         if n == 0 { break }
-        if n < 0 && errno != EINTR { break }
+        if n < 0 {
+            if errno == EINTR { continue }
+            break
+        }
+        pending.append(contentsOf: buffer[0..<n])
+        while let newline = pending.firstIndex(of: 10) {
+            let line = String(decoding: pending[0..<newline], as: UTF8.self)
+            pending.removeSubrange(0...newline)
+            DispatchQueue.main.async { applyCommand(line) }
+        }
+        if pending.count > 4096 { pending.removeAll() }
     }
     exit(0)
 }

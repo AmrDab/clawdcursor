@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import { createHook } from '../src/voice/engine';
-import { MAC_KEY_NAMES, createMacKeySource, macEventMaker, parseWatcherLine } from '../src/voice/mac-keys';
+import { ANY_KEY_CODE, MAC_KEY_NAMES, createMacKeySource, macEventMaker, parseWatcherLine, watchLine } from '../src/voice/mac-keys';
 
 // uiohook's own keycodes (the values it reports), as the hook's key table.
 const KEYS: Record<string, number> = { Escape: 1, Ctrl: 29, CtrlRight: 3613, Alt: 56, AltRight: 3640, Shift: 42, ShiftRight: 54, Meta: 3675, MetaRight: 3676, Space: 57, A: 30, F24: 107, F1: 59, Enter: 28, Backspace: 14, ArrowLeft: 57419 };
@@ -10,7 +10,7 @@ const KEYS: Record<string, number> = { Escape: 1, Ctrl: 29, CtrlRight: 3613, Alt
 function fakeChild() {
   const c: any = new EventEmitter();
   c.stdout = new EventEmitter(); c.stderr = new EventEmitter();
-  c.stdin = Object.assign(new EventEmitter(), { destroy: vi.fn() });
+  c.stdin = Object.assign(new EventEmitter(), { destroy: vi.fn(), write: vi.fn() });
   c.kill = vi.fn();
   return c;
 }
@@ -31,7 +31,17 @@ describe('watcher output lines', () => {
     expect(parseWatcherLine('d 59')).toEqual({ type: 'key', down: true, code: 59 });
     expect(parseWatcherLine('u 55\r')).toEqual({ type: 'key', down: false, code: 55 });
     expect(parseWatcherLine('ready')).toEqual({ type: 'ready' });
-    for (const bad of ['', 'x 1', 'd', 'd abc', 'd 1 2', 'd -3', 'keywatch: noise']) expect(parseWatcherLine(bad)).toBeNull();
+    for (const bad of ['', 'x 1', 'd', 'd abc', 'd 1 2', 'd -3', 'd **', 'keywatch: noise']) expect(parseWatcherLine(bad)).toBeNull();
+  });
+  it('reads the codeless marker of some other key', () => {
+    expect(parseWatcherLine('d *')).toEqual({ type: 'key', down: true, code: null });
+    expect(parseWatcherLine('u *\r')).toEqual({ type: 'key', down: false, code: null });
+  });
+  it('writes the watch line: the hotkey keys as macOS codes, none for a modifier-only chord, unknown names left out', () => {
+    expect(watchLine(['Space'])).toBe('watch 49\n');
+    expect(watchLine(['F1', 'A'])).toBe('watch 122,0\n');
+    expect(watchLine([])).toBe('watch\n');
+    expect(watchLine(['NoSuchKey'])).toBe('watch\n');
   });
 });
 
@@ -59,6 +69,12 @@ describe('macOS key codes', () => {
     expect(make(false, 59)).toMatchObject({ keycode: 29, ctrlKey: false, metaKey: true });
     expect(make(true, 200)).toBeNull();
     expect(make(true, 63)).toBeNull();   // fn: not a key the hotkey knows
+  });
+  it('a codeless key becomes an event no hotkey key can match, with the modifiers held', () => {
+    const make = macEventMaker(KEYS);
+    make(true, 59);
+    expect(make(true, null)).toMatchObject({ keycode: ANY_KEY_CODE, ctrlKey: true, metaKey: false });
+    expect(Object.values(KEYS)).not.toContain(ANY_KEY_CODE);
   });
 });
 
@@ -133,6 +149,71 @@ describe('createHook on macOS', () => {
   });
 });
 
+const written = (child: any) => child.stdin.write.mock.calls.map((c: any[]) => c[0]);
+
+describe('what the helper is told over stdin', () => {
+  it('the watch line is sent at start (Ctrl+Cmd: no main key) and again after a rebind', async () => {
+    const { child, hook } = darwinHook('Ctrl+Cmd');
+    hook.start(() => {});
+    await tick();
+    expect(written(child)).toEqual(['watch\n']);
+    hook.rebind!('Ctrl+Alt+Space');
+    hook.rebind!('Ctrl+Shift+F1');
+    expect(written(child)).toEqual(['watch\n', 'watch 49\n', 'watch 122\n']);
+  });
+  it('a rebind before the helper is built is sent once it runs, with the latest hotkey only', async () => {
+    let release: (p: string | null) => void = () => {};
+    const { child, hook } = darwinHook('Ctrl+Cmd', { watcher: () => new Promise(r => { release = r; }) });
+    hook.start(() => {});
+    hook.rebind!('Alt+Shift+Space');
+    release('/bin/keywatch');
+    await tick();
+    expect(written(child)).toEqual(['watch 49\n']);
+  });
+  it('codeless key lines abandon a held Ctrl+Cmd chord, and do not stop the next one', async () => {
+    const { child, hook } = darwinHook();
+    const seen: string[] = [];
+    hook.start(e => seen.push(e));
+    await tick();
+    send(child, 'd 59', 'd 55', 'd *', 'u *', 'u 55', 'u 59', 'd 59', 'd 55', 'u 55', 'u 59');
+    expect(seen).toEqual(['arm', 'down', 'abandon', 'arm', 'down', 'up']);
+  });
+  it('capture on goes out with the capture and off when the chord is read', async () => {
+    const { child, hook } = darwinHook();
+    hook.start(() => {});
+    await tick();
+    const got: (string | null)[] = [];
+    hook.capture!(s => got.push(s));
+    expect(written(child)).toEqual(['watch\n', 'capture on\n']);
+    send(child, 'd 59', 'd 58', 'd 49', 'u 49');
+    expect(got).toEqual(['Ctrl+Alt+Space']);
+    expect(written(child)).toEqual(['watch\n', 'capture on\n', 'capture off\n']);
+  });
+  it('capture off goes out when Escape cancels it, and when the caller gives up', async () => {
+    const { child, hook } = darwinHook();
+    hook.start(() => {});
+    await tick();
+    const got: (string | null)[] = [];
+    hook.capture!(s => got.push(s));
+    send(child, 'd 53');
+    expect(got).toEqual([null]);
+    expect(written(child).slice(-2)).toEqual(['capture on\n', 'capture off\n']);
+    const giveUp = hook.capture!(() => {});
+    giveUp();
+    expect(written(child).slice(-2)).toEqual(['capture on\n', 'capture off\n']);
+    expect(written(child)).toHaveLength(5);
+  });
+  it('capture started before the helper runs is sent when it does', async () => {
+    let release: (p: string | null) => void = () => {};
+    const { child, hook } = darwinHook('Ctrl+Cmd', { watcher: () => new Promise(r => { release = r; }) });
+    hook.start(() => {});
+    hook.capture!(() => {});
+    release('/bin/keywatch');
+    await tick();
+    expect(written(child)).toEqual(['watch\n', 'capture on\n']);
+  });
+});
+
 describe('the hotkey cannot start on macOS: one clear line, no crash', () => {
   const lines = async (over: Parameters<typeof darwinHook>[1], act?: (c: any) => void) => {
     const said: string[] = [];
@@ -202,5 +283,17 @@ describe('other platforms keep uiohook', () => {
       expect(u.stop).toHaveBeenCalled();
       expect(spawn).not.toHaveBeenCalled();
     }
+  });
+  it('capture, rebind and the watch plumbing change nothing there', () => {
+    const u = Object.assign(new EventEmitter(), { start: vi.fn(), stop: vi.fn(), keyTap: vi.fn() });
+    const hook = createHook(() => ({ uIOhook: u, UiohookKey: KEYS }), 'Ctrl+Alt+Space', 'win32');
+    hook.start(() => {});
+    const got: (string | null)[] = [];
+    hook.capture!(s => got.push(s));
+    u.emit('keydown', { keycode: KEYS.Ctrl, ctrlKey: true });
+    u.emit('keydown', { keycode: KEYS.Space, ctrlKey: true });
+    u.emit('keyup', { keycode: KEYS.Space, ctrlKey: true });
+    expect(got).toEqual(['Ctrl+Space']);
+    expect(() => hook.rebind!('Alt+Shift+F1')).not.toThrow();
   });
 });
