@@ -62,6 +62,13 @@ describe('stop words', () => {
   it('anything more is a request', () => {
     for (const t of ['stop the music', 'please cancel', 'cancel the meeting', 'stopwatch', 'open stop']) expect(isStopWord(t)).toBe(false);
   });
+  it('while a request runs, "wait" and "hold on" stop it too, said twice or with "it" or "a second"', () => {
+    for (const t of ['Wait.', 'hold on', 'Hold on!', 'stop it', 'Stop, stop, stop.', 'wait wait', 'cancel that', 'hold on a second', 'Wait a minute.']) expect(isStopWord(t, true), t).toBe(true);
+    for (const t of ['wait for the page to load', 'stop the music', 'hold on to that file', 'cancel the meeting', 'wait and see']) expect(isStopWord(t, true), t).toBe(false);
+  });
+  it('with nothing running, "wait" and "hold on" are words like any other', () => {
+    for (const t of ['wait', 'Hold on.', 'stop it', 'wait a second']) expect(isStopWord(t), t).toBe(false);
+  });
 });
 
 describe('recording', () => {
@@ -557,13 +564,15 @@ describe('instant commands', () => {
     expect(r.agent.sent[0]).not.toMatch(/connection closed/);
   });
 
-  it('an unknown or compound request goes to the agent untouched, with no server call', async () => {
-    const { c, calls } = caller({ ok: true, text: 'ok' });
-    const r = rig({ transcripts: ['open Paint and draw a clock'], instant: c });
-    await r.speak(1);
-    await tick();
-    expect(calls).toEqual([]);
-    expect(r.agent.sent).toEqual(['open Paint and draw a clock']);
+  it('an unknown request, or a compound one about sending or deleting, goes to the agent untouched, with no server call', async () => {
+    for (const said of ['open Paint and send it to Sam', 'open Word and Excel', 'close Paint and draw a clock', 'draw a clock and open Paint']) {
+      const { c, calls } = caller({ ok: true, text: 'ok' });
+      const r = rig({ transcripts: [said], instant: c });
+      await r.speak(1);
+      await tick();
+      expect(calls, said).toEqual([]);
+      expect(r.agent.sent, said).toEqual([said]);
+    }
   });
 
   it('with no instant server (--no-instant) a plain command goes to the agent', async () => {
@@ -1536,7 +1545,7 @@ describe('a card from dormant: answered, then dormant again, nothing addressed',
 
 describe('a tap to dormant', () => {
   it('drops the hands-free requests still queued (said once), keeps held-key and typed ones, and the running one carries on', async () => {
-    const h = hands({ transcripts: ['open notepad', 'open calculator', 'open paint'] });
+    const h = hands({ transcripts: ['open notepad', 'and then open calculator', 'also open paint'] });   // additions: a plain new instruction would interrupt
     h.session.start();
     await h.tap(); h.mics[0].onChunk!(quiet(0.1));
     await h.say();
@@ -1900,17 +1909,20 @@ describe('a lone filler or yes/no right after a tap or a wake', () => {
 });
 
 describe('the gate while a request is running', () => {
-  it('a remark that only starts like a follow-up ("and then...") is not sent; a clear instruction is', async () => {
-    const h = hands({ transcripts: ['open paint', 'and then she told me it was fine', 'actually make it bigger', 'make it bigger'] });
+  it('a remark that only starts like a follow-up ("and then...") is not sent, and listening goes on; an instruction about the task waits its turn', async () => {
+    const h = hands({ transcripts: ['open paint', 'and then she told me it was fine', 'actually make it bigger'] });
     h.session.start();
     await h.tap(); h.mics[0].onChunk!(quiet(0.1));
     await h.say();
     expect(h.agent.sent).toEqual(['open paint']);                    // running now
     await h.say();                                                   // "and then she told me..." : not a clear instruction
     expect(h.agent.sent).toEqual(['open paint']);
-    h.session.onKey('down'); h.advance(100); h.session.onKey('up'); await tick();   // back to listening
-    await h.say();                                                   // "actually ..." starts like a follow-up word only
+    expect(h.link.pills.at(-1)).toBe('working');                     // not dormant: "stop" must still be heard
+    await h.say();                                                   // "actually make it bigger": about the task, so queued
+    expect(h.agent.aborted).toBe(0);
     expect(h.agent.sent).toEqual(['open paint']);
+    h.agent.settle({ ok: true, text: 'Opened.' }); await tick(); await tick();
+    expect(h.agent.sent).toEqual(['open paint', 'actually make it bigger']);
   });
   it('right after Done, a short follow-up is still taken', async () => {
     const h = hands({ transcripts: ['open paint', 'and the other one too'] });
@@ -2050,5 +2062,361 @@ describe('typed in the terminal (session.typed)', () => {
     h.mics[0].onChunk!(quiet(0.1));   // the pill says Listening once audio arrives
     expect(h.link.pills.at(-1)).toBe('listening');
     expect(h.agent.sent).toEqual([]);
+  });
+});
+
+describe('barge-in: speech while a request runs', () => {
+  /** Hands-free, listening, with the first transcript running as a request. */
+  const working = async (transcripts: string[], opts: Parameters<typeof hands>[0] = {}) => {
+    const h = hands({ ...opts, transcripts });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    expect(h.agent.sent).toHaveLength(1);
+    return h;
+  };
+
+  it('"hey realtime, ..." stops the running request and runs what follows the phrase', async () => {
+    const h = await working(['write a long report', 'and then save it', 'Hey realtime, open the downloads folder instead.']);
+    await h.say();                                                   // queued behind the report
+    await h.say();
+    expect(h.agent.aborted).toBe(1);
+    expect(h.lines).toContain('Stopped.');
+    await tick(); await tick();
+    expect(h.agent.sent).toEqual(['write a long report', 'open the downloads folder instead.']);   // the queue was dropped
+    expect(h.lines.filter(l => l === 'queued')).toHaveLength(1);    // only "and then save it" was
+  });
+  it('the phrase alone stops it, and then listens: the next thing said is the request, whatever it is', async () => {
+    const h = await working(['write a long report', 'Hey realtime.', 'the weather has been nice']);
+    await h.say();
+    expect(h.agent.aborted).toBe(1);
+    expect(h.agent.sent).toEqual(['write a long report']);
+    await tick(); await tick();
+    expect(h.link.pills.at(-1)).toBe('listening');
+    await h.say();
+    expect(h.agent.sent).toEqual(['write a long report', 'the weather has been nice']);
+    expect(h.agent.aborted).toBe(1);
+  });
+  it('with a question open the phrase does not stop the work: it comes before the answer', async () => {
+    const h = await working(['write a long report', 'hey realtime, yes']);
+    h.link.onCard!({ id: 7, message: 'Send it?' });
+    await h.say();
+    expect(h.agent.aborted).toBe(0);
+    expect(h.link.answers).toEqual([[7, { resume: true }]]);
+  });
+  it('a stop word stops it: "stop", "wait", "hold on", "cancel"', async () => {
+    for (const word of ['Stop.', 'Wait.', 'Hold on.', 'cancel', 'Stop it.', 'wait wait wait']) {
+      const h = await working(['write a long report', word]);
+      await h.say();
+      expect(h.agent.aborted, word).toBe(1);
+      expect(h.lines, word).toContain('Stopped.');
+      await tick(); await tick();
+      expect(h.agent.sent, word).toEqual(['write a long report']);
+    }
+  });
+  it('"wait" with nothing running stops nothing: it is the start of a sentence', async () => {
+    const h = hands({ transcripts: ['Wait,', 'open the downloads folder'], incompleteMs: 300 });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say(); await h.say();
+    expect(h.lines).not.toContain('Nothing is running.');
+    expect(h.agent.sent).toEqual(['Wait open the downloads folder']);
+  });
+  it('a plain new instruction stops the running request and runs instead', async () => {
+    const h = await working(['write a long report', 'and then save it', 'open the downloads folder']);
+    await h.say(); await h.say();
+    expect(h.agent.aborted).toBe(1);
+    await tick(); await tick();
+    expect(h.agent.sent).toEqual(['write a long report', 'open the downloads folder']);
+    expect(h.link.thread).toContain('You: open the downloads folder');
+  });
+  it('"and then ..." adds to the task: queued, nothing is stopped', async () => {
+    const h = await working(['write a long report', 'and then save it', 'Also print the first page.', 'make it bigger']);
+    await h.say(); await h.say(); await h.say();
+    expect(h.agent.aborted).toBe(0);
+    expect(h.lines.filter(l => l === 'queued')).toHaveLength(3);
+    expect(h.agent.sent).toEqual(['write a long report']);
+    h.agent.settle({ ok: true, text: 'Written.' }); await tick(); await tick();
+    expect(h.agent.sent).toEqual(['write a long report', 'and then save it']);
+  });
+  it('talk that is not an instruction is ignored: no stop, nothing queued, and it keeps listening', async () => {
+    const h = await working(['write a long report', 'and then she told me that she was never coming back', 'Yeah, I know, right?', 'The market is slow today.', 'Um']);
+    for (let i = 0; i < 4; i++) await h.say();
+    expect(h.agent.aborted).toBe(0);
+    expect(h.lines).not.toContain('queued');
+    expect(h.link.pills.at(-1)).toBe('working');
+    expect(h.lines.some(l => /^Dormant/.test(l))).toBe(false);
+    h.agent.settle({ ok: true, text: 'Written.' }); await tick(); await tick();
+    expect(h.agent.sent).toEqual(['write a long report']);
+    expect(h.link.pills.at(-1)).toBe('listening');
+  });
+  it('a question, or a sentence that starts as talk between people does, never stops the work: it waits its turn', async () => {
+    const h = await working(['write a long report', 'What time is it?', 'Can you pass me the remote?']);
+    await h.say(); await h.say();
+    expect(h.agent.aborted).toBe(0);
+    expect(h.lines.filter(l => l === 'queued')).toHaveLength(2);
+  });
+  it('an instruction too faint or too short to be the person at the microphone does not stop the work: it waits its turn', async () => {
+    for (const audio of [new Float32Array(Math.round(0.6 * SAMPLE_RATE)).fill(0.02), loud(0.45)]) {
+      const h = await working(['write a long report', 'open the downloads folder']);
+      h.mics[0].onChunk!(audio); h.mics[0].onChunk!(quiet(1));
+      await tick(); await tick(); await tick();
+      expect(h.agent.aborted).toBe(0);
+      expect(h.lines).toContain('queued');
+    }
+  });
+  it('a media command while it works is pressed at once and stops nothing', async () => {
+    const calls: unknown[] = [];
+    const media: ToolCaller = { call: async (t, a) => { calls.push([t, a]); return { ok: true, text: 'ok' }; } };
+    const h = await working(['write a long report', 'volume up'], { media });
+    await h.say();
+    expect(calls).toHaveLength(1);
+    expect(h.agent.aborted).toBe(0);
+  });
+  it('held-key and typed requests are queued as before, whatever they say', async () => {
+    const h = await working(['write a long report', 'open the downloads folder']);
+    h.session.onKey('down'); h.advance(1000); h.mics[0].onChunk!(loud(1)); h.session.onKey('up');
+    await tick(); await tick();
+    h.session.typed('open notepad'); await tick();
+    expect(h.agent.aborted).toBe(0);
+    expect(h.lines.filter(l => l === 'queued')).toHaveLength(2);
+  });
+
+  describe('dormant while a request runs: only the wake phrase interrupts', () => {
+    const dormantWorking = async (transcripts: string[]) => {
+      const h = hands({ startDormant: true, transcripts });
+      h.session.start();
+      await tick();
+      h.session.onKey('arm');
+      h.session.onKey('down'); h.advance(1000); h.mics[0].onChunk!(loud(1)); h.session.onKey('up');
+      await tick(); await tick();
+      expect(h.agent.sent).toHaveLength(1);
+      expect(h.link.pills.at(-1)).toBe('working');
+      return h;
+    };
+    it('"stop" and a plain instruction are not acted on; "hey realtime, ..." stops the work and runs what follows', async () => {
+      const h = await dormantWorking(['write a long report', 'Stop.', 'open the downloads folder', 'Hey realtime, open the downloads folder.']);
+      await h.say(); h.advance(4000);
+      await h.say(); h.advance(4000);
+      expect(h.recognizer.transcribe).toHaveBeenCalledTimes(3);       // both were heard, for the phrase only
+      expect(h.agent.aborted).toBe(0);
+      expect(h.agent.sent).toEqual(['write a long report']);
+      expect(h.lines).not.toContain('queued');
+      await h.say(); await tick(); await tick();
+      expect(h.agent.aborted).toBe(1);
+      expect(h.agent.sent).toEqual(['write a long report', 'open the downloads folder.']);
+    });
+    it('the phrase is checked at the first short pause, before the utterance has ended', async () => {
+      const h = await dormantWorking(['write a long report', 'Hey realtime.']);
+      const m = h.mics[0];
+      m.onChunk!(loud(0.5)); m.onChunk!(loud(0.5));
+      await tick(); await tick();
+      expect(h.agent.aborted).toBe(0);
+      m.onChunk!(quiet(0.3));                                          // a third of the pause that ends an utterance
+      await tick(); await tick();
+      expect(h.agent.aborted).toBe(1);
+    });
+    it('with nothing running, dormant speech is still decoded only once it has ended', async () => {
+      const h = hands({ startDormant: true, transcripts: ['Hey realtime.'] });
+      h.session.start();
+      await tick();
+      h.mics[0].onChunk!(loud(1)); h.mics[0].onChunk!(quiet(0.3));
+      await tick(); await tick();
+      expect(h.recognizer.transcribe).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('heard early: the stop lands before the utterance ends', () => {
+    it('"stop" is acted on at a 0.3 s pause, not after the 0.9 s one, and is not acted on twice', async () => {
+      const h = await working(['write a long report', 'Stop.', 'Stop.']);
+      const m = h.mics[0];
+      m.onChunk!(loud(0.5));
+      await tick(); await tick();
+      expect(h.recognizer.transcribe).toHaveBeenCalledTimes(1);       // speech alone: nothing decoded yet
+      m.onChunk!(quiet(0.3));
+      await tick(); await tick();
+      expect(h.agent.aborted).toBe(1);                                 // 0.8 s after the word began
+      expect(h.lines.filter(l => l === 'Stopped.')).toHaveLength(1);
+      m.onChunk!(quiet(0.7));                                          // the utterance ends and is decoded whole
+      await tick(); await tick(); await tick();
+      expect(h.recognizer.transcribe).toHaveBeenCalledTimes(3);
+      expect(h.agent.aborted).toBe(1);
+      expect(h.lines.filter(l => l === 'Stopped.')).toHaveLength(1);
+      expect(h.lines).not.toContain('Nothing is running.');
+      expect(h.agent.sent).toEqual(['write a long report']);
+    });
+    it('"hey realtime" is acted on 1.5 s into a sentence still being said; the rest of the sentence is the new request', async () => {
+      const h = await working(['write a long report', 'Hey realtime, op', 'Hey realtime, open the downloads folder instead.']);
+      const m = h.mics[0];
+      for (let i = 0; i < 3; i++) m.onChunk!(loud(0.5));
+      await tick(); await tick();
+      expect(h.agent.aborted).toBe(1);                                 // still speaking
+      expect(h.agent.sent).toEqual(['write a long report']);
+      for (let i = 0; i < 3; i++) m.onChunk!(loud(0.5));
+      m.onChunk!(quiet(1));
+      await tick(); await tick(); await tick();
+      expect(h.agent.aborted).toBe(1);
+      expect(h.agent.sent).toEqual(['write a long report', 'open the downloads folder instead.']);
+    });
+    it('what is heard early and is neither stops nothing, and at most one such look is taken at a long sentence', async () => {
+      const h = await working(['write a long report', 'open the down', 'and then she told me that she was never coming back']);
+      const m = h.mics[0];
+      for (let i = 0; i < 12; i++) m.onChunk!(loud(0.5));
+      await tick(); await tick();
+      expect(h.recognizer.transcribe).toHaveBeenCalledTimes(2);       // the request, and one early look
+      m.onChunk!(quiet(1));
+      await tick(); await tick(); await tick();
+      expect(h.agent.aborted).toBe(0);
+      expect(h.recognizer.transcribe).toHaveBeenCalledTimes(3);
+    });
+    it('no early decode while another transcription is under way, or with nothing running and no instant commands', async () => {
+      const h = hands({ transcripts: ['the weather has been nice'] });
+      h.session.start();
+      await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+      for (let i = 0; i < 6; i++) h.mics[0].onChunk!(loud(0.5));
+      await tick(); await tick();
+      expect(h.recognizer.transcribe).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('the app is opened while the person is still speaking', () => {
+  const instant = () => {
+    const calls: [string, unknown][] = [];
+    const c: ToolCaller = { async call(tool, args) { calls.push([tool, args]); return { ok: true, text: 'ok' }; } };
+    return { c, calls };
+  };
+  const PAINT = ['window', { action: 'open_app', name: 'paint' }];
+  /** Hands-free and listening; `n` half-seconds of speech, not yet ended. */
+  const speaking = async (transcripts: string[], c: ToolCaller, n = 3) => {
+    const h = hands({ transcripts, instant: c });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    for (let i = 0; i < n; i++) h.mics[0].onChunk!(loud(0.5));
+    await tick(); await tick(); await tick();
+    return h;
+  };
+  const finish = async (h: Awaited<ReturnType<typeof speaking>>) => { h.mics[0].onChunk!(loud(0.5)); h.mics[0].onChunk!(quiet(1)); await tick(); await tick(); await tick(); await tick(); };
+
+  it('"open paint and ..." opens Paint 1.5 s in, before the sentence ends; the rest goes to the agent with a note that it is open', async () => {
+    const { c, calls } = instant();
+    const h = await speaking(['Open paint and', 'Open Paint and draw a horse.'], c);
+    expect(calls).toEqual([PAINT]);                                  // still speaking
+    expect(h.agent.sent).toEqual([]);
+    expect(h.lines.some(l => /^Done in \d+\.\d s \(instant\): Opened Paint\.$/.test(l))).toBe(true);
+    await finish(h);
+    expect(calls).toEqual([PAINT]);                                  // not opened a second time
+    expect(h.agent.sent).toEqual(['Paint is open. Draw a horse.']);
+    expect(h.link.thread).toContain('You: Open Paint and draw a horse.');
+  });
+  it('nothing after the clause in the end: done, with no agent turn', async () => {
+    for (const whole of ['Open Paint.', 'Open paint and']) {
+      const { c, calls } = instant();
+      const h = await speaking(['Open paint and', whole], c);
+      await finish(h);
+      expect(calls, whole).toEqual([PAINT]);
+      expect(h.agent.sent, whole).toEqual([]);
+    }
+  });
+  it('the early decode misheard: nothing more is opened, and the whole request goes to the agent with what was opened', async () => {
+    const { c, calls } = instant();
+    const h = await speaking(['Open paint and', 'Open pages and draw a horse.'], c);
+    expect(calls).toEqual([PAINT]);
+    await finish(h);
+    expect(calls).toEqual([PAINT]);
+    expect(h.agent.sent).toEqual(['(Since your last turn, done directly: opened Paint.)\n\nOpen pages and draw a horse.']);
+  });
+  it('the early open failed: the whole request goes to the agent, told so', async () => {
+    const calls: unknown[] = [];
+    const c: ToolCaller = { async call() { calls.push(1); return { ok: false, text: 'no such app' }; } };
+    const h = await speaking(['Open paint and', 'Open Paint and draw a horse.'], c);
+    await finish(h);
+    expect(calls).toHaveLength(1);
+    expect(h.agent.sent).toEqual(["Open Paint and draw a horse.\n\n(Tried directly first; it didn't go through. Do it yourself.)"]);
+  });
+  it('an app name that may still be going on is not opened; a second look a second later opens it', async () => {
+    const { c, calls } = instant();
+    const h = await speaking(['Open pai', 'Open paint and draw', 'Open Paint and draw a horse.'], c);
+    expect(calls).toEqual([]);                                       // "open pai": no "and" after the name yet
+    h.mics[0].onChunk!(loud(0.5)); h.mics[0].onChunk!(loud(0.5));
+    await tick(); await tick(); await tick();
+    expect(calls).toEqual([PAINT]);
+    await finish(h);
+    expect(h.agent.sent).toEqual(['Paint is open. Draw a horse.']);
+    expect(h.recognizer.transcribe).toHaveBeenCalledTimes(3);
+  });
+  it('only open, switch to and go to a site run early: never close, type, a tab, or anything about sending', async () => {
+    for (const early of ['Close notepad and', 'Type hello and', 'New tab and go', 'Open gmail and send', 'Delete the file and']) {
+      const { c, calls } = instant();
+      const h = await speaking([early, 'the weather has been nice'], c, 6);
+      expect(calls, early).toEqual([]);
+      expect(h.recognizer.transcribe, early).toHaveBeenCalledTimes(1);   // and no second look: it does not start with "open"
+    }
+    const { c, calls } = instant();
+    await speaking(['Switch to Chrome and', ''], c);
+    expect(calls).toEqual([['window', { action: 'focus', processName: 'chrome' }]]);
+    const g = instant();
+    await speaking(['Go to youtube and search', ''], g.c);
+    expect(g.calls).toEqual([['window', { action: 'open_url', url: 'https://www.youtube.com' }]]);
+  });
+  it('not while a request is running, and not while control is stopped', async () => {
+    const { c, calls } = instant();
+    const h = hands({ transcripts: ['write a long report', 'Open paint and'], instant: c });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    for (let i = 0; i < 3; i++) h.mics[0].onChunk!(loud(0.5));
+    await tick(); await tick(); await tick();
+    expect(h.recognizer.transcribe).toHaveBeenCalledTimes(2);        // heard early, for the wake phrase or "stop"
+    expect(calls).toEqual([]);
+  });
+  it('a sentence split by a pause: opened early, then joined with the rest', async () => {
+    const { c, calls } = instant();
+    const h = hands({ transcripts: ['Open paint and', 'Open Paint and', 'draw a horse'], instant: c, incompleteMs: 300 });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    for (let i = 0; i < 3; i++) h.mics[0].onChunk!(loud(0.5));
+    await tick(); await tick(); await tick();
+    expect(calls).toEqual([PAINT]);
+    h.mics[0].onChunk!(quiet(1)); await tick(); await tick(); await tick();   // "Open Paint and": unfinished, held
+    expect(h.agent.sent).toEqual([]);
+    await h.say();
+    await tick(); await tick();
+    expect(calls).toEqual([PAINT]);
+    expect(h.agent.sent).toEqual(['Paint is open. Draw a horse']);
+  });
+
+  describe('a compound request heard whole (no early decode)', () => {
+    it('"open paint and draw a horse": Paint is opened as an instant command and the rest goes to the agent with the note', async () => {
+      const { c, calls } = instant();
+      const h = hands({ transcripts: ['Open Paint and draw a horse.'], instant: c });
+      h.session.start();
+      await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+      await h.say(); await tick(); await tick();
+      expect(h.recognizer.transcribe).toHaveBeenCalledTimes(1);
+      expect(calls).toEqual([PAINT]);
+      expect(h.agent.sent).toEqual(['Paint is open. Draw a horse.']);
+    });
+    it('the same from the held hotkey and typed', async () => {
+      const { c, calls } = instant();
+      const r = rig({ transcripts: ['switch to Chrome, then open a new tab'], instant: c });
+      await r.speak(1); await tick(); await tick();
+      expect(calls).toEqual([['window', { action: 'focus', processName: 'chrome' }]]);
+      expect(r.agent.sent).toEqual(['Chrome is in front. Open a new tab']);
+      r.agent.settle({ ok: true, text: 'Done.' }); await tick(); await tick();
+      r.session.typed('go to youtube and search for cats'); await tick(); await tick();
+      expect(r.agent.sent[1]).toBe('youtube.com is open. Search for cats');
+    });
+    it('the open fails: the whole request goes to the agent, told so', async () => {
+      const c: ToolCaller = { async call() { return { ok: false, text: 'no such app' }; } };
+      const r = rig({ transcripts: ['open Paint and draw a horse'], instant: c });
+      await r.speak(1); await tick(); await tick();
+      expect(r.agent.sent).toEqual(["open Paint and draw a horse\n\n(Tried directly first; it didn't go through. Do it yourself.)"]);
+    });
+    it('--no-instant: the whole request goes to the agent', async () => {
+      const r = rig({ transcripts: ['open Paint and draw a horse'] });
+      await r.speak(1); await tick();
+      expect(r.agent.sent).toEqual(['open Paint and draw a horse']);
+    });
   });
 });

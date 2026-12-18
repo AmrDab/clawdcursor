@@ -5,7 +5,7 @@
  *
  * Held push-to-talk is not gated: the person pressed the key, so it was for realtime.
  */
-import { matchInstant, matchMedia } from './instant';
+import { hasNever, matchInstant, matchMedia, type InstantCommand } from './instant';
 import type { CardInfo, CardAnswer } from './link';
 
 const norm = (t: string): string => t.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, ' ').replace(/\s+/g, ' ').trim();
@@ -123,6 +123,67 @@ export function isInstruction(text: string, ctx: GateContext): boolean {
   if (IMPERATIVES.has(first) || QUESTIONS.has(first)) return true;
   if (ctx.followUp && words.length <= MAX_FOLLOW_WORDS && (FOLLOW.has(first) || IMPERATIVES.has(first))) return true;
   return false;
+}
+
+// ── speech while a request is running ──
+
+/** Fillers in front of a remark, without "and": here "and" is what makes it an addition. */
+const LEAD_IN = /^(?:(?:um+|uh+|uhm|erm|ok|okay|alright|so|well|great|hey) )+/;
+/** Starts of a remark that adds to the task under way ("and then save it", "also ...", "after that ..."): it waits its turn. */
+const ADD_ON = /^(?:and then|and also|and after that|and|then|also|plus|next|after that|afterwards|(?:when|once) (?:you are|you're|that is|that's|it is|it's) (?:done|finished))(?: |$)/;
+/** A change of mind in front of the new instruction ("no, open Notepad", "wait, actually ..."). */
+const CHANGE = /^(?:(?:no|nope|wait|hold on|actually|never mind|nevermind|scratch that|sorry|instead)(?: |$))+/;
+/** Words that point back at the task under way. Such an instruction needs that conversation, which a stop ends: it is queued. */
+const REFERS_BACK = /\b(?:it|it's|its|that|that's|this|them|those|these|again|too|same)\b/;
+/** Words that also start a great deal of talk between people ("look, ...", "tell me about it", "give me a second"): never enough to stop work. */
+const SOFT = new Set(['can', 'could', 'would', 'will', 'please', 'now', 'let', 'give', 'bring', 'put', 'get', 'look', 'tell', 'take', 'try', 'help', 'call']);
+export const MIN_INTERRUPT_WORDS = 2;
+
+/**
+ * What hands-free speech means while a request is running (the wake phrase and the stop words are handled before this):
+ *   - 'interrupt': a new instruction that stands on its own, two words or more, starting with a command verb ("open Notepad
+ *     instead", "no, search for flights to Rome"). The running request is stopped and this one runs.
+ *   - 'queue': an addition ("and then save it", "also ..."), an instruction about the task under way ("make it bigger"), a
+ *     question, or one that starts with a word people also say to each other ("can you ...", "look ...", "tell ..."). It runs
+ *     after the request that is running, as before. A media command is here too: it is pressed at once and the work goes on.
+ *   - 'ignore': anything else. Talk in the room neither stops the work nor waits in the queue.
+ * Stopping is the costly mistake (the work and its conversation are lost), so it asks for more than queueing does.
+ */
+export function whileRunning(text: string): 'interrupt' | 'queue' | 'ignore' {
+  if (matchMedia(text)) return 'queue';
+  const t = norm(text).replace(LEAD_IN, '');
+  const body = t.replace(ADD_ON, '');
+  const rest = body.replace(CHANGE, '');
+  if (!rest || !isInstruction(rest, { followUp: false })) return 'ignore';
+  if (body !== t || REFERS_BACK.test(rest)) return 'queue';
+  if (matchInstant(rest)) return 'interrupt';
+  const words = rest.replace(FILLER, '').split(' ');
+  return words.length >= MIN_INTERRUPT_WORDS && IMPERATIVES.has(words[0]) && !SOFT.has(words[0]) ? 'interrupt' : 'queue';
+}
+
+// ── a request that starts by opening an app ──
+
+/** The only commands that may run before the rest of the sentence: they open or show something and change nothing. */
+const LEAD_ACTIONS = new Set(['open_app', 'open_url', 'focus']);
+/** Where the first clause ends: "and", "then", "and then" (after a comma or not), or a comma or full stop with more after it. */
+const LEAD_CUT = /(?:[,;.!?]\s+|\s+)(?:and\s+then|and|then)\b[\s,]*|[,;.!?]\s+/i;
+const LEAD_FILLER = /^(?:(?:okay|ok|so|alright|well|great|now|hey|um+|uh+|uhm|erm)\b[\s,.!]+)+/i;
+
+/**
+ * "Open Paint and draw a horse": the open, switch-to or go-to command the request starts with, and what follows it ("draw a
+ * horse"; '' when nothing does). Null when it does not start with one, and when what follows is not an instruction of its own
+ * ("open Word and Excel") or is about sending, deleting or paying (instant.ts): the whole request then goes to the agent.
+ * `anyRest`: only the first clause is judged (to compare it with the one already run from the start of the sentence).
+ */
+export function leadOpen(text: string, anyRest = false): { cmd: InstantCommand; rest: string } | null {
+  const t = text.trim().replace(LEAD_FILLER, '');
+  const m = LEAD_CUT.exec(t);
+  if (!m) return null;
+  const cmd = matchInstant(t.slice(0, m.index));
+  if (!cmd || cmd.call.tool !== 'window' || !LEAD_ACTIONS.has(String(cmd.call.args.action))) return null;
+  const rest = t.slice(m.index + m[0].length).trim();
+  if (!anyRest && rest && (hasNever(rest) || !isInstruction(rest, { followUp: false }))) return null;
+  return { cmd, rest };
 }
 
 /** Words a sentence cannot end on: an article, a preposition that needs its object, a conjunction, a possessive, a filler. */

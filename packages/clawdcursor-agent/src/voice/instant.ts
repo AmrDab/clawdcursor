@@ -20,6 +20,10 @@ const NEVER = new Set([
   'transfer', 'format', 'install', 'uninstall', 'download', 'approve', 'accept', 'agree', 'checkout', 'subscribe',
   'enter', 'return', 'press', 'hit', 'click', 'password', 'login', 'sign', 'yes', 'ok', 'okay',
 ]);
+/** Does the text hold one of those words? */
+export function hasNever(text: string): boolean {
+  return text.toLowerCase().split(/[^a-z']+/).some(x => NEVER.has(x));
+}
 /** A second clause or a second step. */
 const JOINERS = new Set(['and', 'then', 'also', 'after', 'before', 'while', 'but', 'plus', 'so', 'because', 'if', 'when']);
 

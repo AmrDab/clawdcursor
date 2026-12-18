@@ -14,7 +14,7 @@ import { checkHotkey } from './hotkey-cmd';
 import { buildMenu, CLAUDE_ALIASES, modelText, type AgentAvail, type SpeechOption } from './menu';
 import type { RealtimeConfig } from './config';
 import type { HotkeyEvent } from './hotkey';
-import { describeAnswer, isInstruction, isLoneWord, matchCard, matchWake, seemsIncomplete, startsMedia, stripWake } from './gate';
+import { describeAnswer, isInstruction, isLoneWord, leadOpen, matchCard, matchWake, seemsIncomplete, startsMedia, stripWake, whileRunning } from './gate';
 import { matchInstant, matchMedia, type InstantCommand } from './instant';
 import type { CardInfo, Link, PillState } from './link';
 import { isCorrection, troubleOf, type RunRecord } from './learn';
@@ -60,16 +60,39 @@ export const UTTERANCE_END_MS = 900;
 export const MIN_UTTERANCE_SECONDS = 0.4;
 export const MAX_UTTERANCE_SECONDS = 30;
 const HF_PREROLL_SECONDS = 0.3;
+/**
+ * The start of a hands-free utterance is decoded before it ends, to act on it sooner: once it is this long, and once more at
+ * the second length when the first looked like the start of "open ...". While a request runs it is also decoded at the first
+ * pause this long (a third of the pause that ends an utterance), so that "stop" or "hey realtime" lands without the full wait.
+ */
+export const EARLY_SECONDS = [1.5, 2.5];
+export const EARLY_PAUSE_MS = 300;
+/** Speech that stops a running request with a new instruction must be at least this long and this loud (mean RMS of its loud chunks): more than it takes to be heard at all. */
+export const INTERRUPT_MIN_SECONDS = 0.5;
+export const INTERRUPT_RMS = 2 * SPEECH_RMS;
 const LEVEL_EVERY_MS = 100;
 const MAX_STEP_WORDS = 4;
 /** The note given to the agent about instant commands: the last few, and not longer than this. */
 const MAX_INSTANT_NOTES = 3;
 const MAX_INSTANT_CHARS = 400;
 
-/** "Stop." / "cancel" / "Cancel!" and nothing else: said alone, it aborts instead of being sent to the agent. */
-export function isStopWord(text: string): boolean {
-  return /^(stop|cancel)$/.test(text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').trim());
+/**
+ * "Stop." / "cancel" / "Cancel!" and nothing else: said alone, it aborts instead of being sent to the agent. While a request
+ * is running (`working`) so do "wait" and "hold on", any of them said twice or with "it", "that", "now" or "a second" ("stop
+ * it", "wait wait", "hold on a second"); with nothing running those are words like any other ("wait, ..." starts a sentence).
+ */
+export function isStopWord(text: string, working = false): boolean {
+  const t = text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim();
+  if (/^(stop|cancel)$/.test(t)) return true;
+  return working && /^(?:(?:stop|cancel|wait|hold on)(?: (?:it|that|this|everything|now|please|a (?:second|sec|minute|moment)))?(?: |$))+$/.test(t);
 }
+
+/** What is known about a hands-free utterance besides its text: what its early decode already did, and whether it was long and loud enough to interrupt. */
+interface Said { opened?: EarlyOpen; stopped?: boolean; barged?: boolean; sure?: boolean }
+/** An open, switch-to or go-to command run from the start of a sentence while the rest was still being said. */
+interface EarlyOpen { call: string; ok: Promise<boolean> }
+interface Queued { text: string; hf: boolean; opened?: EarlyOpen }
+type HeardCtx = { woke: boolean; addressed: boolean; said?: Said };
 
 /** What the pill's right-click menu changes and reads outside the session (run.ts). */
 export interface MenuDeps {
@@ -183,8 +206,9 @@ export class VoiceSession {
   private decoding: Promise<unknown> = Promise.resolve();   // one decode at a time, across recordings
   private chain: Promise<void> = Promise.resolve();   // transcriptions, one after another
   /** Requests waiting for the one running. `hf`: said hands-free (a tap to dormant drops those); held-hotkey and typed ones are deliberate and stay. */
-  private queue: { text: string; hf: boolean }[] = [];
+  private queue: Queued[] = [];
   private running = false;
+  private aborting = false;                           // the running request has been told to stop and has not ended yet
   private closed = false;
   private saved = 0;
   private instantLog: string[] = [];                 // what instant commands did since the agent's last turn
@@ -208,7 +232,7 @@ export class VoiceSession {
   private resumeNeeded = false;                    // the pill's Stop is still in force: the next request gives control back first
   private resuming: Promise<boolean> | null = null;
   /** A short hands-free request held back for the rest of the sentence (see holdShort). */
-  private joining: { text: string; endedAt?: number; timer: ReturnType<typeof setTimeout>; since: number; ctx?: { woke: boolean; addressed: boolean } } | null = null;
+  private joining: { text: string; endedAt?: number; timer: ReturnType<typeof setTimeout>; since: number; ctx?: HeardCtx; said?: Said } | null = null;
   /** The last agent run, for a correction that comes after it; and the troubled run waiting for its review, and the review under way. */
   private lastRun: { rec: RunRecord; doneAt: number; settled: boolean } | null = null;
   private reviewDue: { rec: RunRecord; doneAt: number; settled: boolean }[] = [];
@@ -219,6 +243,7 @@ export class VoiceSession {
   private lastLevelAt = 0;
   private hf: Utterance = freshUtterance();
   private hfDecoding = 0;
+  private earlyBusy = false;                          // one early decode at a time
 
   // what the menu shows and changes
   private agentKind: 'claude' | 'codex';
@@ -393,6 +418,30 @@ export class VoiceSession {
     this.feedUtterance(this.dz, c, () => this.endDormant());
     if (!was && this.dz.speaking) { this.dzAfterQuiet = this.dzQuiet >= WAKE_QUIET_MS / 1000 * SAMPLE_RATE; this.dzQuiet = 0; }
     else if (!this.dz.speaking) this.dzQuiet += c.length;
+    this.earlyWake(this.dz);
+  }
+
+  /**
+   * Dormant while a request runs: "hey realtime" is said to stop it, so the start of the utterance is checked at its first short
+   * pause (or 2 s in), not only once it has ended. Under the same guards as the wake check, and once per utterance. The check at
+   * the end of the utterance still runs: it wakes realtime and reads what followed the phrase.
+   */
+  private earlyWake(h: Utterance): void {
+    if (!h.speaking || h.paused || this.earlyBusy || !this.working() || this.card || !this.dzAfterQuiet || this.clock() - this.lastWakeDecodeAt < WAKE_MIN_GAP_MS) return;
+    const paused = h.silent >= EARLY_PAUSE_MS / 1000 * SAMPLE_RATE && h.samples - h.silent >= MIN_UTTERANCE_SECONDS * SAMPLE_RATE;
+    if (!paused && h.samples < WAKE_HEAD_SECONDS * SAMPLE_RATE) return;
+    h.paused = true;
+    this.decodeEarly(joined(h, WAKE_HEAD_SECONDS * SAMPLE_RATE), t => {
+      if (this.state === 'dormant' && !this.card && matchWake(t).woke) this.barge();
+    });
+  }
+
+  /** Decode the start of an utterance that is still being said, in turn with the other decodes; `then` gets the text unless realtime has closed. */
+  private decodeEarly(audio: Float32Array, then: (text: string) => void): void {
+    this.earlyBusy = true;
+    const p = this.decoding.then(() => this.d.recognizer.transcribe(audio));
+    this.decoding = p.catch(() => undefined);
+    p.then(t => { if (!this.closed) then(t.trim()); }, () => undefined).finally(() => { this.earlyBusy = false; });
   }
 
   /** An utterance heard while dormant: its first 2 s are decoded; only if that starts with the phrase is the rest looked at. Nothing is kept or logged unless CLAWD_WAKE_TRACE is on. */
@@ -424,6 +473,7 @@ export class VoiceSession {
       trace(m.woke ? 'woke' : 'not the phrase');
       if (!m.woke || this.closed || this.state !== 'dormant') return;
       this.wakeUp();
+      this.barge();   // said while a request runs, the phrase stops it; what followed it is the new request
       // "Hey realtime, open Paint": the rest is the request. After a phrase said without the calling word, only a clear instruction is.
       if (m.rest && (m.called || isInstruction(m.rest, { followUp: false }))) {
         this.d.out(`You: ${m.rest}`);
@@ -524,15 +574,20 @@ export class VoiceSession {
   }
 
   /** What was heard, from the held hotkey ('ptt': meant for realtime) or hands-free ('hf': only if the gate says it is). */
-  private dispatch(heard: string, source: 'ptt' | 'hf', endedAt?: number, typed = false): void {
+  private dispatch(heard: string, source: 'ptt' | 'hf', endedAt?: number, typed = false, said?: Said): void {
     if (this.closed) return;
     const woke = stripWake(heard);
     const text = woke.text;
     if (woke.woke && source === 'hf' && this.state === 'dormant') this.wakeUp();
     // Decoded after listening ended (a tap to dormant, the idle time): said before that, so not a request now.
     if (source === 'hf' && this.state !== 'listening') return;
-    if (!text) { if (woke.woke) this.thread?.add('ack', 'Listening.'); this.showPill(); return; }
-    if (isStopWord(text)) { this.abortAll('Stopped.'); return; }
+    // "Hey realtime" said while a request runs stops it: what follows the phrase is the new request, and the phrase alone means
+    // stop and listen. Not with a question open: there the phrase comes before the answer ("hey realtime, yes").
+    const barged = woke.woke && source === 'hf' && !this.card && (this.barge() || !!said?.barged);
+    if (!text) { if (woke.woke) this.thread?.add('ack', 'Listening.'); if (barged) this.addressed = true; this.showPill(); return; }
+    if (said?.stopped && isStopWord(text, true)) return;   // its early decode already stopped the work
+    // The wider stop words ("wait", "hold on") only while something runs, and never from the room at a card that woke realtime.
+    if (isStopWord(text, this.running && !(source === 'hf' && this.cardFromDormant && !woke.woke))) { this.abortAll('Stopped.'); return; }
     if (this.card) {
       // A card that woke a dormant realtime is not an invitation to anything said in the room: a spoken hands-free answer counts
       // only after the wake phrase ("hey realtime, yes"). Held-key and typed answers always count.
@@ -546,52 +601,71 @@ export class VoiceSession {
     }
     // A lone filler, "okay", "and" or "yes" (the start of a sentence, or said to oneself) is never a request, follow-up or not. Keep listening, still addressed if it was.
     if (source === 'hf' && isLoneWord(text)) { this.showPill(); return; }
-    if (source === 'hf' && this.joining) { this.joinHeld(text, endedAt); return; }
+    if (source === 'hf' && this.joining) { this.joinHeld(text, endedAt, said); return; }
     const addressed = source === 'hf' && this.addressed;
     if (source === 'hf') this.addressed = false;   // for this one utterance only
-    if (source === 'hf' && this.holdIncomplete(text, endedAt, { woke: woke.woke, addressed })) return;
-    this.finish(text, source, endedAt, { woke: woke.woke, addressed }, true);
+    const ctx: HeardCtx = { woke: woke.woke, addressed, said: addressed ? { ...said, sure: true } : said };
+    if (source === 'hf' && this.holdIncomplete(text, endedAt, ctx)) return;
+    this.finish(text, source, endedAt, ctx, true);
+  }
+
+  /** A request is running and has not been told to stop. */
+  private working(): boolean { return this.running && !this.aborting; }
+
+  /** Speech interrupts the running request: it is killed and the queue dropped, as "stop" does. False when nothing was running. */
+  private barge(): boolean {
+    if (!this.working()) return false;
+    this.abortAll('Stopped.');
+    return true;
   }
 
   /** The rest of the path for a transcript: the gate (not for realtime: dormant), the short hold, then the agent. */
-  private finish(text: string, source: 'ptt' | 'hf', endedAt: number | undefined, ctx: { woke: boolean; addressed: boolean }, mayHold: boolean): void {
-    if (source === 'hf' && !ctx.woke && !ctx.addressed && !isInstruction(text, { followUp: !this.running && this.clock() - this.lastDoneAt < (this.d.followMs ?? FOLLOW_MS) })) {
-      this.goDormant("that was not for me");
-      return;
+  private finish(text: string, source: 'ptt' | 'hf', endedAt: number | undefined, ctx: HeardCtx, mayHold: boolean): void {
+    if (source === 'hf' && !ctx.woke && !ctx.addressed) {
+      // While a request runs, what is not an instruction is the room talking: it neither stops the work nor waits in the queue,
+      // and realtime keeps listening (the person may still say "stop").
+      if (this.working()) { if (whileRunning(text) === 'ignore') { this.d.out('(not an instruction: ignored while working)'); this.showPill(); return; } }
+      else if (!isInstruction(text, { followUp: !this.running && this.clock() - this.lastDoneAt < (this.d.followMs ?? FOLLOW_MS) })) {
+        this.goDormant("that was not for me");
+        return;
+      }
     }
-    if (mayHold && source === 'hf' && this.holdShort(text, endedAt)) return;
-    this.sendHeard(text, source, endedAt);
+    if (mayHold && source === 'hf' && this.holdShort(text, endedAt, ctx.said)) return;
+    this.sendHeard(text, source, endedAt, ctx.said);
   }
 
-  private sendHeard(text: string, source: 'ptt' | 'hf', endedAt?: number): void {
+  private sendHeard(text: string, source: 'ptt' | 'hf', endedAt?: number, said?: Said): void {
+    // Said hands-free while a request runs: a new instruction that stands on its own stops it and runs instead (gate.ts
+    // whileRunning), when it was long and loud enough or said right after a tap or the wake phrase. Anything else waits its turn.
+    if (source === 'hf' && said?.sure && this.working() && whileRunning(text) === 'interrupt') this.barge();
     // A hands-free request has no key release to stamp: what the person did with the mouse and keys up to the end of what
     // they said is theirs, and must not make the agent's first act wait or be refused as user activity (core/handoff.ts).
     if (source === 'hf' && endedAt !== undefined) this.d.handoff?.stamp(endedAt);
     this.thread?.add('you', `You: ${text}`);
-    this.submit(text, source === 'hf');
+    this.submit(text, source === 'hf', said?.opened);
   }
 
   /**
    * A few words said hands-free may be half a sentence ("Can I call you ... something else?"): they wait JOIN_MS for more.
    * Not held: an instant or media command, which is complete as it is. Whatever is said next is joined to them and sent as one request.
    */
-  private holdShort(text: string, endedAt?: number): boolean {
+  private holdShort(text: string, endedAt?: number, said?: Said): boolean {
     const ms = this.d.joinMs ?? JOIN_MS;
     if (ms <= 0 || text.split(/\s+/).length > JOIN_WORDS) return false;
     if ((this.d.instant && matchInstant(text)) || (this.d.media && matchMedia(text))) return false;
-    this.hold(text, endedAt, ms);
+    this.hold(text, endedAt, ms, undefined, said);
     return true;
   }
 
   /** Hands-free text that stops mid-sentence waits INCOMPLETE_MS before the gate has seen it; the gate then judges it with what it was said with (a wake, a tap). */
-  private holdIncomplete(text: string, endedAt: number | undefined, ctx: { woke: boolean; addressed: boolean }): boolean {
+  private holdIncomplete(text: string, endedAt: number | undefined, ctx: HeardCtx): boolean {
     const ms = this.d.incompleteMs ?? INCOMPLETE_MS;
     if (ms <= 0 || !seemsIncomplete(text)) return false;
     this.hold(text, endedAt, ms, ctx);
     return true;
   }
 
-  private hold(text: string, endedAt: number | undefined, ms: number, ctx?: { woke: boolean; addressed: boolean }): void {
+  private hold(text: string, endedAt: number | undefined, ms: number, ctx?: HeardCtx, said: Said | undefined = ctx?.said): void {
     const since = this.clock();
     const fire = (): void => {
       const h = this.joining;
@@ -599,52 +673,54 @@ export class VoiceSession {
       // Speech has started (or is being decoded): it joins this one when it arrives, so wait for it (up to a limit).
       if ((this.hf.speaking || this.hfDecoding > 0) && this.clock() - h.since < 8000) { h.timer = setTimeout(fire, 100); h.timer.unref?.(); return; }
       this.joining = null;
-      if (ctx) this.finish(h.text, 'hf', h.endedAt, ctx, false); else this.sendHeard(h.text, 'hf', h.endedAt);
+      if (ctx) this.finish(h.text, 'hf', h.endedAt, ctx, false); else this.sendHeard(h.text, 'hf', h.endedAt, h.said);
     };
     const timer = setTimeout(fire, ms);
     timer.unref?.();
-    this.joining = { text, endedAt, timer, since, ctx };
+    this.joining = { text, endedAt, timer, since, ctx, said };
     this.showPill();
   }
 
-  private joinHeld(more: string, endedAt?: number): void {
+  private joinHeld(more: string, endedAt?: number, said?: Said): void {
     const h = this.joining!;
     clearTimeout(h.timer); this.joining = null;
     const lower = /^I\b/.test(more) ? more : more.replace(/^[A-Z]/, c => c.toLowerCase());
     const text = `${h.text.replace(/[\s.,;:!?]+$/, '')} ${lower}`;
+    // What is known of the two halves: the first one's early open, and either one long and loud enough to interrupt.
+    const both: Said | undefined = h.said || said ? { opened: h.said?.opened, sure: h.said?.sure || said?.sure } : undefined;
     // A short hold had already passed the gate: what it joins is for realtime too. Still unfinished, either kind waits again.
-    const ctx = h.ctx ?? { woke: false, addressed: true };
+    const ctx: HeardCtx = { ...(h.ctx ?? { woke: false, addressed: true }), said: both };
     if (this.holdIncomplete(text, endedAt ?? h.endedAt, ctx)) return;
-    if (!h.ctx) { this.sendHeard(text, 'hf', endedAt ?? h.endedAt); return; }
-    this.finish(text, 'hf', endedAt ?? h.endedAt, h.ctx, true);
+    if (!h.ctx) { this.sendHeard(text, 'hf', endedAt ?? h.endedAt, both); return; }
+    this.finish(text, 'hf', endedAt ?? h.endedAt, ctx, true);
   }
 
-  private submit(text: string, hf = false): void {
+  private submit(text: string, hf = false, opened?: EarlyOpen): void {
     this.noteCorrection(text);
     if (this.resumeNeeded && this.d.stopInForce && !this.d.stopInForce()) this.resumeNeeded = false;   // lifted by someone else already
-    if (!this.resumeNeeded || !this.d.resume) { this.submitNow(text, hf); return; }
+    if (!this.resumeNeeded || !this.d.resume) { this.submitNow(text, hf, opened); return; }
     // The stop halts every clawdcursor process, other agents included, so it is lifted only now that the person asks for something.
     this.resuming ??= this.d.resume().then(ok => ok, () => false).then(ok => ok || !(this.d.stopInForce?.() ?? true)).then(ok => { if (ok) this.resumeNeeded = false; this.resuming = null; return ok; });
     void this.resuming.then(ok => {
       if (this.closed) return;
-      if (ok) this.submitNow(text, hf);
+      if (ok) this.submitNow(text, hf, opened);
       else { this.d.out('Could not give control back; run `clawdcursor resume`.'); this.thread?.add('ack', 'Could not give control back.'); this.showPill(); }
     });
   }
 
-  private submitNow(text: string, hf = false): void {
+  private submitNow(text: string, hf = false, opened?: EarlyOpen): void {
     const media = this.d.media ? matchMedia(text) : null;
     if (media) {
-      void this.runMedia(media).then(why => { if (why !== null && !this.closed) this.enqueue(`${text}\n\n${TRIED_DIRECTLY}`, hf); });
+      void this.runMedia(media).then(why => { if (why !== null && !this.closed) this.enqueue({ text: `${text}\n\n${TRIED_DIRECTLY}`, hf }); });
       return;
     }
-    this.enqueue(text, hf);
+    this.enqueue({ text, hf, opened });
   }
 
-  private enqueue(text: string, hf = false): void {
+  private enqueue(req: Queued): void {
     this.dropReview();   // a new request always goes first
-    if (this.running) { this.queue.push({ text, hf }); this.d.out('queued'); return; }
-    void this.run(text);
+    if (this.running) { this.queue.push(req); if (!this.aborting) this.d.out('queued'); return; }   // behind a request told to stop, it is next, not "queued"
+    void this.run(req);
   }
 
   /** Not queued and not an agent turn: the key is pressed now (the release was already stamped as the person's own input). */
@@ -665,21 +741,23 @@ export class VoiceSession {
     return why;
   }
 
-  private async run(first: string): Promise<void> {
+  private async run(first: Queued): Promise<void> {
     this.running = true;
     this.step = null;
     this.showPill();
-    let next: string | undefined = first;
-    while (next !== undefined && !this.closed) {
+    let req: Queued | undefined = first;
+    while (req !== undefined && !this.closed) {
+      this.aborting = false;   // the request that was told to stop has ended
+      const next = req.text;
       const submitted = this.clock();
       const epoch = this.stopEpoch;
-      const direct = await this.tryInstant(next);
+      const direct = await this.tryInstant(req);
       if (this.stopEpoch !== epoch) {   // Stop came while the instant command was working: the request is over, not handed to the agent
         this.thread?.add('ack', 'Stopped.');
-        next = this.queue.shift()?.text;
+        req = this.queue.shift();
         continue;
       }
-      if (direct === 'done') { this.lastRun = null; next = this.queue.shift()?.text; continue; }
+      if (direct === 'done') { this.lastRun = null; req = this.queue.shift(); continue; }
       this.thread?.add('ack', 'On it.');
       this.d.certainty?.reset();
       const asked = next;
@@ -703,9 +781,9 @@ export class VoiceSession {
       this.lastDoneAt = this.clock();
       this.noteRun(asked, this.clock() - submitted, reply, tooLong);
       if (!reply.stopped && startsMedia(asked)) this.goDormant('media is playing');
-      next = this.queue.shift()?.text;
+      req = this.queue.shift();
     }
-    this.running = false;
+    this.running = false; this.aborting = false;
     this.startReview();
     // A request from the held hotkey leaves hands-free as it was (dormant, when the wake word is on); one in hands-free
     // keeps listening for a follow-up, then goes dormant when the idle time is up.
@@ -776,7 +854,7 @@ export class VoiceSession {
    * would pass for the person's words. The agent can read the window itself, through the tools, where core marks it untrusted.
    */
   private noteInstant(done: string): void {
-    this.instantLog.push(done.replace(/\.$/, '').replace(/^./, c => c.toLowerCase()));
+    this.instantLog.push(noted(done));
     if (this.instantLog.length > MAX_INSTANT_NOTES) this.instantLog.shift();
   }
 
@@ -788,10 +866,37 @@ export class VoiceSession {
     return `${line}\n\n${text}`;
   }
 
-  /** 'done' when an instant command handled the request; otherwise the text for the agent (changed after a refusal), or null. */
-  private async tryInstant(text: string): Promise<'done' | string | null> {
-    const cmd = this.d.instant ? matchInstant(text) : null;
-    if (!cmd || !this.d.instant) return null;
+  /**
+   * 'done' when instant commands handled the request; otherwise the text for the agent (changed after a refusal, or with its
+   * first clause done), or null for the request as it is. A request that starts by opening an app ("open Paint and draw a
+   * horse") has that clause run here and the rest sent on with a note that it is open; one whose first clause was run while
+   * it was still being said (openEarly) is only compared with it, and never opens anything more.
+   */
+  private async tryInstant(req: Queued): Promise<'done' | string | null> {
+    const text = req.text;
+    const rest = (lead: { cmd: InstantCommand; rest: string }): 'done' | string => lead.rest ? `${openNote(lead.cmd)} ${lead.rest.replace(/^./, c => c.toUpperCase())}` : 'done';
+    if (req.opened) {
+      const ok = await req.opened.ok;
+      const whole = matchInstant(text);   // "Open Paint." and nothing after it
+      const lead = whole ? { cmd: whole, rest: '' } : leadOpen(text, true);
+      // Heard differently in the end: the whole request goes to the agent, which is told what was opened (withInstantContext).
+      if (!lead || JSON.stringify(lead.cmd.call) !== req.opened.call) return null;
+      if (!ok) return `${text}\n\n${TRIED_DIRECTLY}`;
+      const at = this.instantLog.lastIndexOf(noted(lead.cmd.done));
+      if (at >= 0) this.instantLog.splice(at, 1);   // the note in front of the rest says it
+      return rest(lead);
+    }
+    if (!this.d.instant) return null;
+    const cmd = matchInstant(text);
+    if (cmd) return await this.doInstant(cmd) ? 'done' : `${text}\n\n${TRIED_DIRECTLY}`;
+    const lead = leadOpen(text);
+    if (!lead) return null;
+    return await this.doInstant(lead.cmd, false) ? rest(lead) : `${text}\n\n${TRIED_DIRECTLY}`;
+  }
+
+  /** Run one instant command and say how it went. True when it was done (`note`: kept for the agent's next turn). */
+  private async doInstant(cmd: InstantCommand, note = true): Promise<boolean> {
+    if (!this.d.instant) return false;
     const started = this.clock();
     this.d.certainty?.reset();
     let r = await runInstant(cmd, this.d.instant);
@@ -801,11 +906,11 @@ export class VoiceSession {
       await new Promise<void>(res => { const t = setTimeout(res, this.d.instantRetryMs ?? INSTANT_RETRY_MS); t.unref?.(); });
       if (!this.closed && !this.recording && !this.armed) r = await runInstant(cmd, this.d.instant);
     }
-    if (this.closed) return 'done';
-    if (r.ok) { this.noteInstant(cmd.done); this.d.out(`Done in ${seconds(this.clock() - started)} (instant${this.sure() ? `, ${this.sure()}` : ''}): ${r.text}`); this.thread?.add('instant', r.text); this.lastDoneAt = this.clock(); return 'done'; }
+    if (this.closed) return true;
+    if (r.ok) { if (note) this.noteInstant(cmd.done); this.d.out(`Done in ${seconds(this.clock() - started)} (instant${this.sure() ? `, ${this.sure()}` : ''}): ${r.text}`); this.thread?.add('instant', r.text); this.lastDoneAt = this.clock(); return true; }
     const why = lastLine(r.text);
     this.d.out(`Instant command failed (${why}); passing it to the agent.`);
-    return `${text}\n\n${TRIED_DIRECTLY}`;
+    return false;
   }
 
   /** What the bridge's record of the steps says (certainty.ts), not the agent's words: '' when nothing was done. */
@@ -834,7 +939,7 @@ export class VoiceSession {
     this.queue = [];
     if (this.joining) { clearTimeout(this.joining.timer); this.joining = null; }
     this.endCard();
-    if (this.running) this.d.agent.abort();
+    if (this.working()) { this.aborting = true; this.d.agent.abort(); }
     this.d.out(had ? message : 'Nothing is running.');
   }
 
@@ -1023,10 +1128,49 @@ export class VoiceSession {
   private resetHf(): void { this.hf = freshUtterance(); }
 
   /** Hands-free listening: cut the audio into utterances at pauses (an energy threshold), and decode each. */
-  private hfFeed(c: Float32Array): void { this.feedUtterance(this.hf, c, () => this.endUtterance()); }
+  private hfFeed(c: Float32Array): void { this.feedUtterance(this.hf, c, () => this.endUtterance()); this.early(this.hf); }
+
+  /** An app named at the start of a sentence may be opened before the sentence ends: instant commands are on, nothing runs or waits, and control is not stopped. */
+  private canOpenEarly(): boolean { return !!this.d.instant && !this.running && !this.queue.length && !this.joining && !this.card && !this.resumeNeeded; }
+
+  /**
+   * Decode the start of the utterance being said (EARLY_SECONDS, EARLY_PAUSE_MS), when that can change anything: a request is
+   * running (the wake phrase or a stop word stops it now) or an app could be opened. Never while another transcription is under
+   * way or waiting (the full decode comes first), with a question open, or on a computer too slow for the wake word.
+   */
+  private early(h: Utterance): void {
+    if (!h.speaking || this.earlyBusy || this.hfDecoding > 0 || this.inflight > 0 || this.card || this.wakeOff) return;
+    const working = this.working();
+    if (!working && !this.canOpenEarly()) return;
+    const atMark = h.tries < EARLY_SECONDS.length && h.samples >= EARLY_SECONDS[h.tries] * SAMPLE_RATE;
+    const atPause = working && !h.paused && h.silent >= EARLY_PAUSE_MS / 1000 * SAMPLE_RATE && h.samples - h.silent >= MIN_UTTERANCE_SECONDS * SAMPLE_RATE;
+    if (!atMark && !atPause) return;
+    if (atMark) h.tries++; else h.paused = true;
+    this.decodeEarly(joined(h, h.samples), text => {
+      if (this.state !== 'listening' || (this.hf !== h && !h.ended) || this.card || !text) return;   // the utterance was dropped meanwhile
+      const woke = stripWake(text);
+      if (this.working()) {
+        if (woke.woke) { h.said.barged = true; this.barge(); }
+        else if (isStopWord(text, true)) { h.said.stopped = true; this.abortAll('Stopped.'); }
+        if (atMark) h.tries = EARLY_SECONDS.length;   // the phrase is at the start or it is not there
+        return;
+      }
+      const lead = h.said.opened || !this.canOpenEarly() ? null : leadOpen(woke.text.replace(/[\s.,;:!?…]+$/, ''));
+      if (lead) h.said.opened = this.openEarly(lead.cmd);
+      // A second look only at what may still become "open <app> and ...".
+      if (lead || !/^(?:open|launch|start|switch|focus|bring|go)\b/i.test(woke.text.replace(/^(?:(?:okay|ok|so|alright|well|now|hey|um+|uh+|please|(?:can|could|would|will) you)\b[\s,.!]+)+/i, ''))) h.tries = EARLY_SECONDS.length;
+    });
+  }
+
+  /** Run the open command heard at the start of a sentence now. What the person did up to this moment is their own input, as at the end of a request. */
+  private openEarly(cmd: InstantCommand): EarlyOpen {
+    this.d.handoff?.stamp(this.clock());
+    return { call: JSON.stringify(cmd.call), ok: this.doInstant(cmd).catch(() => false) };
+  }
 
   private feedUtterance(h: Utterance, c: Float32Array, end: () => void): void {
-    const loud = rms(c) >= SPEECH_RMS;
+    const level = rms(c);
+    const loud = level >= SPEECH_RMS;
     if (!h.speaking) {
       if (!loud) {
         h.pre.push(c); h.preSamples += c.length;
@@ -1038,17 +1182,18 @@ export class VoiceSession {
     }
     h.chunks.push(c); h.samples += c.length;
     h.silent = loud ? 0 : h.silent + c.length;
+    if (loud) { h.loud += c.length; h.power += level * c.length; }
     if (h.silent >= (UTTERANCE_END_MS / 1000) * SAMPLE_RATE || h.samples >= MAX_UTTERANCE_SECONDS * SAMPLE_RATE) end();
   }
 
   private endUtterance(): void {
     const h = this.hf;
-    const audio = new Float32Array(h.samples);
-    let at = 0;
-    for (const c of h.chunks) { audio.set(c, at); at += c.length; }
+    const audio = joined(h, h.samples);
     const spoken = h.samples - h.silent;
     this.resetHf();
     if (spoken < MIN_UTTERANCE_SECONDS * SAMPLE_RATE) return;
+    h.ended = true;
+    h.said.sure = h.loud >= INTERRUPT_MIN_SECONDS * SAMPLE_RATE && h.power / h.loud >= INTERRUPT_RMS;
     this.hfDecoding++;
     this.showPill();
     const started = this.clock();
@@ -1057,7 +1202,7 @@ export class VoiceSession {
     this.decoding = p.catch(() => undefined);
     p.then(text => {
       const t = text.trim();
-      if (t && !this.closed) { this.d.out(`You: ${t}  (${seconds(this.clock() - started)})`); this.dispatch(t, 'hf', ended); }
+      if (t && !this.closed) { this.d.out(`You: ${t}  (${seconds(this.clock() - started)})`); this.dispatch(t, 'hf', ended, false, h.said); }
     }, (e: Error) => this.d.out(`Could not transcribe: ${e.message}`)).finally(() => { this.hfDecoding--; this.showPill(); });
   }
 
@@ -1107,7 +1252,7 @@ export class VoiceSession {
     const wasRunning = this.running;
     this.stopEpoch++;
     this.queue = [];
-    if (this.running) this.d.agent.abort();
+    if (this.working()) { this.aborting = true; this.d.agent.abort(); }
     if (this.card) { this.endCard(); if (this.cardForced) { this.cardForced = false; this.state = 'idle'; this.closeMic(); } }
     const wakes = this.wakes();
     if (this.state !== 'idle') {
@@ -1361,8 +1506,32 @@ export class VoiceSession {
 const TRIED_DIRECTLY = "(Tried directly first; it didn't go through. Do it yourself.)";
 
 /** Audio being cut into one utterance at a pause (feedUtterance). */
-interface Utterance { pre: Float32Array[]; preSamples: number; chunks: Float32Array[]; samples: number; speaking: boolean; silent: number }
-const freshUtterance = (): Utterance => ({ pre: [], preSamples: 0, chunks: [], samples: 0, speaking: false, silent: 0 });
+interface Utterance {
+  pre: Float32Array[]; preSamples: number; chunks: Float32Array[]; samples: number; speaking: boolean; silent: number;
+  /** Its loud chunks: how many samples, and their RMS summed over those samples (the mean level is power / loud). */
+  loud: number; power: number;
+  /** Early decodes: how many of EARLY_SECONDS are used, whether the one at a pause is, and what they did. `ended`: cut and sent to be decoded whole. */
+  tries: number; paused: boolean; ended: boolean; said: Said;
+}
+const freshUtterance = (): Utterance => ({ pre: [], preSamples: 0, chunks: [], samples: 0, speaking: false, silent: 0, loud: 0, power: 0, tries: 0, paused: false, ended: false, said: {} });
+
+/** The first `max` samples of an utterance as one array. */
+function joined(h: Utterance, max: number): Float32Array {
+  const n = Math.min(h.samples, max);
+  const audio = new Float32Array(n);
+  let at = 0;
+  for (const c of h.chunks) { if (at >= n) break; const part = c.length > n - at ? c.subarray(0, n - at) : c; audio.set(part, at); at += part.length; }
+  return audio;
+}
+
+/** An instant command's "Opened Paint." as it is kept for the agent: "opened Paint". */
+const noted = (done: string): string => done.replace(/\.$/, '').replace(/^./, c => c.toLowerCase());
+
+/** What the agent is told in front of the rest of "open Paint and draw a horse": "Paint is open." From the matcher's own words, never from a tool result. */
+function openNote(cmd: InstantCommand): string {
+  const name = cmd.done.replace(/^(?:Opened|Switched to) /, '').replace(/\.$/, '');
+  return cmd.call.args.action === 'focus' ? `${name} is in front.` : `${name} is open.`;
+}
 
 function rms(c: Float32Array): number {
   let sum = 0;
