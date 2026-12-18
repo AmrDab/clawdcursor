@@ -1595,11 +1595,13 @@ describe('an agent turn that never ends', () => {
     expect(r.agent.sent).toEqual(['write a long report', 'draw a cat']);
   });
   it('a turn that ends in time is untouched', async () => {
-    const r = rig({ transcripts: ['write a poem'], turnMaxMs: 80 } as never);
+    const r = rig({ transcripts: ['write a poem'], turnMaxMs: 300 } as never);
     r.session.start();
     await r.speak(1);
+    // Settled once it was sent: a settle before the send reaches no request (seen on a loaded machine), and the limit then fires.
+    await vi.waitFor(() => expect(r.agent.sent).toEqual(['write a poem']), { timeout: 2000, interval: 2 });
     r.agent.settle({ ok: true, text: 'Wrote it.' });
-    await new Promise(res => setTimeout(res, 150));
+    await new Promise(res => setTimeout(res, 500));   // past the limit: it was cleared
     expect(r.agent.aborted).toBe(0);
     expect(r.lines.some(l => /took too long/.test(l))).toBe(false);
   });
