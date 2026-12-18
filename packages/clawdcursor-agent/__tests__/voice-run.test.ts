@@ -361,7 +361,7 @@ describe('clawdcursor realtime', () => {
       stop();
       const res = await done;
       expect(res.exitCode).toBe(0);
-      expect(r.lines.filter(l => l === 'Stopped. Goodbye.')).toHaveLength(1);
+      expect(r.lines.filter(l => l === 'Stopped (clawdcursor stop). Goodbye.')).toHaveLength(1);
       expect(r.events).toEqual(expect.arrayContaining(['hook stop', 'agent closed', 'bridge closed']));
       expect(r.closed.bridge).toBe(1);
       r.cleanup();
@@ -377,13 +377,13 @@ describe('clawdcursor realtime', () => {
       on('pill');
       await vi.waitFor(() => expect(r.lines.some(l => /^Stopped\. (Say 'hey realtime' or tap|Tap) Ctrl\+Win\.$/.test(l))).toBe(true));
       expect(resume).not.toHaveBeenCalled();           // other agents stay stopped too
-      expect(r.lines).not.toContain('Stopped. Goodbye.');
+      expect(r.lines.some(l => l.endsWith('Goodbye.'))).toBe(false);
       expect(r.closed.bridge).toBe(0);
       expect(r.events).not.toContain('hook stop');
       on('cli');                                       // `clawdcursor stop` ends it
       const res = await done;
       expect(res.exitCode).toBe(0);
-      expect(r.lines.filter(l => l === 'Stopped. Goodbye.')).toHaveLength(1);
+      expect(r.lines.filter(l => l === 'Stopped (clawdcursor stop). Goodbye.')).toHaveLength(1);
       expect(r.closed.bridge).toBe(1);
       r.cleanup();
     });

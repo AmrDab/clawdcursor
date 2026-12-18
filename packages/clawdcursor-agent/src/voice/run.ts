@@ -240,10 +240,11 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
     void closeServer().then(() => finish(1));
   };
   let stopTyping: (() => void) | null = null;
-  const stoppedByPerson = () => {
+  /** `why`: what ended it, printed so that an end nobody expected can be traced to its cause. */
+  const stoppedByPerson = (why: string) => {
     if (stopping) return;
     stopping = true;
-    out('Stopped. Goodbye.');
+    out(`Stopped (${why}). Goodbye.`);
     session?.shutdown();
     void closeServer().then(() => finish(0));
   };
@@ -361,7 +362,7 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
       return true;
     },
     save(patch) { try { writeRealtimeConfig(ctx.dataDir, { ...readRealtimeConfig(ctx.dataDir), ...patch }); } catch (e) { out(`Could not save the setting: ${(e as Error).message}`); } },
-    quit: () => stoppedByPerson(),
+    quit: () => stoppedByPerson('Quit realtime on the pill menu'),
     speech: {
       get current() { return speechId; },
       busy: () => autoBusy,
@@ -395,7 +396,7 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
     };
     const addonVersion = (() => { try { return (JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8')) as { version?: string }).version ?? 'unknown'; } catch { return 'unknown'; } })();
     const report = () => sendReport(ctx.dataDir, { clawdcursor: ctx.coreVersion, addon: addonVersion, agent: wanted.agent, model: wanted.model, speech: speechId, wake: readRealtimeConfig(ctx.dataDir).wake !== false });
-    session = new VoiceSession({ quit: () => stoppedByPerson(), learn, report, hook: native.hook, newMic: native.newMic, mics: native.mics, menu, platform: setup.platform, recognizer, agent: lazyAgent, out, saveAudio: opts.saveAudio,
+    session = new VoiceSession({ quit: () => stoppedByPerson('typed exit or quit'), learn, report, hook: native.hook, newMic: native.newMic, mics: native.mics, menu, platform: setup.platform, recognizer, agent: lazyAgent, out, saveAudio: opts.saveAudio,
       instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId), link: deferredLink(serverP.then(b => b.link)), wakeCheck, startDormant: !!wakeCheck && wakeWanted, wakeTrace: wakeTraceWriter(ctx.dataDir, process.env), resume: () => d.resume(ctx), stopInForce: () => d.stopped(ctx.dataDir), hotkeyLabel: describeHotkey(hotkey, setup.platform) });
     session.start();
     const feed = process.env.CLAWD_REALTIME_TEST_FEED;
@@ -412,7 +413,7 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   const sess = session;
   // The pill's Stop only stops the work (realtime stays, dormant, control stays stopped until the next request); any other stop ends realtime.
   const cancelWatch = d.watchStop(ctx.dataDir, by => {
-    if (by !== 'pill' || stopping || !session) { stoppedByPerson(); return; }
+    if (by !== 'pill' || stopping || !session) { stoppedByPerson(by === 'cli' ? 'clawdcursor stop' : by === 'http' ? 'a stop over HTTP' : by === 'pill' ? 'the pill' : 'a stop'); return; }
     session.pillStop();   // the stop stays in force until the next request (session.ts)
   });
   const code = await Promise.race([
