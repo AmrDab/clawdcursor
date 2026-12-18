@@ -211,6 +211,7 @@ describe('the session sends the menu', () => {
     await new Promise(r => setTimeout(r, 5));
     expect(t.mics).toHaveLength(2);
     expect(t.link.last.state).not.toBe('Microphone lost');
+    t.mics[1].chunk!(new Float32Array(1600));   // back once it delivers audio
     expect(t.lines.some(l => /Microphone is back/.test(l))).toBe(true);
   });
 });

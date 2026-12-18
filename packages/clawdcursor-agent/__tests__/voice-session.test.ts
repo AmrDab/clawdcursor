@@ -1520,11 +1520,11 @@ describe('a dead microphone is reopened', () => {
     (r.mics[0] as unknown as { onLost?: (w: string) => void }).onLost?.('device unplugged');
     expect(r.lines.filter(l => /Microphone lost \(device unplugged\), retrying\./.test(l))).toHaveLength(1);
     expect(link.thread).toContain('Microphone lost, retrying');
-    await vi.waitFor(() => {
-      expect(r.mics).toHaveLength(2);                                  // reopened
-      expect(r.lines).toContain('Microphone is back.');
-      expect(link.thread).toContain('Microphone is back');
-    }, { timeout: 2000, interval: 5 });
+    await vi.waitFor(() => expect(r.mics).toHaveLength(2), { timeout: 2000, interval: 5 });   // reopened
+    expect(r.lines).not.toContain('Microphone is back.');            // not until it delivers audio
+    r.mics[1].onChunk!(quiet(0.1));
+    expect(r.lines).toContain('Microphone is back.');
+    expect(link.thread).toContain('Microphone is back');
     expect(r.lines.filter(l => /Cannot open/.test(l))).toEqual([]);
     expect(fail).toBe(0);
   });
@@ -1537,8 +1537,26 @@ describe('a dead microphone is reopened', () => {
     const orig = realNew.newMic;
     realNew.newMic = () => { if (n++ < 2) throw new Error('busy'); return (orig as () => unknown)(); };
     (r.mics[0] as unknown as { onLost?: (w: string) => void }).onLost?.('taken');
-    await vi.waitFor(() => expect(r.lines).toContain('Microphone is back.'), { timeout: 2000, interval: 5 });
+    await vi.waitFor(() => expect(r.mics).toHaveLength(2), { timeout: 2000, interval: 5 });
+    r.mics[1].onChunk!(quiet(0.1));
+    expect(r.lines).toContain('Microphone is back.');
     expect(r.lines.filter(l => /Cannot open/.test(l))).toEqual([]);
+  });
+  it('a reopen that dies before any audio is the same outage: lost said once, never back, and the wait grows', async () => {
+    const link = new FakeLink();
+    const r = rig({ link, startDormant: true, wakeCheck: Promise.resolve(true), micRetryMs: [5, 5, 60_000] } as never);
+    r.session.start();
+    const lose = (i: number) => (r.mics[i] as unknown as { onLost?: (w: string) => void }).onLost?.('device no longer available');
+    lose(0);
+    await vi.waitFor(() => expect(r.mics).toHaveLength(2), { timeout: 2000, interval: 5 });
+    lose(1);   // opened, then failed before a single chunk (attempt 0 reopened it: the next wait is attempt 1)
+    await vi.waitFor(() => expect(r.mics).toHaveLength(3), { timeout: 2000, interval: 5 });
+    lose(2);   // again: attempt 2 waits 60 s, so no fourth open now
+    await new Promise(res => setTimeout(res, 50));
+    expect(r.mics).toHaveLength(3);
+    expect(r.lines.filter(l => /Microphone lost/.test(l))).toHaveLength(1);
+    expect(r.lines).not.toContain('Microphone is back.');
+    r.session.shutdown();
   });
   it('lost while idle (no hands-free): nothing to retry until the next hold', () => {
     const r = rig({ link: new FakeLink() });

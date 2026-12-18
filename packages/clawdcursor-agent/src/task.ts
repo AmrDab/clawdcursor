@@ -25,6 +25,8 @@ export interface CoreContext {
   dataDir: string;
   /** Core's process-start-time lookup (a reused pid has another start time). Absent in older cores. */
   startTimeOf?(pid: number): number | null;
+  /** macOS: the built key watcher for realtime's hotkey (scripts/mac/keywatch.swift), or null when it cannot be built. Absent in older cores and off macOS. */
+  macKeyWatcher?(): Promise<string | null>;
 }
 
 export interface TaskOptions { task: string; with?: string; model?: string; granular?: boolean }

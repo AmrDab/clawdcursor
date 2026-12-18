@@ -747,6 +747,30 @@ describe('the pill\'s Pause and Resume', () => {
     expect(spawned[0].killed).toBe(true);             // back to the agent: the idle hide counts again
   });
 
+  it('realtime\'s lines reach the pill on Windows and macOS (both pills read them), not on Linux (its pill does not yet)', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const menu = { title: 'clawdcursor realtime', state: 'Ready', kind: 'ok', items: [{ id: 'stop', label: 'Stop' }] };
+    try {
+      for (const os of ['win32', 'darwin', 'linux']) {
+        Object.defineProperty(process, 'platform', { value: os });
+        controlBanner.__resetForTests();
+        controlBanner.pin();
+        controlBanner.realtimeMic('listening');
+        controlBanner.realtimeLevel(0.5);
+        controlBanner.realtimeLines([{ t: 'You: hello' }]);
+        const took = controlBanner.realtimeMenu(menu);
+        const lines = spawned.at(-1)!.written.filter(l => /^(MIC|LEVEL|LINES|MENU) /.test(l));
+        if (os === 'linux') { expect(lines, os).toEqual([]); expect(took).toBe(false); }
+        else {
+          expect(lines, os).toEqual(['MIC listening', 'LEVEL 0.50', 'LINES [{"t":"You: hello","d":false}]', 'MENU {"title":"clawdcursor realtime","state":"Ready","kind":"ok","items":[{"id":"stop","label":"Stop"}]}']);
+          expect(took).toBe(true);
+        }
+      }
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   it.runIf(process.platform === 'win32')('the right-click menu goes to the pill as MENU, again for a pill drawn again, and CHOOSE answers only with an id of the last menu', async () => {
     controlBanner.pin();
     controlBanner.realtimeMic('idle');
