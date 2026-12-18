@@ -6,7 +6,7 @@ import * as path from 'path';
 
 vi.mock('../src/hosts', async importOriginal => ({ ...(await importOriginal<typeof import('../src/hosts')>()), killTree: vi.fn() }));
 import { killTree } from '../src/hosts';
-import { reviewCommand, startReview } from '../src/voice/review';
+import { openInDefaultApp, reviewCommand, startReview } from '../src/voice/review';
 
 const flag = (args: string[], name: string) => args[args.indexOf(name) + 1];
 function fakeChild() {
@@ -91,5 +91,22 @@ describe('startReview', () => {
     r.cancel();
     expect(await r.done).toBeNull();
     expect(killTree).toHaveBeenCalled();
+  });
+});
+
+describe('openInDefaultApp', () => {
+  const calls: { cmd: string; args: string[] }[] = [];
+  const run = ((cmd: string, args: string[]) => { calls.push({ cmd, args }); return Object.assign(new EventEmitter(), { unref() {} }); }) as never;
+  it('Windows: rundll32 by absolute path, never cmd.exe, so & ^ % in the path are not read as commands', () => {
+    calls.length = 0;
+    openInDefaultApp('C:\\Users\\A&B\\.clawdcursor\\realtime\\lessons.md', 'win32', run);
+    expect(calls[0].cmd).toMatch(/[\\/]System32[\\/]rundll32\.exe$/i);
+    expect(calls[0].args).toEqual(['url.dll,FileProtocolHandler', 'C:\\Users\\A&B\\.clawdcursor\\realtime\\lessons.md']);
+  });
+  it('macOS open, Linux xdg-open, the file as one argument', () => {
+    calls.length = 0;
+    openInDefaultApp('/home/a b/lessons.md', 'darwin', run);
+    openInDefaultApp('/home/a b/lessons.md', 'linux', run);
+    expect(calls).toEqual([{ cmd: 'open', args: ['/home/a b/lessons.md'] }, { cmd: 'xdg-open', args: ['/home/a b/lessons.md'] }]);
   });
 });

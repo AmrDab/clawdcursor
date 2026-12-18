@@ -9,7 +9,7 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as readline from 'readline';
-import { PARAKEET, PARAKEET_DISK_MB, fetchModels, mb, missingModels, modelsDir, voiceDir, type FetchModelsDeps } from './models';
+import { PARAKEET_DISK_MB, fetchModels, mb, missingModels, modelsDir, voiceDir, type FetchModelsDeps } from './models';
 
 /** Exact versions (npm view, 2026-12-15). Changing one is a review: these run with the person's microphone and keyboard. */
 export const VOICE_PACKAGES = { 'sherpa-onnx-node': '2.0.4', decibri: '5.8.0', 'uiohook-napi': '1.5.5' } as const;

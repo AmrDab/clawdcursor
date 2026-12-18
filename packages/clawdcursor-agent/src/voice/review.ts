@@ -8,7 +8,7 @@ import type { ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { CLAUDE_ISOLATION, CODEX_ISOLATION, hostSessionEnv, killTree, start, type CliCommand } from '../hosts';
+import { CLAUDE_ISOLATION, CODEX_ISOLATION, hostSessionEnv, killTree, start, system32, type CliCommand } from '../hosts';
 import { removeDir, type Spawn } from './agent';
 import { sentenceOf } from './learn';
 
@@ -64,10 +64,11 @@ export function startReview(which: 'claude' | 'codex', o: { exe: string; model?:
 }
 
 /** Open a file in the person's default app (the menu's Lessons row). Never through a shell. */
-export function openInDefaultApp(file: string): void {
-  const [cmd, args] = process.platform === 'win32' ? ['cmd.exe', ['/c', 'start', '', file]] : process.platform === 'darwin' ? ['open', [file]] : ['xdg-open', [file]];
+export function openInDefaultApp(file: string, platform: string = process.platform, run: typeof start = start): void {
+  // Windows: rundll32, never cmd.exe, which would read & ^ % in the path (a user folder named A&B) as commands.
+  const [cmd, args] = platform === 'win32' ? [system32('rundll32.exe'), ['url.dll,FileProtocolHandler', file]] : platform === 'darwin' ? ['open', [file]] : ['xdg-open', [file]];
   try {
-    const c = start(cmd as string, args as string[], { stdio: 'ignore' });
+    const c = run(cmd as string, args as string[], { stdio: 'ignore' });
     c.once('error', () => { /* no opener: nothing to do */ });
     c.unref();
   } catch { /* the same */ }
