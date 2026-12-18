@@ -1219,3 +1219,15 @@ describe('the pill\'s thread rolls up like a teleprompter and its text is heavie
     expect(ps).not.toMatch(/New-PxFont \$faceReg [\d.]+\s*($|;|\})/m);
   });
 });
+
+describe('pill test-only stdin commands', () => {
+  const ps = readFileSync(join(__dirname, '..', '..', 'scripts', 'banner.ps1'), 'utf8');
+  it('MENUOPEN, MENUPICK, TESTLISTEN and TESTPROBE are honoured only under CLAWD_BANNER_TEST', () => {
+    expect(ps).toContain('Environment.GetEnvironmentVariable("CLAWD_BANNER_TEST") == "1"');
+    expect(ps).toMatch(/else if \(TestCommands && \(line == "MENUOPEN" \|\| line == "TESTLISTEN" \|\| line == "TESTPROBE" \|\| line\.StartsWith\("MENUPICK "\)\) && MenuCommand != null\)/);
+  });
+  it('the real parent never sends them', () => {
+    const parent = readFileSync(join(__dirname, '..', 'core', 'banner.ts'), 'utf8');
+    for (const c of ['MENUOPEN', 'MENUPICK', 'TESTLISTEN', 'TESTPROBE']) expect(parent).not.toContain(c);
+  });
+});

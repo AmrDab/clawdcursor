@@ -156,9 +156,11 @@ public class NoActivateBannerForm : Form {
     public event Action<string> MicChanged;
     public event Action<double> LevelChanged;
     public event Action<string> LinesChanged;
-    // ...and the right-click menu: "MENU <json>" (what it says), "MENUOPEN" and "MENUPICK <id>" (the pill's own tests).
+    // ...and the right-click menu: "MENU <json>" (what it says). "MENUOPEN", "MENUPICK <id>", "TESTLISTEN" and "TESTPROBE" exist
+    // for the pill's own system test only: honoured when the process has CLAWD_BANNER_TEST=1 (read once, here), ignored otherwise.
     public event Action<string> MenuChanged;
     public event Action<string> MenuCommand;
+    static readonly bool TestCommands = Environment.GetEnvironmentVariable("CLAWD_BANNER_TEST") == "1";
     System.Windows.Forms.Timer reshow;
     public void StartStdinCommands() {
         var t = new System.Threading.Thread(() => {
@@ -184,7 +186,7 @@ public class NoActivateBannerForm : Form {
                     } else if (line.StartsWith("MENU ") && MenuChanged != null) {
                         string json = line.Substring(5);
                         try { BeginInvoke((Action)(() => MenuChanged(json))); } catch { }
-                    } else if ((line == "MENUOPEN" || line == "TESTLISTEN" || line == "TESTPROBE" || line.StartsWith("MENUPICK ")) && MenuCommand != null) {
+                    } else if (TestCommands && (line == "MENUOPEN" || line == "TESTLISTEN" || line == "TESTPROBE" || line.StartsWith("MENUPICK ")) && MenuCommand != null) {
                         string cmd = line;
                         try { BeginInvoke((Action)(() => MenuCommand(cmd))); } catch { }
                     } else if (line.StartsWith("MIC ") && MicChanged != null) {
@@ -1775,6 +1777,7 @@ $form.add_MicChanged([Action[string]]{ param($s) Set-MicState $s })
 $form.add_LevelChanged([Action[double]]{ param($v) $dot.Level = $v })
 $form.add_LinesChanged([Action[string]]{ param($j) Set-Thread $j })
 $form.add_MenuChanged([Action[string]]{ param($j) Set-Menu $j })
+# Test-only commands (MENUOPEN, MENUPICK, TESTLISTEN, TESTPROBE): the stdin reader passes them on only under CLAWD_BANNER_TEST=1.
 $form.add_MenuCommand([Action[string]]{
     param($c)
     if ($c -eq 'MENUOPEN') { if (-not $menu.IsOpen) { Show-Menu } }
