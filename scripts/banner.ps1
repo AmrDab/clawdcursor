@@ -1017,27 +1017,103 @@ public class PillButton : Control {
     }
 }
 
-// A line of the thread under the bar: 12.5 px text, one line, "..." at the end when it does not fit; a "You:" prefix in blue.
+// A line of the thread under the bar: 12.5 px text in a one-line slot. A line that fits is drawn as is; the newest line that
+// does not fit is wrapped into rows and rolls up through the slot like a teleprompter (each row held for its reading time,
+// then slid up), resting on the last row. A dim (older) line never rolls: one row, "..." at the end. A "You:" prefix in blue.
 public class ThreadLine : Control {
-    public bool Dim = false;
+    bool dim = false;
+    System.Collections.Generic.List<string> rows;   // null until measured; one entry = the line fits, no roll
+    int labelW = 0, lastW = -1, lastH = -1;
+    System.Diagnostics.Stopwatch sw = new System.Diagnostics.Stopwatch();
+    Timer timer = new Timer();
+    public bool Dim {
+        get { return dim; }
+        set { if (dim != value) { dim = value; Reset(); } }
+    }
     public ThreadLine() {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         SetStyle(ControlStyles.Selectable, false);
+        timer.Interval = 15;
+        timer.Tick += delegate {
+            if (rows == null) { timer.Stop(); return; }   // a tick already queued when the line was reset
+            Invalidate(); if (RollPos() >= rows.Count - 1) timer.Stop();
+        };
     }
-    protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Invalidate(); }
+    protected override void Dispose(bool disposing) {
+        if (disposing) timer.Dispose();
+        base.Dispose(disposing);
+    }
+    // Forget the wrapped rows and the roll: the next paint wraps again and starts from row 1.
+    void Reset() { timer.Stop(); rows = null; Invalidate(); }
+    protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Reset(); }
+    protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); Reset(); }
+    protected override void OnSizeChanged(EventArgs e) {
+        base.OnSizeChanged(e);
+        if (Width != lastW || Height != lastH) { lastW = Width; lastH = Height; Reset(); }
+    }
+    static readonly TextFormatFlags Measure = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+    int W(Graphics g, string s) { return TextRenderer.MeasureText(g, s, Font, new Size(int.MaxValue, Height), Measure).Width; }
+    // Greedy word wrap into rows that fit Width; a word wider than a row alone is broken inside. Row 1 leaves room for "You:"
+    // and keeps the space after it.
+    void Wrap(Graphics g, string t) {
+        rows = new System.Collections.Generic.List<string>();
+        string lead = t.StartsWith(" ") ? " " : "";
+        t = t.TrimStart();
+        string line = "";
+        foreach (string word in t.Split(' ')) {
+            int avail = Math.Max(1, Width - (rows.Count == 0 ? labelW : 0));
+            string cand = line.Length == 0 ? word : line + " " + word;
+            if (W(g, (rows.Count == 0 ? lead : "") + cand) <= avail) { line = cand; continue; }
+            if (line.Length > 0) { rows.Add(line); line = ""; avail = Math.Max(1, Width); }
+            string rest = word;
+            while (W(g, rest) > avail && rest.Length > 1) {
+                int n = 1;
+                while (n < rest.Length - 1 && W(g, rest.Substring(0, n + 1)) <= avail) n++;
+                rows.Add(rest.Substring(0, n)); rest = rest.Substring(n); avail = Math.Max(1, Width);
+            }
+            line = rest;
+        }
+        rows.Add(line);
+        if (rows[0].Length > 0) rows[0] = lead + rows[0];
+    }
+    // Where the roll is, in rows from the top: row i is held for max(1.2 s, 60 ms a character), then slides up over 250 ms.
+    float RollPos() {
+        double t = sw.ElapsedMilliseconds;
+        for (int i = 0; i < rows.Count - 1; i++) {
+            double hold = Math.Max(1200, 60 * rows[i].Length);
+            if (t < hold) return i;
+            t -= hold;
+            if (t < 250) { double u = t / 250; return (float)(i + u * u * (3 - 2 * u)); }
+            t -= 250;
+        }
+        return rows.Count - 1;
+    }
     protected override void OnPaint(PaintEventArgs e) {
         Graphics g = e.Graphics;
         g.Clear(BackColor);
         Color main = Dim ? Color.FromArgb(124, 135, 155) : Color.FromArgb(241, 245, 255);
-        TextFormatFlags f = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis;
+        TextFormatFlags f = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.Left;
         string t = Text ?? "";
-        int x = 0;
-        if (t.StartsWith("You:")) {
-            int pw = TextRenderer.MeasureText(g, "You:", Font, new Size(int.MaxValue, Height), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width;
-            TextRenderer.DrawText(g, "You:", Font, new Rectangle(0, 0, Math.Min(pw, Width), Height), Color.FromArgb(137, 182, 255), f);
-            x = pw; t = t.Substring(4);
+        bool label = t.StartsWith("You:");
+        if (label) t = t.Substring(4);
+        if (rows == null) {
+            labelW = label ? W(g, "You:") : 0;
+            if (Dim || Width <= 0) { rows = new System.Collections.Generic.List<string>(); rows.Add(t); }
+            else {
+                if (W(g, t) + labelW <= Width) { rows = new System.Collections.Generic.List<string>(); rows.Add(t); }
+                else { Wrap(g, t); sw.Restart(); timer.Start(); }
+            }
         }
-        if (x < Width) TextRenderer.DrawText(g, t, Font, new Rectangle(x, 0, Width - x, Height), main, f);
+        bool one = rows.Count == 1;
+        float pos = one ? 0 : RollPos();
+        for (int i = 0; i < rows.Count; i++) {
+            int y = (int)Math.Round((i - pos) * Height);
+            if (y <= -Height || y >= Height) continue;
+            // The blue label belongs to row 1 and rolls up with it.
+            if (i == 0 && label) TextRenderer.DrawText(g, "You:", Font, new Rectangle(0, y, Math.Min(labelW, Width), Height), Color.FromArgb(137, 182, 255), f | TextFormatFlags.EndEllipsis);
+            int x = (i == 0) ? labelW : 0;
+            if (x < Width) TextRenderer.DrawText(g, rows[i], Font, new Rectangle(x, y, Width - x, Height), main, one ? f | TextFormatFlags.EndEllipsis : f);
+        }
     }
 }
 '@
@@ -1063,11 +1139,13 @@ $pink      = Rgb 255 123 144
 $ghost      = Rgb 255 255 255 20     # a button on the panel: white at 8 %, 14 % under the mouse
 $ghostHover = Rgb 255 255 255 36
 $installed = @((New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name })
-$faceText  = if ($installed -contains 'Segoe UI Variable Text') { 'Segoe UI Variable Text' } else { 'Segoe UI' }
+$faceReg   = if ($installed -contains 'Segoe UI Variable Text') { 'Segoe UI Variable Text' } else { 'Segoe UI' }
 $faceSemi  = if ($installed -contains 'Segoe UI Variable Text Semibold') { 'Segoe UI Variable Text Semibold' } else { 'Segoe UI Semibold' }
+# The pill's body text is Semibold, not Regular: the regular weight read too thin on the dark panel (owner 2026-12-17).
+$faceText  = $faceSemi
 # Fonts in pixels (DIP x scale), never points: text is then the same size whatever the thread's dpi context.
-function New-PxFont([string]$face, [double]$px) {
-    New-Object System.Drawing.Font($face, [single]($px * $script:scale), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+function New-PxFont([string]$face, [double]$px, [System.Drawing.FontStyle]$style = [System.Drawing.FontStyle]::Regular) {
+    New-Object System.Drawing.Font($face, [single]($px * $script:scale), $style, [System.Drawing.GraphicsUnit]::Pixel)
 }
 
 $script:userPos = $null   # where the user dragged the pill to; it stays there for the life of this process
@@ -1567,7 +1645,7 @@ function Enable-Menu($c) {
 function Apply-Scale {
     if ($menu -and $menu.IsOpen) { $menu.CloseMenu() }   # drawn at the old scale
     $brand.Font    = New-PxFont $faceText 10.5
-    $activity.Font = New-PxFont $faceSemi 13.5
+    $activity.Font = New-PxFont $faceReg 13.5 ([System.Drawing.FontStyle]::Bold)   # the status line is the heaviest text
     $elapsed.Font  = New-PxFont $faceText 12
     $dot.Size = New-Object System.Drawing.Size((Px 44), (Px 44)); $dot.Px = Px 30
     $status.Size = New-Object System.Drawing.Size((Px 6), (Px 6))
@@ -1650,30 +1728,40 @@ function Set-MicState([string]$state) {
     Update-Layout
 }
 function Set-Thread($json) {
-    foreach ($r in $script:threadRows) { $form.Controls.Remove($r); $r.Dispose() }
-    $script:threadRows = @()
     $items = @()
     try { $items = @($json | ConvertFrom-Json) } catch { }
+    # A line whose text is unchanged keeps its row, so a resend does not restart a roll in progress.
+    $old = @($script:threadRows)
+    $new = @()
     foreach ($it in ($items | Select-Object -Last 3)) {
         if (-not $it -or -not $it.t) { continue }
-        $l = New-Object ThreadLine
-        $l.Text = [string]$it.t
-        $l.Dim = [bool]$it.d
-        $l.BackColor = $panel
-        $l.Font = New-PxFont $faceText 12.5
-        $l.Height = Px 20
-        $l.Add_MouseDoubleClick({
-            param($s, $e)
-            if ($e.Button -ne 'Left') { return }
-            $t = [string]$s.Text
-            if ($t.StartsWith('You:')) { $t = $t.Substring(4).TrimStart() }   # the blue label is drawn, not part of the line
-            Copy-Text $t $s
-        })
-        $form.Controls.Add($l)
-        Enable-Drag $l
-        Enable-Menu $l
-        $script:threadRows += $l
+        $txt = [string]$it.t
+        $l = $old | Where-Object { $_.Text -ceq $txt } | Select-Object -First 1
+        if ($l) {
+            $old = @($old | Where-Object { $_ -ne $l })
+            $l.Dim = [bool]$it.d
+        } else {
+            $l = New-Object ThreadLine
+            $l.Text = $txt
+            $l.Dim = [bool]$it.d
+            $l.BackColor = $panel
+            $l.Font = New-PxFont $faceText 12.5
+            $l.Height = Px 20
+            $l.Add_MouseDoubleClick({
+                param($s, $e)
+                if ($e.Button -ne 'Left') { return }
+                $t = [string]$s.Text
+                if ($t.StartsWith('You:')) { $t = $t.Substring(4).TrimStart() }   # the blue label is drawn, not part of the line
+                Copy-Text $t $s
+            })
+            $form.Controls.Add($l)
+            Enable-Drag $l
+            Enable-Menu $l
+        }
+        $new += $l
     }
+    foreach ($r in $old) { $form.Controls.Remove($r); $r.Dispose() }
+    $script:threadRows = $new
     Update-Layout
 }
 

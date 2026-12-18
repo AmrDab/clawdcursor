@@ -1189,3 +1189,33 @@ describe('glow trace (CLAWD_INDICATOR_TRACE)', () => {
     expect(existsSync(file)).toBe(false);
   });
 });
+
+describe('the pill\'s thread rolls up like a teleprompter and its text is heavier', () => {
+  const ps = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'banner.ps1'), 'utf8');
+  const threadLine = ps.slice(ps.indexOf('public class ThreadLine'), ps.indexOf("'@", ps.indexOf('public class ThreadLine')));
+
+  it('a ThreadLine rolls on a timer that stops on the last row and is disposed', () => {
+    expect(threadLine).toContain('Timer timer = new Timer()');
+    expect(threadLine).toMatch(/RollPos\(\) >= rows\.Count - 1\) timer\.Stop\(\)/);
+    expect(threadLine).toMatch(/protected override void Dispose\(bool disposing\) \{\s*if \(disposing\) timer\.Dispose\(\);/);
+    expect(threadLine).toContain('Math.Max(1200, 60 * rows[i].Length)');
+  });
+
+  it('a dim line never rolls and keeps its ellipsis', () => {
+    expect(threadLine).toContain('if (Dim || Width <= 0)');
+    expect(threadLine).toContain('one ? f | TextFormatFlags.EndEllipsis : f');
+  });
+
+  it('Set-Thread keeps the row of a line whose text is unchanged', () => {
+    const fn = ps.slice(ps.indexOf('function Set-Thread'), ps.indexOf('$form.add_ActivityChanged'));
+    expect(fn).toContain('$_.Text -ceq $txt');
+    expect(fn).toContain('Select-Object -Last 3');
+    expect(fn).toMatch(/foreach \(\$r in \$old\) \{ \$form\.Controls\.Remove\(\$r\); \$r\.Dispose\(\) \}/);
+  });
+
+  it('the status line is Bold and no text is drawn in a Regular-weight family', () => {
+    expect(ps).toMatch(/\$activity\.Font = New-PxFont \$faceReg 13\.5 \(\[System\.Drawing\.FontStyle\]::Bold\)/);
+    expect(ps).toContain('$faceText  = $faceSemi');
+    expect(ps).not.toMatch(/New-PxFont \$faceReg [\d.]+\s*($|;|\})/m);
+  });
+});
