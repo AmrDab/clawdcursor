@@ -3,10 +3,10 @@
 Hold a key, say what you want done, let go. Your own AI agent (Claude Code or Codex) does it on your desktop through clawdcursor.
 
 ```
-clawdcursor
+clawdcursor realtime
 ```
 
-Run on its own in a terminal, `clawdcursor` starts realtime (`clawdcursor realtime` does the same). Without a terminal, `clawdcursor` alone still prints the help.
+Run it in a terminal. Plain `clawdcursor` in a terminal starts realtime too; without a terminal, `clawdcursor` alone still prints the help.
 
 The speech is turned into text on your computer by an open-source model (NVIDIA Parakeet, run with sherpa-onnx). The text is handed to your agent, which carries it out with clawdcursor, and clawdcursor's on-screen pill shows the work as it happens. There is no spoken reply, no cloud speech service, no API key and no cost beyond your agent's own subscription.
 
@@ -24,7 +24,7 @@ Nothing is installed globally. The packages go into `~/.clawdcursor/voice/deps` 
 ## Use it
 
 ```
-clawdcursor
+clawdcursor realtime
 Ready (claude, Sonnet 5.5): tap Ctrl+Win to talk hands-free, or hold it to talk and release to send, or say 'hey realtime'. "stop" cancels. Ctrl+C to quit.
 ```
 
