@@ -483,3 +483,69 @@ describe('saved lessons go with the request', () => {
     for (const f of made) expect(f.written.join('')).toContain(`Task: ${INTRO}\n- I will send every drawing stroke in one batch.`);
   });
 });
+
+describe('a run that is stopped or dies still says which calls it had made', () => {
+  const line = (o: unknown) => `${JSON.stringify(o)}\n`;
+  const call = (id: string, action: string) => line({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'mcp__clawdcursor__computer', input: { action } }] } });
+  const start = () => {
+    const made: ReturnType<typeof fakeChild>[] = [];
+    const spawn = vi.fn((..._a: unknown[]) => { const f = fakeChild(); made.push(f); return f.child as never; });
+    return { made, a: new ClaudeVoiceAgent({ cli: { ...status('claude'), exe: '/bin/claude' }, node: 'node', coreEntry: '/c/cli.js', spawn: spawn as never, now: () => 0 }) };
+  };
+  it('Claude, stopped: the calls so far come back with the stop, and the next run starts clean', async () => {
+    const { made, a } = start();
+    const p = a.send('fill the circle red');
+    await tick();
+    made[0].child.stdout.write(call('t1', 'screenshot') + call('t2', 'key'));
+    await tick();
+    a.abort();
+    expect(await p).toEqual({ ok: false, text: 'stopped', stopped: true, calls: [{ tool: 'computer', action: 'screenshot', ok: true, ms: 0 }, { tool: 'computer', action: 'key', ok: true, ms: 0 }] });
+    const p2 = a.send('hello');
+    await tick();
+    made[1].child.stdout.write(resultLine('Hi.'));
+    expect(await p2).toEqual({ ok: true, text: 'Hi.' });
+    a.close();
+  });
+  it('Claude, the process dies: the same', async () => {
+    const { made, a } = start();
+    const p = a.send('fill the circle red');
+    await tick();
+    made[0].child.stdout.write(call('t1', 'screenshot'));
+    await tick();
+    made[0].child.emit('close', 1);
+    expect(await p).toMatchObject({ ok: false, calls: [{ tool: 'computer', action: 'screenshot' }] });
+    a.close();
+  });
+});
+
+describe('the agent runs on the sign-in, not on a key found in the environment', () => {
+  afterEach(() => vi.unstubAllEnvs());
+  const envOf = async (cli: Partial<CliStatus>) => {
+    vi.stubEnv('CLAUDECODE', '');   // not inside another session: nothing else is taken out of the environment
+    vi.stubEnv('ANTHROPIC_API_KEY', 'test-key');
+    vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'test-token');
+    const spawn = vi.fn((..._a: unknown[]) => fakeChild().child as never);
+    const a = new ClaudeVoiceAgent({ cli: { ...status('claude', cli), exe: '/bin/claude' }, node: 'node', coreEntry: '/c/cli.js', spawn: spawn as never });
+    void a.send('open paint');
+    await tick();
+    a.close();
+    return (spawn.mock.calls[0] as unknown as [string, string[], { env: NodeJS.ProcessEnv }])[2].env;
+  };
+  it('signed in to a plan behind the key: neither the key nor the token reaches the agent', async () => {
+    const env = await envOf({ dropEnv: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'] });
+    expect(env).not.toHaveProperty('ANTHROPIC_API_KEY');
+    expect(env).not.toHaveProperty('ANTHROPIC_AUTH_TOKEN');
+    expect(env.MCP_TIMEOUT).toBe('60000');   // the rest of its environment is as before
+  });
+  it('not signed in: the environment is left alone, so the key still works', async () => {
+    const env = await envOf({ keyEnv: ['ANTHROPIC_API_KEY'] });
+    expect(env.ANTHROPIC_API_KEY).toBe('test-key');
+    expect(env.ANTHROPIC_AUTH_TOKEN).toBe('test-token');
+  });
+});
+
+describe('the voice prompt: change in place', () => {
+  it('says to change what is there, and never to delete or redo visible work unasked', () => {
+    expect(VOICE_PROMPT).toMatch(/Change what is already there in place \(fill, recolour, move, resize, edit\): never delete or redo work the person can see unless they asked\./);
+  });
+});

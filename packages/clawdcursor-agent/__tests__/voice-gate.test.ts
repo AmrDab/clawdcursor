@@ -277,3 +277,27 @@ describe('leadOpen: a request that starts by opening an app', () => {
     expect(leadOpen('close notepad and open paint', true)).toBeNull();
   });
 });
+
+describe('a question put to realtime, right after its reply', () => {
+  const long = "What do you mean you couldn't see the previous thing I told you about filling in the circle because there was already a circle on the screen.";
+  it('is for realtime at any length in the follow-up window, and only there', () => {
+    expect(long.split(' ').length).toBeGreaterThan(25);
+    expect(isInstruction(long, { followUp: true })).toBe(true);
+    expect(isInstruction(long, { followUp: false })).toBe(false);
+    for (const t of ['Why did you delete the circle and draw it again when all I asked for was to fill the one that was already there in red, which is not the same thing at all?',
+      "So what took you so long to do that when the only thing I asked for was one colour change on a shape that was already sitting there on the canvas?",
+      "Can you hear me at all or is the microphone picking up everything else in this room apart from the words that I am actually saying to you right now?"]) {
+      expect(t.split(' ').length, t).toBeGreaterThan(25);
+      expect(isInstruction(t, { followUp: true }), t).toBe(true);
+    }
+  });
+  it('room talk stays out: a long question that is not put to "you", a long remark, and the speaker about themselves', () => {
+    for (const t of ['What is the name of that restaurant we went to last summer with the whole family when it rained all day and nobody wanted to walk back to the hotel afterwards?',
+      'and then she told me that she was never coming back to the city because of what happened at the office last year, which you already know about anyway',
+      'Yeah, I mean you know how it is when the whole storage is full and nobody has checked it for weeks and then everything stops working at the same time, right?',
+      'Can I ask what you think about the whole thing before we go any further with it, because honestly it has been bothering me for most of this week already?']) {
+      expect(t.split(' ').length, t).toBeGreaterThan(25);
+      expect(isInstruction(t, { followUp: true }), t).toBe(false);
+    }
+  });
+});

@@ -29,6 +29,23 @@ All notable changes to Clawd Cursor will be documented in this file.
   and hands-free so do "stop", "cancel", "wait" and "hold on", heard at your first 0.3 s pause or 1.5 s in. A new
   instruction that stands on its own stops it and runs instead; "and then ..." and "make it bigger" are queued; talk in
   the room is ignored and neither stops the work nor waits in the queue.
+- **A stop says what it heard, and never sends realtime dormant.** Each stop prints its cause (`Stopped (heard "wait").`,
+  `Stopped (heard "hey realtime").`, `Stopped (typed "stop").`, `Stopped (the pill).`). A sentence whose start stopped
+  the work was said to realtime: it stays listening, sends the rest on only if it is an instruction, and takes what you
+  say next as for it.
+- **After a stop, the next request knows what was going on.** A stop ends the agent's conversation, so the request
+  after a run that was stopped, ran out of time or failed starts with one short note: your own words for that request,
+  how it ended and after how long, and the names of the tools it had called (never screen text, never the agent's
+  reply). A run that ends normally clears it.
+- **Questions to realtime after its answer are heard.** The 20 s follow-up window is counted from when you began to
+  speak, so a long sentence does not fall outside it, and in it a question put to realtime itself ("what do you mean
+  ...", "why did you ...", "what took you so long", "can you hear me") counts at any length.
+- **Realtime changes what is there.** The agent is told to change work you can see in place (fill, recolour, move,
+  resize, edit) and never to delete or redo it unless you asked.
+- **Claude Code runs on your plan even with an API key in the environment.** When `ANTHROPIC_API_KEY` or
+  `ANTHROPIC_AUTH_TOKEN` is set and Claude Code is signed in to a Claude plan, realtime, its review call and
+  `clawdcursor task` start Claude Code without them, and realtime says at the start which one it runs on. Not signed
+  in to a plan: the environment is left alone.
 - **The app opens while you are still speaking.** In "open Paint and draw a horse", Paint opens about 1.5 s in and the
   agent gets the rest with a note that it is open. Only open, switch to and go to a site run ahead of the sentence.
 - **The speech model is chosen for your computer.** The default is Parakeet 0.6B v3 (25 languages). On a computer that

@@ -14,10 +14,10 @@ import { sentenceOf } from './learn';
 
 export const REVIEW_TIMEOUT_MS = 30_000;
 
-export function reviewCommand(which: 'claude' | 'codex', o: { exe: string; model?: string; prompt: string; workDir: string; lastMessagePath: string }): CliCommand {
+export function reviewCommand(which: 'claude' | 'codex', o: { exe: string; model?: string; prompt: string; workDir: string; lastMessagePath: string; dropEnv?: string[] }): CliCommand {
   if (which === 'claude') {
     return {
-      unsetEnv: hostSessionEnv(), cmd: o.exe,
+      unsetEnv: [...hostSessionEnv(), ...(o.dropEnv ?? [])], cmd: o.exe,   // on the sign-in, as the agent is (detect.ts dropEnv)
       args: ['-p', '--output-format', 'text', ...CLAUDE_ISOLATION, '--setting-sources', '', '--permission-mode', 'dontAsk', ...(o.model ? ['--model', o.model] : [])],
       stdin: o.prompt,
     };
@@ -31,7 +31,7 @@ export function reviewCommand(which: 'claude' | 'codex', o: { exe: string; model
 
 export interface Review { done: Promise<string | null>; cancel(): void }
 
-export function startReview(which: 'claude' | 'codex', o: { exe: string; model?: string; prompt: string; timeoutMs?: number; spawn?: Spawn }): Review {
+export function startReview(which: 'claude' | 'codex', o: { exe: string; model?: string; prompt: string; timeoutMs?: number; spawn?: Spawn; dropEnv?: string[] }): Review {
   let child: ChildProcess | null = null;
   let finish: (s: string | null) => void = () => {};
   const done = new Promise<string | null>(r => { finish = r; });

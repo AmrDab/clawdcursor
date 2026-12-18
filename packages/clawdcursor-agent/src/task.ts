@@ -131,7 +131,7 @@ export async function runTask(opts: TaskOptions, ctx: CoreContext, io: TaskIo = 
       if (runner === 'claude') {
         const mcpConfigPath = path.join(workDir, 'mcp.json');
         fs.writeFileSync(mcpConfigPath, claudeMcpConfig(entry), { flag: 'wx', mode: 0o600 });
-        command = claudeTaskCommand({ exe, model, mcpConfigPath, task: opts.task });
+        command = claudeTaskCommand({ exe, model, mcpConfigPath, task: opts.task, dropEnv: picked.cli!.dropEnv });
       } else {
         command = codexTaskCommand({ exe, model, entry, workDir, lastMessagePath, task: opts.task });
       }

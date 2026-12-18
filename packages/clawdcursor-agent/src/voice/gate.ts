@@ -104,6 +104,12 @@ export const MAX_FOLLOW_WORDS = 10;
 const FILLER = /^(?:(?:hey|ok|okay|um+|uh+|uhm|erm|alright|great|so|well|and|please|kindly)\s+)+/;
 /** The speaker about themselves ("can I go ahead?", "could we leave now", "let me think"): said to someone in the room, or to oneself, never a request to realtime. */
 const SELF = /^(?:(?:can|could|would|will|should|may|might|shall) (?:i|we)|let me)\b/;
+/**
+ * A question put to realtime itself, about what it just did or said ("what do you mean ...", "why did you ...", "what took you
+ * so long", "can you hear me"): a question word with "you" within its first four words. Right after a reply it is for realtime
+ * at any length; talk between people in the room does not get there, because it is only asked in the follow-up window.
+ */
+const TO_YOU = /^(?:what|what's|whats|why|how|how's|when|where|who|which|did|didn't|do|don't|does|can|can't|could|couldn't|are|aren't|were|have|haven't|will|would|is)(?: [\p{L}']+){0,2} (?:you|you're|your|you've|you'd)\b/u;
 
 export interface GateContext {
   /** One finished a moment ago (not one still running: then only a clear instruction counts, the room is full of other talk): a short remark may be about it. */
@@ -116,10 +122,11 @@ export function isInstruction(text: string, ctx: GateContext): boolean {
   const words = t.split(' ').filter(Boolean);
   if (!words.length) return false;
   if (matchInstant(text) || matchMedia(text)) return true;
-  if (words.length > MAX_INSTRUCTION_WORDS) return false;
   const body = t.replace(FILLER, '');
   const first = body.split(' ')[0];
   if (SELF.test(body)) return false;
+  if (ctx.followUp && TO_YOU.test(body)) return true;   // a long one too: "what do you mean you couldn't ..." runs past 25 words
+  if (words.length > MAX_INSTRUCTION_WORDS) return false;
   if (IMPERATIVES.has(first) || QUESTIONS.has(first)) return true;
   if (ctx.followUp && words.length <= MAX_FOLLOW_WORDS && (FOLLOW.has(first) || IMPERATIVES.has(first))) return true;
   return false;
