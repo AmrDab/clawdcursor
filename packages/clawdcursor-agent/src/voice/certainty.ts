@@ -54,7 +54,8 @@ export function scoreStep(c: CallInfo, text: string, isError: boolean): 'look' |
   if (READ_BY_NAME.test(n) && !isError) return READ_MISS.test(text) ? 'neutral' : 'look';
   if (NEUTRAL.test(n) && !isError) return 'neutral';
   if (isError || FAILED.test(text)) return { score: SCORE.failed, why: 'failed' };
-  if (PIXEL.test(n) || /Opaque area/i.test(text)) return { score: SCORE.pixel, why: 'pixel drawing, not checked' };
+  // The browser tool's click is by visible text or selector, in the page's DOM: by name, not by pixel.
+  if ((PIXEL.test(n) && c.tool !== 'browser') || /Opaque area/i.test(text)) return { score: SCORE.pixel, why: 'pixel drawing, not checked' };
   const verified = READ_BACK.test(text) && !NOT_VERIFIED.test(text);
   if (KEYS.test(n)) return verified ? { score: SCORE.keysReadBack, why: 'typed, read back' } : { score: SCORE.unverified, why: 'keys, not read back' };
   // The `[unverified]` result line core appends to every act with no read-back is not a doubt about the window: only core's own
