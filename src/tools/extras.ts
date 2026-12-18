@@ -15,6 +15,7 @@
 
 import type { ToolDefinition } from './types';
 import { MOD } from '../platform/keys';
+import { pathMoves } from '../platform/drag-path';
 import { screenJson, quoteScreenText } from '../core/untrusted-screen-content';
 import { toMouse } from './types';
 import { SPACE_PARAM } from './desktop';
@@ -198,7 +199,7 @@ export function getExtraTools(): ToolDefinition[] {
         await ctx.platform.mouseMove(scaled[0].x, scaled[0].y);
         await ctx.platform.mouseDown('left');
         try {
-          if (ctx.platform.mouseMovePath) await ctx.platform.mouseMovePath(scaled.slice(1));   // one bridge call on Windows
+          if (ctx.platform.mouseMovePath) await ctx.platform.mouseMovePath(pathMoves(scaled));   // one bridge call on Windows
           else for (let i = 1; i < scaled.length; i++) {
             await ctx.platform.mouseMove(scaled[i].x, scaled[i].y);
             // Small delay between segments so apps register the drag motion.

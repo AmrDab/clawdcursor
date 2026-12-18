@@ -15,7 +15,7 @@
 
 import { withHostedApp, withHostedApps, processNamesOf, isFrameHost } from './frame-host';
 import { beforePointerPress, isOwnUiPid } from './pointer-guard';
-import { dragPoints, DRAG_POINT_SLEEP_MS } from './drag-path';
+import { dragPoints, DRAG_POINT_SLEEP_MS, DRAG_HOLD_MS, hoverSettled, pointerMoved } from './drag-path';
 import { resolveInstalledWindowsApp } from './win-app-resolve';
 import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
@@ -1145,12 +1145,24 @@ export class WindowsAdapter implements PlatformAdapter {
     const px = Math.round(x), py = Math.round(y);
     try {
       const r = await psRunner.run({ cmd: 'move-cursor', x: px, y: py }) as { success?: boolean };
-      if (r?.success) { this.lastCursor = { x: px, y: py }; setWorkingPoint(px, py); return; }
+      if (r?.success) { this.lastCursor = { x: px, y: py }; setWorkingPoint(px, py); pointerMoved(); return; }
     } catch { /* bridge unavailable — fall back below */ }
     const p = this.physicalToLogical(px, py);
     await mouse.setPosition(new Point(p.x, p.y));
     this.lastCursor = { x: px, y: py };
     setWorkingPoint(px, py);
+    pointerMoved();
+  }
+
+  /**
+   * Press a button where the pointer is, as a hand does: the pointer has rested on the point (DRAG_HOVER_MS since its last
+   * move), and the button is held DRAG_HOLD_MS before anything else is sent, so the first move of a drag is not read as
+   * part of the press.
+   */
+  private async press(button: Button): Promise<void> {
+    await hoverSettled();
+    await mouse.pressButton(button);
+    await this.delay(DRAG_HOLD_MS);
   }
 
   /**
@@ -1256,7 +1268,7 @@ export class WindowsAdapter implements PlatformAdapter {
     const pts = points.map(p => [Math.round(p.x), Math.round(p.y)]);
     try {
       const r = await psRunner.run({ cmd: 'move-cursor-path', points: pts, sleepMs }) as { success?: boolean };
-      if (r?.success) { const l = pts[pts.length - 1]; this.lastCursor = { x: l[0], y: l[1] }; setWorkingPoint(l[0], l[1]); return; }
+      if (r?.success) { const l = pts[pts.length - 1]; this.lastCursor = { x: l[0], y: l[1] }; setWorkingPoint(l[0], l[1]); pointerMoved(); return; }
     } catch { /* bridge unavailable — one move per point */ }
     for (const [x, y] of pts) { await this.placeCursor(x, y); await this.delay(sleepMs); }
   }
@@ -1296,11 +1308,9 @@ export class WindowsAdapter implements PlatformAdapter {
     const a = { x: x1, y: y1 };
     const b = { x: x2, y: y2 };
     await this.placeCursor(a.x, a.y);
-    await this.delay(50);
-    await mouse.pressButton(Button.LEFT);
-    await this.delay(80);
-    await this.mouseMovePath(dragPoints(a.x, a.y, b.x, b.y));
-    await mouse.releaseButton(Button.LEFT);
+    await this.press(Button.LEFT);
+    try { await this.mouseMovePath(dragPoints(a.x, a.y, b.x, b.y)); }
+    finally { await mouse.releaseButton(Button.LEFT); }
   }
 
   async mouseScroll(x: number, y: number, direction: ScrollDirection, amount: number = 3): Promise<void> {
@@ -1324,7 +1334,7 @@ export class WindowsAdapter implements PlatformAdapter {
 
   async mouseDown(button?: MouseButton): Promise<void> {
     await beforePointerPress(); // clawdcursor's own pill must not be under the click
-    await mouse.pressButton(this.toNutButton(button));
+    await this.press(this.toNutButton(button));
   }
 
   async mouseUp(button?: MouseButton): Promise<void> {

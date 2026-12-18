@@ -165,6 +165,29 @@ using System.Windows.Automation;
 public static class ScreenPM {
   [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  // A pointer move as a real mouse event. SetCursorPos only warps the cursor: the window gets no queued move, just one
+  // WM_MOUSEMOVE made up when it next reads its queue, at wherever the cursor is by then. During a drag that move can come
+  // after the release, and a XAML canvas (pointer input) then sees a press and a release with no move between: nothing is
+  // drawn. SendInput queues every move in order with the button events. Absolute coordinates are 0..65535 across the whole
+  // virtual desktop (every monitor, negative origins); rounded up so that the pixel comes back exactly, and SetCursorPos
+  // corrects the rare point that does not.
+  [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public MOUSEINPUT mi; }
+  [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint n, INPUT[] inputs, int size);
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+  public static void MoveTo(int x, int y) {
+    int vx = GetSystemMetrics(76), vy = GetSystemMetrics(77), vw = GetSystemMetrics(78), vh = GetSystemMetrics(79);   // SM_*VIRTUALSCREEN
+    if (vw > 0 && vh > 0 && x >= vx && y >= vy && x < vx + vw && y < vy + vh) {
+      var i = new INPUT[1];
+      i[0].type = 0;   // INPUT_MOUSE
+      i[0].mi.dx = (int)(((long)(x - vx) * 65536 + vw - 1) / vw);
+      i[0].mi.dy = (int)(((long)(y - vy) * 65536 + vh - 1) / vh);
+      i[0].mi.dwFlags = 0x0001 | 0x4000 | 0x8000;   // MOVE | VIRTUALDESK | ABSOLUTE
+      SendInput(1, i, Marshal.SizeOf(typeof(INPUT)));
+    }
+    PT p; GetCursorPos(out p);
+    if (p.X != x || p.Y != y) SetCursorPos(x, y);
+  }
   [StructLayout(LayoutKind.Sequential)] public struct PT { public int X, Y; }
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out PT p);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
@@ -860,7 +883,7 @@ function Cmd-MoveCursor {
     param($cmd)
     $prev = [ScreenPM]::Aware()
     try {
-        [void][ScreenPM]::SetCursorPos([int]$cmd.x, [int]$cmd.y)
+        [ScreenPM]::MoveTo([int]$cmd.x, [int]$cmd.y)
         $p = New-Object ScreenPM+PT; [void][ScreenPM]::GetCursorPos([ref]$p)
         return @{ success = $true; x = $p.X; y = $p.Y }
     } finally { [ScreenPM]::Restore($prev) }
@@ -875,7 +898,7 @@ function Cmd-MoveCursorPath {
         $sleep = [int]$cmd.sleepMs
         $n = 0
         foreach ($pt in @($cmd.points)) {
-            [void][ScreenPM]::SetCursorPos([int]$pt[0], [int]$pt[1])
+            [ScreenPM]::MoveTo([int]$pt[0], [int]$pt[1])
             $n++
             if ($sleep -gt 0) { [System.Threading.Thread]::Sleep($sleep) }
         }

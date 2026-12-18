@@ -124,6 +124,10 @@ All notable changes to Clawd Cursor will be documented in this file.
 ### Fixed
 - **The pill works on Windows with a non-UTF-8 code page** (for example Chinese, Korean or Japanese Windows).
 - **A refusal is never reported as `UNKNOWN`:** every refusal a tool writes maps to its own result code.
+- **Drags draw on every Windows canvas.** Each pointer move is now a real mouse event, queued in order with the press and
+  the release, so a drag is no longer lost on a canvas that reads pointer input. `drag_path` and `mouse_down` rest on the
+  point and hold the button before moving, a two-point path is moved as a line, and `mouse_down` / `mouse_up` take `x`,
+  `y` and `space` as `click` does.
 
 ### Security
 - **Realtime cannot answer its own questions.** Only a card clawdcursor itself opened can be answered by voice. The link

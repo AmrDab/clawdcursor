@@ -11,7 +11,7 @@
 
 import { setFenceCursorReader } from '../core/fence';
 import { unguarded } from './pointer-guard';
-import { dragPoints, DRAG_POINT_SLEEP_MS } from './drag-path';
+import { dragPoints, DRAG_POINT_SLEEP_MS, pointerMoved } from './drag-path';
 import { beforePointerPress, guardInputMethods } from './pointer-guard';
 import os from 'os';
 import sharp from 'sharp';
@@ -444,7 +444,7 @@ export class NativeDesktop {
       try {
         const { psRunner } = await import('./ps-runner');
         const r = await psRunner.run({ cmd: 'move-cursor', x: Math.round(x), y: Math.round(y) }) as { success?: boolean };
-        if (r?.success) { setWorkingPoint(x, y); return; }
+        if (r?.success) { setWorkingPoint(x, y); pointerMoved(); return; }
       } catch { /* fall back to nut-js (primary display only) */ }
     }
     const m = this.physicalToMouse(x, y);
