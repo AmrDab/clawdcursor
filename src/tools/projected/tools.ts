@@ -20,6 +20,7 @@ import type { InvokeAction, UiElement } from '../../platform/types';
 import { ocrEngine } from '../../platform/ocr-engine';
 import { selectOption, selectedResult } from '../../platform/select-option';
 import { comboSequence } from '../../platform/keys';
+import { pathMoves } from '../../platform/drag-path';
 import { ownsPoint } from '../click-owner';
 import { SCREEN_COORDS_NOTE, shownValue, shownHelp, opaqueArea, opaqueAreaLine, drawnControlsLine, SPARSE_NEXT_STEP, isSparseTree, CUT_VALUE_NEXT_STEP, cdpStepFor, cdpBrowserPid } from '../blind-hints';
 import { getUiTreeWithWake } from '../../platform/a11y-wake';
@@ -806,7 +807,7 @@ export function buildUnifiedTools(): UnifiedTool[] {
           await ctx.platform.mouseMove(scaled[0].x, scaled[0].y);
           await ctx.platform.mouseDown('left');
           try {
-            if (ctx.platform.mouseMovePath) await ctx.platform.mouseMovePath(scaled.slice(1));   // one bridge call on Windows
+            if (ctx.platform.mouseMovePath) await ctx.platform.mouseMovePath(pathMoves(scaled));   // one bridge call on Windows
             else for (let i = 1; i < scaled.length; i++) {
               await ctx.platform.mouseMove(scaled[i].x, scaled[i].y);
               await sleep(16);   // let the app register the motion between segments
@@ -1272,33 +1273,38 @@ export function buildUnifiedTools(): UnifiedTool[] {
 
     {
       name: 'mouse_down',
-      description: 'Press a mouse button without releasing. Pair with mouse_up. Enables hold-and-drag + modifier clicks.',
+      description: 'Press a mouse button without releasing, where the pointer is or at (x,y) when given. Pair with mouse_up. Enables hold-and-drag + modifier clicks.',
       inputSchema: {
         type: 'object',
-        properties: { button: { type: 'string', enum: ['left', 'right', 'middle'] } },
+        properties: { button: { type: 'string', enum: ['left', 'right', 'middle'] }, ...HELD_POINT_SCHEMA },
         additionalProperties: false,
       },
       changesScreen: true,
       async execute(args, ctx) {
         const b = (args.button as 'left' | 'right' | 'middle') ?? 'left';
+        const at = await moveToHeldPoint('mouse_down', args, ctx);
+        if (typeof at !== 'string') return at;
         await ctx.platform.mouseDown(b);
-        return { success: true, text: `Mouse ${b} down.` };
+        return { success: true, text: `Mouse ${b} down${at}.` };
       },
     },
 
     {
       name: 'mouse_up',
-      description: 'Release a mouse button previously pressed with mouse_down.',
+      description: 'Release a mouse button previously pressed with mouse_down, where the pointer is or at (x,y) when given.',
       inputSchema: {
         type: 'object',
-        properties: { button: { type: 'string', enum: ['left', 'right', 'middle'] } },
+        properties: { button: { type: 'string', enum: ['left', 'right', 'middle'] }, ...HELD_POINT_SCHEMA },
         additionalProperties: false,
       },
       changesScreen: true,
       async execute(args, ctx) {
         const b = (args.button as 'left' | 'right' | 'middle') ?? 'left';
+        // A held button is always let go: a bad point, or a move that is refused, releases where the pointer is.
+        const at = await moveToHeldPoint('mouse_up', args, ctx).catch(() => '');
         await ctx.platform.mouseUp(b);
-        return { success: true, text: `Mouse ${b} up.` };
+        if (typeof at !== 'string') return { ...at, text: `${at.text} The ${b} button was released where the pointer is.` };
+        return { success: true, text: `Mouse ${b} up${at}.` };
       },
     },
 
@@ -1722,6 +1728,27 @@ const COORD_SPACE_SCHEMA = {
   description:
     'Coordinate space. Omit (default) → image-space coords from the latest screenshot (the tool scales them to the screen). Pass "screen" → the positions an accessibility tree / find reports (@x,y), passed as reported, unscaled: physical pixels on Windows and Linux, POINTS on macOS (a Retina screenshot\'s "real" size is twice the point size).',
 } as const;
+
+/** The optional point of mouse_down / mouse_up: x,y in the same spaces as click. */
+const HELD_POINT_SCHEMA = {
+  x: { type: 'number', description: 'Optional: move the pointer here first (with y).' },
+  y: { type: 'number' },
+  space: COORD_SPACE_SCHEMA,
+} as const;
+
+/** mouse_down / mouse_up with x,y: move the pointer there first. Returns the " at …" text ('' with no point), or the refusal. */
+async function moveToHeldPoint(tool: string, args: Record<string, unknown>, ctx: AgentToolContext): Promise<string | { success: false; isError: true; text: string }> {
+  if (args.x === undefined && args.y === undefined) return '';
+  const { x: ix, y: iy } = coerceCoord(args.x, args.y);
+  if (!Number.isFinite(ix) || !Number.isFinite(iy)) {
+    return { success: false, isError: true, text: `${tool}: x and y must both be finite numbers (or leave both out), got x=${JSON.stringify(args.x)} y=${JSON.stringify(args.y)}.` };
+  }
+  const space = pointerSpace(args);
+  const scale = space === 'image' ? imageScale(ctx) : 1;
+  const { x, y } = space === 'image' ? mapImagePoint(ix, iy, scale) : { x: scaleCoord(ix, 1), y: scaleCoord(iy, 1) };
+  await ctx.platform.mouseMove(x, y);
+  return ` at ${space} (${ix},${iy})${scale !== 1 ? ` → screen (${x},${y})` : ''}`;
+}
 
 /** The space of click / drag / scroll coordinates: image space (the screenshot's) unless the caller passes "screen". */
 function pointerSpace(args: Record<string, unknown>): 'image' | 'screen' {

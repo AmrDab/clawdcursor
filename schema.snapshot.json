@@ -3045,7 +3045,7 @@
         },
         {
           "name": "mouse_down",
-          "description": "[act] Press a mouse button without releasing. Pair with mouse_up. Enables hold-and-drag + modifier clicks.",
+          "description": "[act] Press a mouse button without releasing, where the pointer is or at (x,y) when given. Pair with mouse_up. Enables hold-and-drag + modifier clicks.",
           "inputSchema": {
             "type": "object",
             "properties": {
@@ -3057,6 +3057,22 @@
                   "middle"
                 ],
                 "description": "Which button (default: left)"
+              },
+              "x": {
+                "type": "number",
+                "description": "Optional: move the pointer here first (with y)."
+              },
+              "y": {
+                "type": "number",
+                "description": ""
+              },
+              "space": {
+                "type": "string",
+                "enum": [
+                  "screen",
+                  "image"
+                ],
+                "description": "Coordinate space. Omit (default) → image-space coords from the latest screenshot (the tool scales them to the screen). Pass \"screen\" → the positions an accessibility tree / find reports (@x,y), passed as reported, unscaled: physical pixels on Windows and Linux, POINTS on macOS (a Retina screenshot's \"real\" size is twice the point size)."
               }
             }
           },
@@ -3070,7 +3086,7 @@
         },
         {
           "name": "mouse_up",
-          "description": "[act] Release a mouse button previously pressed with mouse_down.",
+          "description": "[act] Release a mouse button previously pressed with mouse_down, where the pointer is or at (x,y) when given.",
           "inputSchema": {
             "type": "object",
             "properties": {
@@ -3082,6 +3098,22 @@
                   "middle"
                 ],
                 "description": "Which button (default: left)"
+              },
+              "x": {
+                "type": "number",
+                "description": "Optional: move the pointer here first (with y)."
+              },
+              "y": {
+                "type": "number",
+                "description": ""
+              },
+              "space": {
+                "type": "string",
+                "enum": [
+                  "screen",
+                  "image"
+                ],
+                "description": "Coordinate space. Omit (default) → image-space coords from the latest screenshot (the tool scales them to the screen). Pass \"screen\" → the positions an accessibility tree / find reports (@x,y), passed as reported, unscaled: physical pixels on Windows and Linux, POINTS on macOS (a Retina screenshot's \"real\" size is twice the point size)."
               }
             }
           },
