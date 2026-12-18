@@ -133,18 +133,47 @@ describe('doctor\'s setup step', () => {
     expect(m.asked).toEqual([]);
   });
 
-  it('when the test agent is already set up: one line, no question', async () => {
+  it('when the test agent is already set up: one line, then only the realtime offer (a no downloads nothing)', async () => {
     fs.writeFileSync(path.join(dataDir, 'agent.json'), '{}');
+    const m = deps({ isTTY: true, answer: false });
+    expect(await doctorSetupStep(false, m.d)).toBe(0);
+    expect(m.asked).toHaveLength(1);
+    expect(m.asked[0]).toMatch(/realtime agent and model/);
+    expect(m.asked[0]).toContain(`${DOCTOR_ADDON}@${VERSION}`);
+    expect(m.text()).toMatch(/doctor --setup/);
+    expect(m.npmCalls).toEqual([]);
+  });
+
+  it('plain doctor in a terminal runs the realtime step (agent and model) when the add-ons are there: no extra question', async () => {
+    fs.writeFileSync(path.join(dataDir, 'agent.json'), '{}');
+    const marker = path.join(dataDir, 'ran.txt');
+    const stub = `module.exports = { runTask() {}, runSetup() { require('fs').writeFileSync(${JSON.stringify(marker)}, 'setup'); return 5; }, runRealtimeSetup() { require('fs').writeFileSync(${JSON.stringify(marker)}, 'realtime'); return 0; } };`;
+    for (const pkg of [AGENT_ADDON, DOCTOR_ADDON]) { plant(pkg, VERSION); fs.writeFileSync(path.join(dataDir, 'addons', 'node_modules', pkg, 'dist', 'index.js'), stub); }
     const m = deps({ isTTY: true });
     expect(await doctorSetupStep(false, m.d)).toBe(0);
     expect(m.asked).toEqual([]);
-    expect(m.text()).toMatch(/doctor --setup/);
+    expect(fs.readFileSync(marker, 'utf8')).toBe('realtime');
+  });
+
+  it('declining the test agent still offers the realtime step', async () => {
+    const m = deps({ isTTY: true, answer: false });
+    await doctorSetupStep(false, m.d);
+    expect(m.asked).toHaveLength(2);
+    expect(m.asked[1]).toMatch(/realtime agent and model/);
+  });
+
+  it('with no terminal the realtime step is never offered', async () => {
+    fs.writeFileSync(path.join(dataDir, 'agent.json'), '{}');
+    const m = deps({ isTTY: false });
+    expect(await doctorSetupStep(false, m.d)).toBe(0);
+    expect(m.asked).toEqual([]);
+    expect(m.lines).toEqual([]);
   });
 
   it('offers setup and names both downloads; a no downloads nothing', async () => {
     const m = deps({ isTTY: true, answer: false });
     expect(await doctorSetupStep(false, m.d)).toBe(0);
-    expect(m.asked).toHaveLength(1);
+    expect(m.asked).toHaveLength(2);
     expect(m.asked[0]).toMatch(/Set up the test agent \(clawdcursor task\)\?/);
     expect(m.asked[0]).toContain(`${DOCTOR_ADDON}@${VERSION}`);
     expect(m.asked[0]).toContain(`${AGENT_ADDON}@${VERSION}`);
