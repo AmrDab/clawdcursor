@@ -1114,3 +1114,50 @@ describe('pill test-only stdin commands', () => {
     for (const c of ['MENUOPEN', 'MENUPICK', 'TESTLISTEN', 'TESTPROBE']) expect(parent).not.toContain(c);
   });
 });
+
+// The macOS pill speaks clawdcursor realtime's protocol as the Windows one does (banner.ps1 is the reference).
+describe('the macOS pill: clawdcursor realtime', () => {
+  const swift = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'mac', 'overlay.swift'), 'utf8');
+  it('reads MIC, LEVEL, LINES and MENU on stdin; prints CHOOSE and LISTEN', () => {
+    for (const p of ['line.hasPrefix("MIC ")', 'line.hasPrefix("LEVEL ")', 'line.hasPrefix("LINES ")', 'line.hasPrefix("MENU ")']) expect(swift).toContain(p);
+    expect(swift).toContain('emit("CHOOSE " + id)');
+    expect(swift).toMatch(/@objc func listenClicked\(_ sender: Any\?\) \{\s*emit\("LISTEN"\)\s*\}/);
+  });
+  it('each MIC state sets the same orb and text as Windows; idle is blank; dormant is dimmer', () => {
+    expect(swift).toContain('orb.state = "breathing"\n            setActivity("")');
+    expect(swift).toContain('setActivity("Listening")');
+    expect(swift).toContain('orb.state = "searching"\n            setActivity("Transcribing\\u{2026}")');
+    expect(swift).toContain('orb.strength = 0.45');
+    expect(swift).toContain('let dormantText = "Dormant \\u{00B7} say \'hey realtime\'"');
+    expect(swift).toContain('orb.glow = state == "listening"');
+  });
+  it('Stop prints BANNER_STOP and closes the pill only before realtime; a double-click copies, never stops, in realtime', () => {
+    expect(swift).toMatch(/emit\("BANNER_STOP"\)\s*\n\s*if mic == nil \{ NSApp\.terminate\(nil\) \}/);
+    const dbl = swift.slice(swift.indexOf('func doubleClicked('), swift.indexOf('// The right-click menu: the session'));
+    expect(dbl).toMatch(/if mic == nil \{\s*emit\("BANNER_STOP"\)\s*\n\s*NSApp\.terminate\(nil\)\s*\n\s*return\s*\}/);
+    expect(dbl).toContain('copyText(t, row: row)');
+    expect(dbl).toContain('copyText(actText, row: nil)');
+  });
+  it('the pill keeps one size: 340 pt wide only while there is a thread, and the play button takes the Pause slot', () => {
+    expect(swift).toContain('if rows > 0 && x < 340 {');
+    expect(swift).toContain('listen.frame = hold.frame');
+    expect(swift).toContain('let canListen = mic == "dormant" || mic == "idle"');
+  });
+  it('the menu is a native NSMenu with the Windows rules: ids validated, fix rows first, one level of children, checks, hints, disabled', () => {
+    expect(swift).toContain('[a-z0-9:._-]{1,80}');
+    expect(swift).toContain('if r.fix { fixed += group } else { rest += group }');
+    expect(swift).toContain('item.state = r.checked ? .on : .off');
+    expect(swift).toContain('item.isEnabled = !r.disabled');
+    expect(swift).toContain('p.submenu = sub');
+    expect(swift).toContain('menu.autoenablesItems = false');
+  });
+  it('the test-only commands are honoured only under CLAWD_BANNER_TEST=1', () => {
+    expect(swift).toContain('let testCommands = ProcessInfo.processInfo.environment["CLAWD_BANNER_TEST"] == "1"');
+    expect(swift).toContain('else if testCommands && (line == "MENUOPEN" || line == "TESTLISTEN" || line == "TESTPROBE" || line.hasPrefix("MENUPICK "))');
+  });
+  it('the orb has the realtime states: the globe, the ring, and the listening glow', () => {
+    expect(swift).toContain('if state == "searching" {');
+    expect(swift).toContain('if state == "breathing" {');
+    expect(swift).toContain('drawRadialGradient');
+  });
+});

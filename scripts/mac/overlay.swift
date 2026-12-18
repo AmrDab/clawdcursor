@@ -24,6 +24,14 @@
 //                  text field on the card from the start (a click into it takes
 //                  the keyboard; Esc gives it back), replacing "Something else".
 //                  In a multiline field Return adds a line, Cmd+Return sends.
+//                  clawdcursor realtime (the same protocol as scripts/banner.ps1, whose header is the reference): stdin
+//                  "MIC idle|listening|transcribing|working|dormant" (the first one starts realtime mode) sets the orb and the
+//                  text, "LEVEL <0..1>" the listening glow, "LINES <json [{t,d}]>" the thread under a hairline,
+//                  "MENU <json>" the right-click menu (a native NSMenu); stdout "CHOOSE <id>" for a menu item and "LISTEN"
+//                  for the play button (shown while the mic is dormant or idle, in Pause's slot). In realtime Stop prints
+//                  BANNER_STOP and the pill stays up, and a double-click never stops: on a thread line or the activity
+//                  text it copies that text. Test-only stdin, honoured when the process has CLAWD_BANNER_TEST=1:
+//                  "MENUOPEN", "MENUPICK <id>", "TESTLISTEN", "TESTPROBE".
 //   overlay outline [--color #RRGGBB]
 //                  a thin border around each window the agent works in (background
 //                  mode), and nothing else: no fill, nothing on the rest of the screen;
@@ -87,6 +95,10 @@ let rowBg = rgb(34, 38, 46)
 let footerBg = rgb(44, 48, 57)
 let endRed = rgb(248, 113, 113)
 
+/// "MENUOPEN", "MENUPICK", "TESTLISTEN" and "TESTPROBE" exist for the pill's own tests only: honoured when the process has
+/// CLAWD_BANNER_TEST=1 (read once, here), ignored otherwise.
+let testCommands = ProcessInfo.processInfo.environment["CLAWD_BANNER_TEST"] == "1"
+
 /// A panel that never becomes key or main: clicking it leaves focus where it was. The exceptions are a press on the
 /// card's text box and a click on "Something else" (takeKeyboard): then it may become key (a non-activating panel takes
 /// keystrokes without activating the app).
@@ -130,6 +142,8 @@ var typingReply = false
 final class FirstClickButton: NSButton {
     var line = ""
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    /// A right-click is the pill's menu, never a press of Pause or Stop: it goes up to the pill.
+    override func rightMouseDown(with event: NSEvent) { nextResponder?.rightMouseDown(with: event) }
 }
 
 /// The text box that is on the card from the start (pause_for_user's `input`): a press into it (or into its field
@@ -164,14 +178,20 @@ func takeKeyboard(_ panel: PillPanel, _ field: NSView) {
 }
 
 final class PillView: NSView {
-    var onDoubleClick: (() -> Void)?
+    /// A double-click, with the view under it (nil outside every subview): what it does depends on where it landed.
+    var onDoubleClick: ((NSView?) -> Void)?
+    var onRightClick: ((NSEvent) -> Void)?
     var onDragged: (() -> Void)?
     var grab = NSPoint.zero   // where in the window the press landed
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) {
-        if event.clickCount == 2 { onDoubleClick?() }
+        if event.clickCount == 2 {
+            let local = superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+            onDoubleClick?(hitTest(local))
+        }
         grab = event.locationInWindow
     }
+    override func rightMouseDown(with event: NSEvent) { onRightClick?(event) }
     /// Dragging the body moves the pill (the Stop button is a control: it takes its own clicks and never drags).
     override func mouseDragged(with event: NSEvent) {
         guard let w = window else { return }
@@ -179,6 +199,179 @@ final class PillView: NSView {
         w.setFrameOrigin(NSPoint(x: m.x - grab.x, y: m.y - grab.y))
         onDragged?()
     }
+}
+
+/// A line of the thread under the pill's bar (realtime): 11.5 pt text in a one-line slot, as banner.ps1's ThreadLine. A line that
+/// fits is drawn as is; the newest line that does not fit is wrapped into rows and rolls up through the slot like a
+/// teleprompter (each row held for its reading time, then slid up), resting on the last row. A dim (older) line never rolls:
+/// one row, "..." at the end. A "You:" prefix is drawn in blue and rolls up with the first row.
+final class ThreadLineView: NSView {
+    var text = "" { didSet { if text != oldValue { reset() } } }
+    var dim = false { didSet { if dim != oldValue { reset() } } }
+    let font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+    var shown: [String]?   // nil until measured; one entry = the line fits, no roll
+    var labelW: CGFloat = 0
+    var rollStart = Date()
+    var timer: Timer?
+    override var isFlipped: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    deinit { timer?.invalidate() }
+
+    /// Forget the wrapped rows and the roll: the next draw wraps again and starts from row 1.
+    func reset() {
+        timer?.invalidate()
+        timer = nil
+        shown = nil
+        needsDisplay = true
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let changed = newSize.width != frame.width
+        super.setFrameSize(newSize)
+        if changed { reset() }
+    }
+
+    func width(of s: String) -> CGFloat { (s as NSString).size(withAttributes: [.font: font]).width }
+
+    /// Greedy word wrap into rows that fit the width; a word wider than a row alone is broken inside. Row 1 leaves room for
+    /// "You:" and keeps the space after it.
+    func wrap(_ source: String) -> [String] {
+        var out: [String] = []
+        let lead = source.hasPrefix(" ") ? " " : ""
+        let t = String(source.drop(while: { $0 == " " }))
+        var line = ""
+        for word in t.split(separator: " ", omittingEmptySubsequences: false).map({ String($0) }) {
+            var avail = max(1, bounds.width - (out.isEmpty ? labelW : 0))
+            let cand = line.isEmpty ? word : line + " " + word
+            if width(of: (out.isEmpty ? lead : "") + cand) <= avail { line = cand; continue }
+            if !line.isEmpty { out.append(line); line = ""; avail = max(1, bounds.width) }
+            var rest = word
+            while width(of: rest) > avail && rest.count > 1 {
+                var n = 1
+                while n < rest.count - 1 && width(of: String(rest.prefix(n + 1))) <= avail { n += 1 }
+                out.append(String(rest.prefix(n)))
+                rest = String(rest.dropFirst(n))
+                avail = max(1, bounds.width)
+            }
+            line = rest
+        }
+        out.append(line)
+        if !out[0].isEmpty { out[0] = lead + out[0] }
+        return out
+    }
+
+    /// Where the roll is, in rows from the top: row i is held for max(1.2 s, 60 ms a character), then slides up over 250 ms.
+    func rollPos(_ rows: [String]) -> CGFloat {
+        var t = Date().timeIntervalSince(rollStart) * 1000
+        for i in 0..<max(0, rows.count - 1) {
+            let hold = max(1200.0, 60.0 * Double(rows[i].count))
+            if t < hold { return CGFloat(i) }
+            t -= hold
+            if t < 250 {
+                let u = t / 250
+                return CGFloat(Double(i) + u * u * (3 - 2 * u))
+            }
+            t -= 250
+        }
+        return CGFloat(rows.count - 1)
+    }
+
+    func startRoll() {
+        rollStart = Date()
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            guard let self = self, let rows = self.shown else { self?.timer?.invalidate(); return }
+            self.needsDisplay = true
+            if self.rollPos(rows) >= CGFloat(rows.count - 1) { self.timer?.invalidate(); self.timer = nil }
+        }
+    }
+
+    func drawText(_ s: String, in r: NSRect, color: NSColor, ellipsis: Bool) {
+        let ps = NSMutableParagraphStyle()
+        ps.lineBreakMode = ellipsis ? .byTruncatingTail : .byClipping
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: ps]
+        let th = ceil((s as NSString).size(withAttributes: attrs).height)
+        (s as NSString).draw(in: NSRect(x: r.minX, y: r.minY + (r.height - th) / 2, width: r.width, height: th), withAttributes: attrs)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSBezierPath(rect: bounds).addClip()
+        let main = dim ? rgb(124, 135, 155) : rgb(241, 245, 255)
+        var t = text
+        let hasLabel = t.hasPrefix("You:")
+        if hasLabel { t = String(t.dropFirst(4)) }
+        if shown == nil {
+            labelW = hasLabel ? ceil(width(of: "You:")) : 0
+            if dim || bounds.width <= 0 || width(of: t) + labelW <= bounds.width {
+                shown = [t]
+            } else {
+                shown = wrap(t)
+                startRoll()
+            }
+        }
+        guard let rows = shown else { return }
+        let one = rows.count == 1
+        let pos = one ? 0 : rollPos(rows)
+        let h = bounds.height
+        for (i, row) in rows.enumerated() {
+            let y = ((CGFloat(i) - pos) * h).rounded()
+            if y <= -h || y >= h { continue }
+            // The blue label belongs to row 1 and rolls up with it.
+            if i == 0 && hasLabel {
+                drawText("You:", in: NSRect(x: 0, y: y, width: min(labelW, bounds.width), height: h), color: rgb(137, 182, 255), ellipsis: true)
+            }
+            let x = i == 0 ? labelW : 0
+            if x < bounds.width { drawText(row, in: NSRect(x: x, y: y, width: bounds.width - x, height: h), color: main, ellipsis: one) }
+        }
+    }
+}
+
+/// The right-click menu's header, as banner.ps1's: the mark, the title, and the state with a dot (green ok, amber warn, blue busy).
+/// Colours follow the menu's appearance (light or dark), because the rows under it are the system's.
+final class MenuHeaderView: NSView {
+    let title: String
+    let state: String
+    let kind: String
+    override var isFlipped: Bool { true }
+
+    init(title: String, state: String, kind: String) {
+        self.title = title
+        self.state = state
+        self.kind = kind
+        super.init(frame: NSRect(x: 0, y: 0, width: 260, height: 50))
+    }
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let mx: CGFloat = 14, my: CGFloat = 11, ms: CGFloat = 28
+        NSColor(srgbRed: 137 / 255, green: 182 / 255, blue: 255 / 255, alpha: 40 / 255).setFill()
+        NSBezierPath(roundedRect: NSRect(x: mx, y: my, width: ms, height: ms), xRadius: 8, yRadius: 8).fill()
+        let u = ms / 28
+        let arrow = NSBezierPath()
+        let pts: [(CGFloat, CGFloat)] = [(9, 6), (9, 21), (13.5, 17), (17, 24), (20, 22.5), (16.5, 16), (22, 15.5)]
+        for (i, p) in pts.enumerated() {
+            let pt = NSPoint(x: mx + p.0 * u, y: my + p.1 * u)
+            if i == 0 { arrow.move(to: pt) } else { arrow.line(to: pt) }
+        }
+        arrow.close()
+        blue.setFill()
+        arrow.fill()
+        let tx = mx + ms + 10
+        let titleAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .bold), .foregroundColor: NSColor.labelColor]
+        (title as NSString).draw(in: NSRect(x: tx, y: 9, width: bounds.width - tx - 12, height: 18), withAttributes: titleAttrs)
+        let dot: NSColor = kind == "ok" ? rgb(22, 183, 125) : kind == "warn" ? rgb(245, 158, 11) : rgb(48, 140, 255)
+        dot.setFill()
+        NSBezierPath(ovalIn: NSRect(x: tx, y: 31.5, width: 7, height: 7)).fill()
+        let stateAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: NSColor.secondaryLabelColor]
+        (state as NSString).draw(in: NSRect(x: tx + 13, y: 28, width: bounds.width - tx - 25, height: 16), withAttributes: stateAttrs)
+    }
+}
+
+/// A menu or pill text from the session: line breaks become spaces, and it is cut to `max` characters.
+func limitText(_ s: String, _ max: Int) -> String {
+    let t = s.replacingOccurrences(of: "[\r\n]+", with: " ", options: .regularExpression)
+    return t.count > max ? String(t.prefix(max)) : t
 }
 
 func label(_ text: String, size: CGFloat, color: NSColor, bold: Bool = false, semibold: Bool = false) -> NSTextField {
@@ -243,16 +436,27 @@ final class OrbView: NSView {
     /// The library's state, as on Windows (banner.ps1 class Orb): "working" (the orbits, amber), "paused" (the library's
     /// `paused`: the frame stops where it was, in the pill's grey), "listening" (mode wave, lattice.ts frameWave, in the
     /// pause's blue: the agent waits for the user). "ORB <state>" on the pill's stdin sets it.
+    /// clawdcursor realtime adds two more of the library's states, as on Windows (banner.ps1 OrbEngine): "searching" (the globe:
+    /// transcribing) and "breathing" (the ring: idle and dormant). Listening there is the wave with a soft blue glow behind it
+    /// that follows the microphone's level (`glow`, `level`), and every realtime state but working is drawn in light grey ink
+    /// (`realtime`) so it reads on the glow; `strength` dims it (dormant).
     var state = "working" {
         didSet {
             if state == oldValue { return }
             if state == "paused" { frozen = clock(oldValue) }
+            if redraw != nil { schedule() }
             needsDisplay = true
         }
     }
     var frozen = 0.6
+    var realtime = false
+    var strength = 1.0 { didSet { needsDisplay = true } }
+    var glow = false
+    var level = 0.0 { didSet { level = min(1, max(0, level)) } }
+    var glowNow = 0.0
     func clock(_ s: String) -> Double {
-        redraw == nil ? 0.6 : Date().timeIntervalSince(started) * (s == "listening" ? 3.998 : 3.9)
+        let speed = s == "listening" ? 3.998 : s == "searching" ? 2.665 : s == "breathing" ? 3.78 : 3.9   // the library's per-state speeds
+        return redraw == nil ? 0.6 : Date().timeIntervalSince(started) * speed
     }
 
     override func viewDidMoveToWindow() {
@@ -261,8 +465,20 @@ final class OrbView: NSView {
         redraw = nil
         // With Reduce Motion on: the one still frame (t = .6).
         if window == nil || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return }
-        // About 10 frames a second, as on Windows (#414: 30 cost 3.7% of a core); a particle moves two or three points a frame.
-        redraw = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.needsDisplay = true }
+        schedule()
+    }
+
+    /// About 10 frames a second, as on Windows (#414: 30 cost 3.7% of a core); a particle moves two or three points a frame.
+    /// The breathing ring (idle and dormant, most of a realtime session) needs only about 4.
+    func schedule() {
+        redraw?.invalidate()
+        redraw = Timer.scheduledTimer(withTimeInterval: state == "breathing" ? 0.25 : 0.1, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            // The glow eases toward 0.15 + 0.45 x level while the mic listens, and back to nothing.
+            let target = self.glow ? 0.15 + 0.45 * self.level : 0
+            self.glowNow += (target - self.glowNow) * 0.4
+            self.needsDisplay = true
+        }
     }
 
     /// Deterministic hash in [0, 1) (core.ts hashD).
@@ -276,7 +492,69 @@ final class OrbView: NSView {
         let box = 20.0, sized = 2.4
         let t = state == "paused" ? frozen : clock(state)
         let centre = box / 2, radius = centre * 0.82, scale = pow(box / 300, 0.6)
+        // The running pill's orb view is larger than its 20 pt orb (the glow needs room): the orb sits in the middle.
+        let pad = (min(bounds.width, bounds.height) - box) / 2
+        // Behind the orb, while the mic listens: a soft blue radial glow, 0.15 + 0.45 x level, fading linearly to the edge.
+        let target = glow ? 0.15 + 0.45 * level : 0
+        let gl = redraw == nil ? target : glowNow
+        if gl > 0.01 {
+            let mid = CGPoint(x: bounds.midX, y: bounds.midY)
+            let glowColor = NSColor(srgbRed: 48 / 255, green: 140 / 255, blue: 255 / 255, alpha: CGFloat(min(1, gl)))
+            let colors = [glowColor.cgColor, glowColor.withAlphaComponent(0).cgColor] as CFArray
+            if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+                ctx.drawRadialGradient(g, startCenter: mid, startRadius: 0, endCenter: mid,
+                                       endRadius: min(bounds.width, bounds.height) / 2, options: [])
+            }
+        }
+        ctx.translateBy(x: pad, y: pad)
         var dots: [(x: Double, y: Double, z: Double, r: Double, ink: Double, alpha: Double)] = []
+        // The shared spin + tilt + orthographic projection (core.ts makeProj), for the two realtime states below.
+        func project(_ yaw: Double, _ tilt: Double, _ sc: Double, _ x: Double, _ y: Double, _ z: Double) -> (x: Double, y: Double, z: Double) {
+            let st = sin(tilt), ct = cos(tilt), sy = sin(yaw), cy = cos(yaw)
+            let x1 = x * cy + z * sy, z1 = -x * sy + z * cy, y1 = y * ct - z1 * st, z2 = y * st + z1 * ct
+            return (centre + x1 * sc, centre - y1 * sc, z2)
+        }
+        if state == "searching" {
+            // globe (lattice.ts): latRings 6, lonDensity 14, rBase 1.05, rDepth 2.975, rBoost 1, ink .62 - .54 depth, scanMul 4.335, dimBase .45
+            let spin = 0.5, tilt = 0.4 + 0.06 * sin(t * 0.35)
+            let scan = t * (spin + (1.7 - spin) * 4.335)
+            for li in 0...6 {
+                let lat = -Double.pi / 2 + Double(li) / 6 * Double.pi, cl = cos(lat), sl = sin(lat)
+                let lons = max(1, Int((abs(cl) * 14).rounded()))
+                for lj in 0..<lons {
+                    let lon = Double(lj) / Double(lons) * 2 * Double.pi
+                    let p = project(t * spin, tilt, radius, cl * cos(lon), sl, cl * sin(lon))
+                    let depth = (p.z + 1) / 2, a = lon + t * spin - scan
+                    let d = atan2(sin(a), cos(a))
+                    let boost = exp(-(d * d) / 0.18) * max(0, p.z)
+                    dots.append((x: p.x, y: p.y, z: p.z, r: max(0.3, (1.05 + 2.975 * depth + boost) * scale),
+                                 ink: 0.62 - 0.54 * depth, alpha: 0.45 + 0.55 * min(1, boost)))
+                }
+            }
+        }
+        if state == "breathing" {
+            // ring (ribbon.ts faceOn): 8 lanes (2 x bandMul 3.968), 15 segments, rBase 1.7842, rDepth 2.7574, wobMul .565, no spin
+            let ring = centre * 0.78, camTilt = 0.3, wobMul = 0.565
+            let ta = -camTilt
+            let vy = cos(ta), vz = sin(ta)   // the ring's plane: u = (1, 0, 0), v = (0, vy, vz), normal = u x v
+            let ny = -vz, nz = vy
+            let baseR = ring / (1 + 0.85 * (0.23 * wobMul))
+            let lanes = 8, segs = 15
+            for w in 0..<lanes {
+                let half = Double(lanes - 1) / 2
+                let laneOff = (Double(w) - half) * 0.075, edge = abs(Double(w) - half) / max(1, half)
+                for k in 0..<segs {
+                    let a = Double(k) / Double(segs) * 2 * Double.pi
+                    let wob = (0.16 * sin(a * 3 - t * 1.7 + Double(w) * 0.22) + 0.07 * sin(a * 5 + t * 1.1)) * wobMul
+                    let x = cos(a), y = vy * sin(a) + ny * laneOff, z = vz * sin(a) + nz * laneOff
+                    let l = (x * x + y * y + z * z).squareRoot(), rr = baseR * (1 + wob)
+                    let p = project(0, camTilt, 1, x / l * rr, y / l * rr, z / l * rr)
+                    let depth = (p.z / ring + 1) / 2
+                    dots.append((x: p.x, y: p.y, z: p.z, r: max(0.3, (1.7842 + 2.7574 * depth) * (1 - 0.25 * edge) * scale),
+                                 ink: 0.52 - 0.44 * depth + 0.18 * edge, alpha: 0.4 + 0.6 * depth))
+                }
+            }
+        }
         if state == "listening" {
             // At 20 px: rings 15 and lonDensity 40 x sqrt(.105) = 5 and 13, radii x 1.6; turning .18 t, tilted .38.
             let r0 = centre * 0.874
@@ -299,7 +577,7 @@ final class OrbView: NSView {
         }
         // The shared spin and tilt (core.ts makeProj).
         let yaw = t * 0.12, st = sin(0.3), ct = cos(0.3), sy = sin(yaw), cy = cos(yaw)
-        for orbit in 0..<(state == "listening" ? 0 : 3) {
+        for orbit in 0..<((state == "working" || state == "paused") ? 3 : 0) {
             let h1 = hash(Double(orbit), 1.7), h2 = hash(Double(orbit), 5.2), h3 = hash(Double(orbit), 8.9)
             let ro = radius * (0.45 + 0.52 * h1), th = h1 * 2 * Double.pi, phi = acos(2 * h2 - 1)
             // The orbit's plane: u and v at right angles to its normal.
@@ -323,11 +601,12 @@ final class OrbView: NSView {
             }
         }
         // Far to near; on a dark ground the tint fades toward black with the ink (core.ts inkColor). The state's tint:
-        // amber at work, the pill's grey when paused, the pause's blue when it waits for the user.
-        let tint: (r: CGFloat, g: CGFloat, b: CGFloat) = state == "paused" ? (140, 146, 158) : state == "listening" ? (59, 130, 246) : (245, 158, 11)
+        // amber at work, the pill's grey when paused, the pause's blue when it waits for the user; in realtime every other state is light grey.
+        let tint: (r: CGFloat, g: CGFloat, b: CGFloat) = state == "paused" ? (140, 146, 158) : state == "working" ? (245, 158, 11)
+            : state == "listening" && !realtime ? (59, 130, 246) : (232, 236, 245)
         for d in dots.sorted(by: { $0.z < $1.z }) {
             let ink = CGFloat(1 - min(1, max(0, d.ink)))
-            ctx.setFillColor(red: tint.r / 255 * ink, green: tint.g / 255 * ink, blue: tint.b / 255 * ink, alpha: CGFloat(d.alpha))
+            ctx.setFillColor(red: tint.r / 255 * ink, green: tint.g / 255 * ink, blue: tint.b / 255 * ink, alpha: CGFloat(d.alpha * strength))
             ctx.fillEllipse(in: CGRect(x: d.x - d.r, y: d.y - d.r, width: 2 * d.r, height: 2 * d.r))
         }
     }
@@ -380,7 +659,7 @@ final class CursorView: NSView {
     }
 }
 
-final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
+final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMenuDelegate {
     let mode: String
     init(mode: String) { self.mode = mode }
 
@@ -423,6 +702,18 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         emit(sender.line)
     }
 
+    /// Stop. Realtime (after the first MIC line): the work stops and the pill stays, because it is realtime's interface.
+    /// Otherwise Stop closes the pill: the kill switch.
+    @objc func stopClicked(_ sender: FirstClickButton) {
+        emit("BANNER_STOP")
+        if mic == nil { NSApp.terminate(nil) }
+    }
+
+    /// The play button: asks the session to listen now, the same as saying the wake word. It prints LISTEN and nothing else.
+    @objc func listenClicked(_ sender: Any?) {
+        emit("LISTEN")
+    }
+
     /// A flat rounded button; a click prints `line` (see answer) unless the caller changes the action.
     func makeButton(_ text: String, _ line: String, frame: NSRect, color: NSColor, textColor: NSColor = .white,
                     fontSize: CGFloat = 13, semibold: Bool = true, radius: CGFloat = 8, left: Bool = false) -> FirstClickButton {
@@ -451,9 +742,10 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         return b
     }
 
-    /// The running pill's orb (#392), in place of the blinking dot: Thinking Orbs' "working" state (OrbView).
+    /// The running pill's orb (#392), in place of the blinking dot: Thinking Orbs' "working" state (OrbView). Its view is 34 pt
+    /// square, the 20 pt orb in the middle: realtime's listening glow needs the room (layoutRunning lays the row out as if it were 20).
     func makeOrb() -> NSView {
-        return OrbView(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
+        return OrbView(frame: NSRect(x: 0, y: 0, width: 34, height: 34))
     }
 
     // The running pill: [orb] ClawdCursor  <activity>  m:ss  [Pause] [Stop]
@@ -471,10 +763,27 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     var runHold: FirstClickButton?
     var runStart = Date()
 
+    // clawdcursor realtime (MIC / LEVEL / LINES / MENU on stdin). Until the first MIC line (`mic` is nil) the pill is the plain
+    // running one: the orb at work, the clock, Pause and Stop.
+    var mic: String?
+    var workText = ""                    // what the agent is doing, shown while the mic state is "working"
+    var actText = ""                     // what the activity label shows now (the double-click copies it)
+    var runListen: FirstClickButton?     // the play button: in Pause's slot while the mic is dormant or idle
+    var runBar: NSView?                  // the row (orb ... Stop), kept at the top of the pill when the thread makes it taller
+    var runHair: NSView?                 // the 1 px line between the row and the thread
+    var threadRows: [ThreadLineView] = []
+    var marqueeDefault: CGFloat = 0      // the window as wide as "running in background"...
+    var marqueeDormant: CGFloat = 0      // ...and as wide as the dormant text
+    let dormantText = "Dormant \u{00B7} say 'hey realtime'"
+    var menuData: (title: String, state: String, kind: String, items: [[String: Any]])?
+    var pillMenu: NSMenu?
+    var menuOpen = false
+
     /// Lays the row out left to right, sizes the pill to it and puts it back at the top centre.
     func layoutRunning() {
         guard let panel = pillPanel, let dot = runDot, let brand = runBrand, let act = runActivity, let track = runTrack,
-              let clock = runClock, let hold = runHold, let stop = runStop else { return }
+              let clock = runClock, let hold = runHold, let stop = runStop, let listen = runListen, let bar = runBar,
+              let hair = runHair else { return }
         let rowH: CGFloat = 38
         // `fixed`: always that width (owner, 2026-11-19: the pill must not grow and shrink as its text changes).
         func place(_ l: NSTextField, _ x: CGFloat, _ maxWidth: CGFloat, fixed: Bool = false) -> CGFloat {
@@ -484,27 +793,59 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             l.frame = NSRect(x: x, y: floor((rowH - h) / 2), width: w, height: h)
             return w
         }
+        // The clock and Pause belong to work in progress; the play button takes Pause's slot while the mic is dormant or idle;
+        // an idle pill's text is blank: the brand line stands alone.
+        let busy = mic == nil || mic == "working"
+        let canListen = mic == "dormant" || mic == "idle"
+        let blank = actText.isEmpty
+        clock.isHidden = !busy
+        hold.isHidden = !busy
+        listen.isHidden = !canListen
+        track.isHidden = blank
         var x: CGFloat = 14
-        dot.frame = NSRect(x: x - 2, y: (rowH - dot.frame.height) / 2, width: dot.frame.width, height: dot.frame.height)
-        x += dot.frame.width + 2
+        // The orb's view is larger than its 20 pt orb (room for the glow); the row is laid out as if it were 20.
+        let orbPad = (dot.frame.width - 20) / 2
+        dot.frame = NSRect(x: x - 2 - orbPad, y: (rowH - dot.frame.height) / 2, width: dot.frame.width, height: dot.frame.height)
+        x += 20 + 2
         x += place(brand, x, 200) + 6
         let actH = ceil(act.frame.height)
         track.frame = NSRect(x: x, y: floor((rowH - actH) / 2), width: marqueeWidth, height: actH)
-        x += marqueeWidth + 8
-        x += place(clock, x, 40, fixed: true) + 12
-        hold.frame = NSRect(x: x, y: 7, width: 60, height: 24)
-        x += 60 + 6
-        stop.frame = NSRect(x: x, y: 7, width: 52, height: 24)
+        if !blank { x += marqueeWidth + 8 }
+        if busy { x += place(clock, x, 40, fixed: true) + 12 }
+        var holdX = x
+        if busy || canListen { x += 60 + 6 }
+        var stopX = x
         x += 52 + 7
+        // The thread needs room: the pill is then as wide as 340 pt, with Pause and Stop at its right edge.
+        let rows = threadRows.count
+        if rows > 0 && x < 340 {
+            let shift = 340 - x
+            holdX += shift
+            stopX += shift
+            x = 340
+        }
+        hold.frame = NSRect(x: holdX, y: 7, width: 60, height: 24)
+        listen.frame = hold.frame
+        stop.frame = NSRect(x: stopX, y: 7, width: 52, height: 24)
         let width = ceil(x)
+        // Under the row: a hairline, then up to three lines of the thread (the pill grows downward from its top edge).
+        let rowStep: CGFloat = 20
+        let height: CGFloat = rows > 0 ? rowH + 1 + 8 + CGFloat(rows) * rowStep + 10 : rowH
+        bar.frame = NSRect(x: 0, y: height - rowH, width: width, height: rowH)
+        hair.isHidden = rows == 0
+        hair.frame = NSRect(x: 14, y: height - rowH - 1, width: max(0, width - 28), height: 1)
+        for (i, r) in threadRows.enumerated() {
+            let frame = NSRect(x: 18, y: height - rowH - 1 - 8 - CGFloat(i + 1) * rowStep, width: max(0, width - 36), height: rowStep)
+            if r.frame != frame { r.frame = frame }
+        }
         let screen = NSScreen.screens.first ?? NSScreen.main!
         let area = screen.visibleFrame
         if userMoved {   // grow and shrink from the top-left corner it was dropped at
             let old = panel.frame
-            panel.setFrame(NSRect(x: old.minX, y: old.maxY - rowH, width: width, height: rowH), display: true)
+            panel.setFrame(NSRect(x: old.minX, y: old.maxY - height, width: width, height: height), display: true)
         } else {
-            let y = ProcessInfo.processInfo.environment["CLAWD_BANNER_POS"] == "bottom" ? area.minY + 8 : area.maxY - rowH - 8
-            panel.setFrame(NSRect(x: area.midX - width / 2, y: y, width: width, height: rowH), display: true)
+            let y = ProcessInfo.processInfo.environment["CLAWD_BANNER_POS"] == "bottom" ? area.minY + 8 : area.maxY - height - 8
+            panel.setFrame(NSRect(x: area.midX - width / 2, y: y, width: width, height: height), display: true)
         }
     }
 
@@ -512,6 +853,7 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     /// text that does not fit runs through the activity's window like an LED marquee sign, round and round.
     func setActivity(_ text: String) {
         guard let act = runActivity else { return }
+        actText = text
         act.stringValue = text
         act.sizeToFit()
         let one = act.frame.width
@@ -551,6 +893,282 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         if clock.stringValue != t {
             clock.stringValue = t
             layoutRunning()
+        }
+    }
+
+    // ── clawdcursor realtime: the same pill as banner.ps1's, MIC / LEVEL / LINES / MENU in, CHOOSE / LISTEN out ──
+
+    /// "ACTIVITY <text>": realtime shows the agent's activity only while it works; in the other states the pill says what it
+    /// is doing itself.
+    func activityLine(_ text: String) {
+        workText = text
+        if mic == nil || mic == "working" { setActivity(text) }
+    }
+
+    /// What the pill says in each state (the activity text is blank when idle), and what its orb shows. The first MIC line
+    /// starts realtime mode: Stop no longer closes the pill, a double-click no longer stops.
+    func setMic(_ state: String) {
+        guard ["idle", "listening", "transcribing", "working", "dormant"].contains(state), let orb = runDot as? OrbView else { return }
+        mic = state
+        marqueeWidth = state == "dormant" ? marqueeDormant : marqueeDefault
+        orb.realtime = true
+        orb.strength = 1
+        orb.glow = state == "listening"
+        switch state {
+        case "idle":
+            orb.state = "breathing"
+            setActivity("")
+        case "listening":
+            orb.state = "listening"
+            setActivity("Listening")
+        case "transcribing":
+            orb.state = "searching"
+            setActivity("Transcribing\u{2026}")
+        case "dormant":
+            orb.state = "breathing"
+            orb.strength = 0.45
+            setActivity(dormantText)
+        default:
+            orb.state = "working"
+            setActivity(workText)
+            runStart = Date()
+        }
+        layoutRunning()
+    }
+
+    /// "LINES <json [{t,d}]>": the thread, the last three lines, under a hairline. A line whose text is unchanged keeps its
+    /// row, so a resend does not restart a roll in progress. Bad JSON clears the thread.
+    func setThread(_ json: String) {
+        guard runBar != nil, let content = pillPanel?.contentView else { return }
+        var items: [[String: Any]] = []
+        if let data = json.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: data, options: []) {
+            if let list = obj as? [[String: Any]] { items = list } else if let one = obj as? [String: Any] { items = [one] }
+        }
+        var old = threadRows
+        var rows: [ThreadLineView] = []
+        for it in items.suffix(3) {
+            guard let txt = it["t"] as? String, !txt.isEmpty else { continue }
+            let isDim = (it["d"] as? Bool) ?? false
+            if let i = old.firstIndex(where: { $0.text == txt }) {
+                let kept = old.remove(at: i)
+                kept.dim = isDim
+                rows.append(kept)
+            } else {
+                let l = ThreadLineView(frame: NSRect(x: 0, y: 0, width: 100, height: 20))
+                l.text = txt
+                l.dim = isDim
+                content.addSubview(l)
+                rows.append(l)
+            }
+        }
+        for gone in old { gone.removeFromSuperview() }
+        threadRows = rows
+        layoutRunning()
+    }
+
+    /// Copy on double-click: `text` goes to the clipboard and the line it came from (a thread row, or the activity text when
+    /// `row` is nil) says "Copied" for 1.2 s, then its own text again. The restore checks the row is still on the pill (the
+    /// thread is rebuilt on a LINES with other text) and still says it.
+    func copyText(_ text: String, row: ThreadLineView?) {
+        let cur = row?.text ?? actText
+        if text.isEmpty || cur == "Copied" || cur == "Couldn't copy" { return }
+        let board = NSPasteboard.general
+        board.clearContents()
+        let msg = board.setString(text, forType: .string) ? "Copied" : "Couldn't copy"
+        let forRow = row != nil
+        if let row = row { row.text = msg } else { setActivity(msg) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self, weak row] in
+            if forRow {
+                if let r = row, r.superview != nil, r.text == msg { r.text = cur }
+            } else if let s = self, s.actText == msg {
+                s.setActivity(cur)
+            }
+        }
+    }
+
+    /// A double-click on the running pill. Not realtime: the kill switch (BANNER_STOP, and the pill closes). Realtime: never a
+    /// stop; on a thread line or on the activity text it copies that text, anywhere else it does nothing.
+    func doubleClicked(_ hit: NSView?) {
+        if mic == nil {
+            emit("BANNER_STOP")
+            NSApp.terminate(nil)
+            return
+        }
+        var v = hit
+        while let cur = v {
+            if let row = cur as? ThreadLineView {
+                var t = row.text   // the blue "You:" label is drawn, not part of the line
+                if t.hasPrefix("You:") { t = String(String(t.dropFirst(4)).drop(while: { $0 == " " })) }
+                copyText(t, row: row)
+                return
+            }
+            if cur === runActivity || cur === runTrack {
+                copyText(actText, row: nil)
+                return
+            }
+            v = cur.superview
+        }
+    }
+
+    // The right-click menu: the session sends what it says ("MENU <json>": title, state, kind ok|busy|warn, items), the pill
+    // shows it as a native NSMenu and answers a choice with "CHOOSE <id>" on stdout. Until a MENU line arrives it shows only
+    // its header ("Starting..."). Like Windows it is for realtime: an ordinary pill has no menu. A MENU line that arrives while
+    // the menu is open is shown the next time (a native menu cannot be redrawn while it is tracked).
+    var menuStale = false
+
+    struct MenuRow {
+        var id = "", label = "", hint = ""
+        var checked = false, disabled = false, fix = false, line = false, child = false, kids = false
+    }
+
+    func menuRow(_ it: [String: Any], child: Bool) -> MenuRow? {
+        var r = MenuRow()
+        if (it["line"] as? Bool) == true {
+            if child { return nil }
+            r.line = true
+            return r
+        }
+        guard let id = it["id"] as? String, id.range(of: "^[a-z0-9:._-]{1,80}\\z", options: .regularExpression) != nil,
+              let label = it["label"] as? String, !label.isEmpty else { return nil }
+        r.id = id
+        r.label = limitText(label, 60)
+        r.hint = limitText((it["hint"] as? String) ?? "", 30)
+        r.checked = (it["checked"] as? Bool) == true
+        r.disabled = (it["disabled"] as? Bool) == true
+        r.fix = (it["fix"] as? Bool) == true
+        r.child = child
+        return r
+    }
+
+    /// The rows, flat: a parent is followed by its children (one level); trouble with its fix (fix: true) comes first.
+    func menuRows(_ items: [[String: Any]]) -> [MenuRow] {
+        var fixed: [MenuRow] = [], rest: [MenuRow] = []
+        for it in items {
+            guard var r = menuRow(it, child: false) else { continue }
+            var group = [r]
+            if !r.line, let kids = it["children"] as? [[String: Any]] {
+                for c in kids { if let cr = menuRow(c, child: true) { group.append(cr) } }
+                if group.count > 1 { r.kids = true; group[0] = r }
+            }
+            if r.fix { fixed += group } else { rest += group }
+        }
+        return fixed + rest
+    }
+
+    func setMenu(_ json: String) {
+        guard let data = json.data(using: .utf8), let m = (try? JSONSerialization.jsonObject(with: data, options: [])) as? [String: Any] else { return }
+        let asked = (m["kind"] as? String) ?? ""
+        let kind = ["ok", "busy", "warn"].contains(asked) ? asked : "busy"
+        let named = (m["title"] as? String) ?? ""
+        menuData = (title: limitText(named.isEmpty ? "clawdcursor realtime" : named, 40), state: limitText((m["state"] as? String) ?? "", 80),
+                    kind: kind, items: (m["items"] as? [[String: Any]]) ?? [])
+        if menuOpen { menuStale = true } else { rebuildMenu() }
+    }
+
+    func menuItem(_ r: MenuRow) -> NSMenuItem {
+        let action: Selector? = r.kids ? nil : #selector(menuPicked(_:))
+        let item = NSMenuItem(title: r.label, action: action, keyEquivalent: "")
+        item.target = self
+        item.representedObject = r.id
+        item.state = r.checked ? .on : .off
+        item.isEnabled = !r.disabled
+        // The hint sits at the right edge, in the secondary colour; trouble with its fix is amber. Other text keeps the system's
+        // own colour, so the highlight and the dimmed disabled row look as in any menu.
+        let ps = NSMutableParagraphStyle()
+        ps.tabStops = [NSTextTab(textAlignment: .right, location: 236, options: [:])]
+        var attrs: [NSAttributedString.Key: Any] = [.font: NSFont.menuFont(ofSize: 0), .paragraphStyle: ps]
+        if r.disabled { attrs[.foregroundColor] = NSColor.disabledControlTextColor } else if r.fix { attrs[.foregroundColor] = rgb(217, 119, 6) }
+        let s = NSMutableAttributedString(string: r.label, attributes: attrs)
+        if !r.hint.isEmpty {
+            s.append(NSAttributedString(string: "\t" + r.hint, attributes: [
+                .font: NSFont.menuFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: ps]))
+        }
+        item.attributedTitle = s
+        return item
+    }
+
+    func rebuildMenu() {
+        menuStale = false
+        let d = menuData ?? (title: "clawdcursor realtime", state: "Starting\u{2026}", kind: "busy", items: [])
+        let menu = NSMenu(title: "")
+        menu.autoenablesItems = false
+        menu.delegate = self
+        let header = NSMenuItem()
+        header.view = MenuHeaderView(title: d.title, state: d.state, kind: d.kind)
+        menu.addItem(header)
+        let rows = menuRows(d.items)
+        if !rows.isEmpty { menu.addItem(NSMenuItem.separator()) }
+        var parent: NSMenuItem?
+        for r in rows {
+            if r.line {
+                menu.addItem(NSMenuItem.separator())
+                parent = nil
+                continue
+            }
+            let item = menuItem(r)
+            if r.child, let p = parent {
+                if p.submenu == nil {
+                    let sub = NSMenu(title: "")
+                    sub.autoenablesItems = false
+                    p.submenu = sub
+                }
+                p.submenu?.addItem(item)
+            } else {
+                menu.addItem(item)
+                parent = r.kids ? item : nil
+            }
+        }
+        pillMenu = menu
+    }
+
+    /// Right-click on the pill (the running one, in realtime) opens the menu where it was clicked. `event` nil: below the pill.
+    func showMenu(_ event: NSEvent?) {
+        guard mic != nil || menuData != nil, let content = pillPanel?.contentView else { return }
+        if pillMenu == nil { rebuildMenu() }
+        guard let menu = pillMenu else { return }
+        if let event = event {
+            NSMenu.popUpContextMenu(menu, with: event, for: content)
+        } else {
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -6), in: content)
+        }
+    }
+
+    @objc func menuPicked(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? String { emit("CHOOSE " + id) }
+    }
+
+    func menuWillOpen(_ menu: NSMenu) { if menu === pillMenu { menuOpen = true } }
+
+    func menuDidClose(_ menu: NSMenu) {
+        guard menu === pillMenu else { return }
+        menuOpen = false
+        // Not inside the close: the chosen item's action may still be on its way.
+        DispatchQueue.main.async { [weak self] in
+            if let s = self, s.menuStale, !s.menuOpen { s.rebuildMenu() }
+        }
+    }
+
+    /// A choice made without the mouse (the pill's own tests): prints CHOOSE when the id is an enabled choice, and closes an
+    /// open menu.
+    func pickMenu(_ id: String) {
+        guard let d = menuData else { return }
+        for r in menuRows(d.items) where r.id == id && !r.line && !r.disabled && !r.kids {
+            if menuOpen { pillMenu?.cancelTracking() }
+            emit("CHOOSE " + id)
+            return
+        }
+    }
+
+    /// The test-only commands (stdin reads them only under CLAWD_BANNER_TEST=1).
+    func testCommand(_ cmd: String) {
+        if cmd == "MENUOPEN" {
+            if !menuOpen { showMenu(nil) }
+        } else if cmd == "TESTLISTEN" {
+            listenClicked(nil)
+        } else if cmd == "TESTPROBE" {
+            emit("PROBE listen=" + (runListen?.isHidden == false ? "True" : "False") + " hold=" + (runHold?.isHidden == false ? "True" : "False"))
+        } else if cmd.hasPrefix("MENUPICK ") {
+            pickMenu(String(cmd.dropFirst(9)).trimmingCharacters(in: .whitespaces))
         }
     }
 
@@ -594,13 +1212,31 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                     DispatchQueue.main.async { self?.hide(for: ms) }
                 } else if line.hasPrefix("ACTIVITY ") {
                     let text = String(line.dropFirst(9))
-                    DispatchQueue.main.async { self?.setActivity(text) }
+                    DispatchQueue.main.async { self?.activityLine(text) }
                 } else if line == "HELD ON" || line == "HELD OFF" {
                     let on = line == "HELD ON"
                     DispatchQueue.main.async { self?.setHeld(on) }
                 } else if line.hasPrefix("ORB ") {
-                    let state = String(line.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+                    let asked = String(line.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+                    // Anything the orb does not know is the orbits, as on Windows.
+                    let state = ["working", "paused", "listening", "searching", "breathing"].contains(asked) ? asked : "working"
                     DispatchQueue.main.async { (self?.runDot as? OrbView)?.state = state }
+                } else if line.hasPrefix("MIC ") {
+                    let state = String(line.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+                    DispatchQueue.main.async { self?.setMic(state) }
+                } else if line.hasPrefix("LEVEL ") {
+                    if let v = Double(line.dropFirst(6).trimmingCharacters(in: .whitespaces)) {
+                        DispatchQueue.main.async { (self?.runDot as? OrbView)?.level = v }
+                    }
+                } else if line.hasPrefix("LINES ") {
+                    let json = String(line.dropFirst(6))
+                    DispatchQueue.main.async { self?.setThread(json) }
+                } else if line.hasPrefix("MENU ") {
+                    let json = String(line.dropFirst(5))
+                    DispatchQueue.main.async { self?.setMenu(json) }
+                } else if testCommands && (line == "MENUOPEN" || line == "TESTLISTEN" || line == "TESTPROBE" || line.hasPrefix("MENUPICK ")) {
+                    let cmd = line
+                    DispatchQueue.main.async { self?.testCommand(cmd) }
                 } else if line == "TARGET" || line.hasPrefix("TARGET ") {
                     // Pairs after the word: <window number or 0> <pid>.
                     let parts = line.split(separator: " ")
@@ -836,29 +1472,52 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             if let other = other { views.append(other) }
             views.forEach { content.addSubview($0) }
         } else {
-            let brand = label("ClawdCursor", size: 11, color: muted, semibold: true)
+            // The pill's text is one weight heavier than it was (owner, 2026-12-17: the lighter weight read too thin on the dark panel).
+            let brand = label("ClawdCursor", size: 11, color: muted, bold: true)
             let initial = ProcessInfo.processInfo.environment["CLAWD_BANNER_ACTIVITY"] ?? ""
-            let activity = label(initial.isEmpty ? "Working" : initial, size: 12, color: .white, semibold: true)
+            workText = initial.isEmpty ? "Working" : initial
+            let activity = label(workText, size: 12, color: .white, bold: true)
             activity.lineBreakMode = .byClipping
-            let probe = label("running in background", size: 12, color: .white, semibold: true)
+            let probe = label("running in background", size: 12, color: .white, bold: true)
             probe.sizeToFit()
-            marqueeWidth = ceil(probe.frame.width)
+            marqueeDefault = ceil(probe.frame.width)
+            marqueeWidth = marqueeDefault
+            let dormantProbe = label(dormantText, size: 12, color: .white, bold: true)
+            dormantProbe.sizeToFit()
+            marqueeDormant = ceil(dormantProbe.frame.width)
             let track = NSView()
             track.wantsLayer = true
             track.layer?.masksToBounds = true
             track.addSubview(activity)
             let clock = label("0:00", size: 11, color: muted)
-            clock.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+            clock.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
             let stop = makeButton("Stop", "BANNER_STOP", frame: NSRect(x: 0, y: 7, width: 52, height: 24),
                                   color: rgb(64, 30, 33), textColor: rgb(252, 165, 165), fontSize: 11, radius: 6)
+            stop.action = #selector(stopClicked(_:))
             // Pause: the agent waits, background work included, until Resume here (owner, 2026-11-18).
             let hold = makeButton("Pause", "BANNER_PAUSE", frame: NSRect(x: 0, y: 7, width: 60, height: 24),
                                   color: rgb(58, 62, 72), fontSize: 11, radius: 6)
             hold.action = #selector(holdClicked(_:))
             runHold = hold
+            // Play: shown only while the mic is dormant or idle (realtime), in the slot Pause uses; it prints LISTEN.
+            let listen = makeButton("\u{25B6}\u{FE0E} Listen", "LISTEN", frame: NSRect(x: 0, y: 7, width: 60, height: 24),
+                                    color: rgb(37, 99, 235), fontSize: 11, radius: 6)
+            listen.action = #selector(listenClicked(_:))
+            listen.isHidden = true
+            runListen = listen
             let orb = makeOrb()
-            let rowViews: [NSView] = [orb, brand, track, clock, hold, stop]
-            rowViews.forEach { content.addSubview($0) }
+            // The row sits in its own view, kept at the top of the pill when the thread makes it taller.
+            let bar = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 38))
+            let rowViews: [NSView] = [orb, brand, track, clock, hold, listen, stop]
+            rowViews.forEach { bar.addSubview($0) }
+            content.addSubview(bar)
+            let hair = NSView()
+            hair.wantsLayer = true
+            hair.layer?.backgroundColor = rgb(41, 46, 57).cgColor   // the 1 px line between the row and the thread
+            hair.isHidden = true
+            content.addSubview(hair)
+            runBar = bar
+            runHair = hair
             runDot = orb
             runBrand = brand
             runActivity = activity
@@ -867,10 +1526,8 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             runClock = clock
             runStop = stop
             runStart = Date()
-            content.onDoubleClick = {
-                emit("BANNER_STOP")
-                NSApp.terminate(nil)
-            }
+            content.onDoubleClick = { [weak self] hit in self?.doubleClicked(hit) }
+            content.onRightClick = { [weak self] event in self?.showMenu(event) }
             content.onDragged = { [weak self] in self?.userMoved = true }
             // No amber ring when the pill appears (owner, 2026-11-19: an amber ring round the pill read as the agent
             // outlining it): the usual thin outline from the start.
