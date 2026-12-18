@@ -96,6 +96,8 @@ type IndicatorMode = keyof typeof MODE_TEXT;
 
 /** How long the full-screen glow stays up after the last foreground input, or after a foreground burst ends. */
 const FOREGROUND_TAIL_MS = 5_000;
+/** A pill that lived this long was working: its death does not count against the respawn cap. */
+const PILL_LIVED_MS = 10_000;
 /** A host's pill that is gone this soon without a line on stdout never started: the built-in pill takes over. */
 const HOST_PILL_START_MS = 2_000;
 
@@ -537,7 +539,7 @@ class ControlBanner {
 
   /** The agent waits (a wait call, an app it started still loading): "waiting", or the text given; null ends it. */
   setWaiting(text: string | null): void {
-    const w = text ? text.replace(/[\r\n]+/g, ' ').trim().slice(0, 60) || null : null;
+    const w = text ? cut(text.replace(/[\r\n]+/g, ' ').trim(), 60) || null : null;
     if (w === this.waiting) return;
     this.waiting = w;
     this.showActivity();
@@ -552,7 +554,7 @@ class ControlBanner {
 
   /** What the agent is doing now ("Typing in Edge"): the running pill shows it after the mode; a new pill starts with it. */
   setActivity(label: string, foreground = false): void {
-    const base = label.replace(/[\r\n]+/g, ' ').trim().slice(0, 60);
+    const base = cut(label.replace(/[\r\n]+/g, ' ').trim(), 60);
     if (!base) return;
     for (const fn of this.activityListeners) { try { fn(base); } catch { /* cosmetic */ } }
     this.base = base;
@@ -574,7 +576,7 @@ class ControlBanner {
     // that was framed for it is let go (the next act frames its window again).
     if (state !== 'working' && state !== 'transcribing') this.setWorkingWindow(undefined);
     if (first) this.pin();
-    else if (!this.child) { this.respawnTimes = []; this.respawnGaveUp = false; this.revivePill('mic'); }   // a pill that is gone while realtime runs: draw it again
+    else if (!this.child) this.revivePill('mic');   // a pill that is gone while realtime runs: draw it again (the 3-in-60-s cap holds across mic changes)
     if (!this.paused) send(this.child, `MIC ${state}`);
   }
 
@@ -584,10 +586,14 @@ class ControlBanner {
   private respawnTimes: number[] = [];
   private respawnGaveUp = false;
   private revivePill(reason: string): void {
-    if (!this.rtMic || !this.pinned || !this.enabled || this.paused || this.child || this.respawnGaveUp) return;
+    if (!this.rtMic || !this.pinned || !this.enabled || this.paused || this.child) return;
     const now = Date.now();
     this.respawnTimes = this.respawnTimes.filter(t => now - t < 60_000);
-    if (this.respawnTimes.length >= 3) { this.respawnGaveUp = true; logger.warn('banner.respawn_giveup', { reason }); return; }
+    if (this.respawnTimes.length >= 3) {
+      if (!this.respawnGaveUp) logger.warn('banner.respawn_giveup', { reason });
+      this.respawnGaveUp = true;   // only for the log: a mic change after the 60 s window may try again
+      return;
+    }
     this.respawnTimes.push(now);
     logger.info('banner.respawn', { reason });
     this.show();   // spawnPill sends MIC, LINES and MENU again
@@ -600,7 +606,7 @@ class ControlBanner {
   /** The thread under the pill: [{t: text, d: dimmed}], at most 3. An empty list clears it. */
   realtimeLines(lines: { t: string; d?: boolean }[]): void {
     if (!REALTIME_PILL_OS.has(process.platform) || !this.rtMic) return;
-    this.rtLines = JSON.stringify(lines.slice(-3).map(l => ({ t: String(l.t).replace(/[\r\n]+/g, ' ').slice(0, 300), d: !!l.d })));
+    this.rtLines = JSON.stringify(lines.slice(-3).map(l => ({ t: cut(String(l.t).replace(/[\r\n]+/g, ' '), 300), d: !!l.d })));
     if (!this.paused) send(this.child, `LINES ${this.rtLines}`);
   }
 
@@ -884,7 +890,11 @@ class ControlBanner {
       if (this.child !== child) return;
       this.child = null;
       if (hosted && !spoke && Date.now() - started < HOST_PILL_START_MS) this.builtInPill('the command exited at once');
-      else { this.killOutline(); this.killGlow(); this.revivePill('exit'); }
+      else {
+        this.killOutline(); this.killGlow();
+        if (Date.now() - started >= PILL_LIVED_MS) { this.respawnTimes = []; this.respawnGaveUp = false; }   // it stayed up: not a pill that cannot start
+        this.revivePill('exit');
+      }
     });
   }
 
@@ -1034,7 +1044,9 @@ class ControlBanner {
 
 /** A menu row's id: what the pill sends back, and what realtime sends it. */
 const MENU_ID = /^[a-z0-9:._-]{1,80}$/;
-const text = (v: unknown, max: number): string | null => typeof v === 'string' ? v.replace(/[\r\n]+/g, ' ').trim().slice(0, max) : null;
+/** The first n code points: a slice(0, n) can end between the halves of an emoji, which the macOS pill's JSON parser rejects. */
+const cut = (s: string, n: number): string => s.length <= n ? s : Array.from(s).slice(0, n).join('');
+const text = (v: unknown, max: number): string | null => typeof v === 'string' ? cut(v.replace(/[\r\n]+/g, ' ').trim(), max) : null;
 type MenuItem = { line: true } | { id: string; label: string; hint?: string; checked?: boolean; disabled?: boolean; fix?: boolean; children?: MenuItem[] };
 
 function menuItems(raw: unknown, ids: Set<string>, max: number, nested: boolean): MenuItem[] | null {
