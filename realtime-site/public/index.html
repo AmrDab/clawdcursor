@@ -15,6 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <script>if (!matchMedia('(prefers-reduced-motion: reduce)').matches && 'IntersectionObserver' in window) document.documentElement.className = 'js';</script>
   <style>
     :root {
       --bg: #09090b; --bg2: #111113; --surface: #18181b; --border: #27272a;
@@ -33,7 +34,8 @@
     .wrap { max-width: 760px; margin: 0 auto; padding: 0 22px; }
 
     .hero { text-align: center; padding: 72px 0 40px; }
-    .hero img { width: min(560px, 100%); height: auto; display: block; margin: 0 auto 18px; }
+    .logo { position: relative; width: min(560px, 100%); margin: 0 auto 18px; }
+    .logo img { width: 100%; height: auto; display: block; }
     .hero h1 { font-size: 2rem; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 10px; }
     .hero p { color: var(--text2); max-width: 560px; margin: 0 auto; font-size: 1.02rem; }
 
@@ -45,6 +47,7 @@
     .step > div { min-width: 0; }
     .step h3 { font-size: 1rem; font-weight: 700; margin-bottom: 8px; }
     .step p { color: var(--text2); font-size: 0.92rem; }
+    .step p + p { margin-top: 8px; }
     .cmd { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #000; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 4px 0 8px; }
     .cmd code { color: var(--text); font-size: 0.88rem; overflow-x: auto; white-space: nowrap; }
     .cmd code::before { content: '$ '; color: var(--text3); }
@@ -67,13 +70,45 @@
     footer { text-align: center; color: var(--text3); font-size: 0.8rem; padding: 48px 0 40px; }
     footer a { color: var(--text2); }
     @media (max-width: 600px) { .cards { grid-template-columns: 1fr; } .hero { padding-top: 48px; } .step { padding: 14px; gap: 10px; } td { padding: 10px 12px; } td:first-child { white-space: normal; width: 45%; } .cmd { padding: 9px 10px; } .cmd code { font-size: 0.76rem; } }
+
+    /* Motion. Only under .js, which the head script sets when motion is allowed. */
+    @media (prefers-reduced-motion: no-preference) {
+      .logo i { position: absolute; inset: 0; background: center / 100% 100% no-repeat; }
+      .logo .lt { background-image: url(/logo-letters.webp); clip-path: polygon(0 0, -2% 0, -12% 100%, 0 100%); }
+      .logo .st { background-image: url(/logo-streaks.webp); opacity: 0; }
+      .js .logo img { opacity: 0; }
+      .js.done .logo img { opacity: 1; }
+      .js.done .logo i { display: none; }
+      .js.play .logo { animation: settle 0.9s ease-out 0.7s both; }
+      .js.play .logo .lt { animation: wipe 0.8s cubic-bezier(0.6, 0, 0.2, 1) both; }
+      .js.play .logo .a { animation: streak-a 0.5s cubic-bezier(0.2, 0.7, 0.2, 1) 0.45s both; }
+      .js.play .logo .b { animation: streak-b 0.5s cubic-bezier(0.2, 0.7, 0.2, 1) 0.55s both; }
+      .js .hero h1 { animation: rise 0.6s cubic-bezier(0.2, 0.7, 0.2, 1) 0.5s both; }
+      .js .hero p { animation: rise 0.6s cubic-bezier(0.2, 0.7, 0.2, 1) 0.62s both; }
+
+      .js :is(h2, .wrap > .card, .step, tr, .cards .card, .needs, footer) {
+        opacity: 0; transform: translateY(18px);
+        transition: opacity 0.6s ease-out var(--d, 0ms), transform 0.6s cubic-bezier(0.2, 0.7, 0.2, 1) var(--d, 0ms);
+      }
+      .js :is(h2, .wrap > .card, .step, tr, .cards .card, .needs, footer).in { opacity: 1; transform: none; }
+      .js .card.ok, .js .step.ok { transition: transform 0.2s ease-out; }
+      @media (hover: hover) { .js .card.ok:hover, .js .step.ok:hover { transform: translateY(-2px); } }
+      .js .step:nth-child(2) .cmd code { clip-path: inset(0 90.91% 0 0); }
+      .js .step:nth-child(2).in .cmd code { animation: type 0.9s steps(20) calc(var(--d, 0ms) + 0.4s) both; }
+    }
+    @keyframes wipe { from { clip-path: polygon(0 0, -2% 0, -12% 100%, 0 100%); } to { clip-path: polygon(0 0, 112% 0, 102% 100%, 0 100%); } }
+    @keyframes streak-a { from { opacity: 0; transform: translateX(5%); clip-path: inset(0 0 50% 100%); } to { opacity: 1; transform: none; clip-path: inset(0 0 50% 0); } }
+    @keyframes streak-b { from { opacity: 0; transform: translateX(-5%); clip-path: inset(50% 100% 0 0); } to { opacity: 1; transform: none; clip-path: inset(50% 0 0 0); } }
+    @keyframes settle { 0%, 100% { filter: none; } 30% { filter: brightness(1.3) drop-shadow(0 0 14px rgba(34,211,238,0.45)); } }
+    @keyframes rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+    @keyframes type { from { clip-path: inset(0 90.91% 0 0); } to { clip-path: inset(0 0 0 0); } }
   </style>
 </head>
 <body>
 <div class="wrap">
 
   <div class="hero">
-    <img src="/logo.png" alt="Realtime" width="1200" height="253">
+    <div class="logo"><img src="/logo.png" alt="Realtime" width="1200" height="253"></div>
     <h1>Say it. Your AI does it.</h1>
     <p>Talk to your computer. Your own Claude Code or Codex carries out what you say on your desktop through clawdcursor, in real time. Speech is turned into text on your computer, and the screen is read as text too, so no video model is needed.</p>
   </div>
@@ -92,6 +127,8 @@
         <h3>Install clawdcursor</h3>
         <div class="cmd"><code>npm i -g clawdcursor</code><button class="copy">Copy</button></div>
         <p>Needs Node 20+. On macOS also run <code>clawdcursor grant</code>.</p>
+        <p>Already have clawdcursor? Update it first:</p>
+        <div class="cmd"><code>clawdcursor update</code><button class="copy">Copy</button></div>
       </div>
     </div>
     <div class="step">
@@ -152,6 +189,47 @@
       });
     });
   });
+
+  (function () {
+    var d = document.documentElement;
+    if (d.className !== 'js') return;
+    var logo = document.querySelector('.logo'), started = false;
+    logo.insertAdjacentHTML('beforeend', '<i class="lt"></i><i class="st a"></i><i class="st b"></i>');
+    logo.lastChild.addEventListener('animationend', function () { d.classList.add('done'); });
+
+    // Start once both logo layers are decoded; if they are slow or fail, show the plain logo.
+    function play(layers) {
+      if (started) return;
+      started = true;
+      if (!layers) d.classList.add('done');
+      d.classList.add('play');
+    }
+    Promise.all(['/logo-letters.webp', '/logo-streaks.webp'].map(function (src) {
+      var im = new Image(); im.src = src; return im.decode();
+    })).then(function () { play(true); }, function () { play(false); });
+    setTimeout(play, 1200);
+
+    (function () {
+      var first = true;
+      var io = new IntersectionObserver(function (entries) {
+        var i = 0, base = first ? 450 : 0;
+        first = false;
+        entries.forEach(function (e) {
+          if (!e.isIntersecting) return;
+          var el = e.target;
+          el.style.setProperty('--d', (base + i++ * 80) + 'ms');
+          el.classList.add('in');
+          io.unobserve(el);
+          el.addEventListener('transitionend', function done(ev) {
+            if (ev.target !== el || ev.propertyName !== 'transform') return;
+            el.removeEventListener('transitionend', done);
+            el.classList.add('ok');
+          });
+        });
+      }, { rootMargin: '0px 0px -6% 0px', threshold: 0.12 });
+      document.querySelectorAll('h2, .wrap > .card, .step, tr, .cards .card, .needs, footer').forEach(function (el) { io.observe(el); });
+    })();
+  })();
 </script>
 </body>
 </html>
