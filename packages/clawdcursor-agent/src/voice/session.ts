@@ -614,7 +614,7 @@ export class VoiceSession {
     if (source === 'hf' && isLoneWord(text)) { this.showPill(); return; }
     // ... and the rest of it is a request only when it is an instruction ("wait, open Notepad instead"). Anything else was the
     // stop and nothing more, or the early decode misheard: never a reason to go dormant.
-    if (stoppedEarly && !woke.woke && whileRunning(text) === 'ignore') { this.d.out('(not an instruction: listening)'); this.showPill(); return; }
+    if (stoppedEarly && !woke.woke && whileRunning(text, true) === 'ignore') { this.d.out('(not an instruction: listening)'); this.showPill(); return; }
     if (source === 'hf' && this.joining) { this.joinHeld(text, endedAt, said); return; }
     const addressed = source === 'hf' && this.addressed;
     if (source === 'hf') this.addressed = false;   // for this one utterance only
