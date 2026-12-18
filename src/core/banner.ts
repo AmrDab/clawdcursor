@@ -180,6 +180,13 @@ const REALTIME_PILL_OS = new Set(['win32', 'darwin']);
 const macScript = () => path.join(getPackageRoot(), 'scripts', 'mac', 'overlay.swift');
 const linuxScript = () => path.join(getPackageRoot(), 'scripts', 'linux', 'overlay.py');
 
+/**
+ * The name on the pill and on the pause card: "Realtime" when this server was started by a `clawdcursor realtime` run (the
+ * rule of realtime-link.ts realtimeToken: its run id and its token of 32+ characters), "ClawdCursor" for every other host.
+ */
+export const pillBrand = (env: NodeJS.ProcessEnv = process.env): string =>
+  (env.CLAWDCURSOR_RUN_ID && (env.CLAWDCURSOR_RT_TOKEN ?? '').length >= 32 ? 'Realtime' : 'ClawdCursor');
+
 // The paused text goes through the environment, not argv — no quoting of
 // arbitrary model-written text into a command line.
 export const overlayEnv = (mode: OverlayMode, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
@@ -188,6 +195,7 @@ export const overlayEnv = (mode: OverlayMode, extra: NodeJS.ProcessEnv = {}): No
   // Always set, so a stray variable in our own environment never shows.
   CLAWD_BANNER_ACTIVITY: mode.activity ?? '',
   CLAWD_BANNER_APP: mode.app ?? '',
+  CLAWD_BANNER_BRAND: pillBrand(),
   // The message is model-written: say so on screen, so injected text can't pose
   // as clawdcursor's own instructions. The drawer plays a short system sound when
   // the paused pill appears, so a user who isn't looking hears it's their turn

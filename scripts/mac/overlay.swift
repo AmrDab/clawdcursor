@@ -4,7 +4,7 @@
 // scripts/linux/overlay.py, driven by src/core/banner.ts. Compiled once with
 // `swiftc -O` into ~/.clawdcursor/bin (like the OCR helper).
 //
-//   overlay pill   the top-center pill. Running: a small dotted orb, "ClawdCursor",
+//   overlay pill   the top-center pill. Running: a small dotted orb, "ClawdCursor" (env CLAWD_BANNER_BRAND, when set),
 //                  what the agent is doing (env CLAWD_BANNER_ACTIVITY, then
 //                  "ACTIVITY <text>" lines on stdin), the time since it appeared
 //                  and a Stop button; Stop or a double-click prints BANNER_STOP.
@@ -1176,7 +1176,7 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMen
         } else if cmd == "TESTLISTEN" {
             listenClicked(nil)
         } else if cmd == "TESTPROBE" {
-            emit("PROBE listen=" + (runListen?.isHidden == false ? "True" : "False") + " hold=" + (runHold?.isHidden == false ? "True" : "False"))
+            emit("PROBE listen=" + (runListen?.isHidden == false ? "True" : "False") + " hold=" + (runHold?.isHidden == false ? "True" : "False") + " brand=" + (runBrand?.stringValue ?? ""))
         } else if cmd.hasPrefix("MENUPICK ") {
             pickMenu(String(cmd.dropFirst(9)).trimmingCharacters(in: .whitespaces))
         }
@@ -1349,6 +1349,9 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMen
 
     func pill() {
         let paused = ProcessInfo.processInfo.environment["CLAWD_BANNER_MODE"] == "paused"
+        // The name on the pill and the card: "Realtime" in a clawdcursor realtime run (CLAWD_BANNER_BRAND, banner.ts pillBrand).
+        let named = ProcessInfo.processInfo.environment["CLAWD_BANNER_BRAND"] ?? ""
+        let brandText = named.isEmpty ? "ClawdCursor" : named
         // The running pill sizes itself to its row (layoutRunning); 300 is only the starting width.
         let width: CGFloat = paused ? 460 : 300
         let content = PillView(frame: .zero)
@@ -1371,7 +1374,7 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMen
             let env = ProcessInfo.processInfo.environment
             let message = env["CLAWD_BANNER_MESSAGE"] ?? ""
             let app = env["CLAWD_BANNER_APP"] ?? ""
-            var titleText = "ClawdCursor \u{00B7} waiting for you"
+            var titleText = brandText + " \u{00B7} waiting for you"
             if !app.isEmpty { titleText += " \u{00B7} " + app }
             let title = label(titleText, size: 11, color: headerBlue, semibold: true)
             title.lineBreakMode = .byTruncatingTail
@@ -1496,7 +1499,7 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMen
             views.forEach { content.addSubview($0) }
         } else {
             // The pill's text is one weight heavier than it was (owner, 2026-12-17: the lighter weight read too thin on the dark panel).
-            let brand = label("ClawdCursor", size: 11, color: muted, bold: true)
+            let brand = label(brandText, size: 11, color: muted, bold: true)
             let initial = ProcessInfo.processInfo.environment["CLAWD_BANNER_ACTIVITY"] ?? ""
             workText = initial.isEmpty ? "Working" : initial
             let activity = label(workText, size: 12, color: .white, bold: true)

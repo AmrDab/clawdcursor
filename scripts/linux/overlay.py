@@ -166,6 +166,8 @@ def env_json(name):
 
 def run_pill():
     paused = os.environ.get('CLAWD_BANNER_MODE') == 'paused'
+    # The name on the pill and the card: "Realtime" in a clawdcursor realtime run (CLAWD_BANNER_BRAND, banner.ts pillBrand).
+    brand_text = os.environ.get('CLAWD_BANNER_BRAND') or 'ClawdCursor'
     provider = Gtk.CssProvider()
     provider.load_from_data(CSS)
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider,
@@ -233,7 +235,7 @@ def run_pill():
     activity_label = None  # set below in the running pill
 
     if paused:
-        title_text = 'ClawdCursor · waiting for you'
+        title_text = brand_text + ' · waiting for you'
         app = os.environ.get('CLAWD_BANNER_APP')
         if app:
             title_text += ' · ' + app
@@ -390,7 +392,7 @@ def run_pill():
         win.add(body)
     else:
         start_time = time.monotonic()
-        brand = Gtk.Label(label='ClawdCursor')
+        brand = Gtk.Label(label=brand_text)
         brand.get_style_context().add_class('brand')
         activity_label = Gtk.Label(label=os.environ.get('CLAWD_BANNER_ACTIVITY') or 'Working')
         activity_label.get_style_context().add_class('activity')

@@ -122,10 +122,23 @@ describe.runIf(process.platform === 'win32')('banner.ps1 (Windows only)', () => 
     expect(r.code).toBe(0);
   }, 40_000);
 
+  it('the pill of a realtime run says Realtime, before and after its first MIC line; any other pill says ClawdCursor', async () => {
+    const saved = { id: process.env.CLAWDCURSOR_RUN_ID, tok: process.env.CLAWDCURSOR_RT_TOKEN };
+    process.env.CLAWDCURSOR_RUN_ID = 'voice-1'; process.env.CLAWDCURSOR_RT_TOKEN = 'a'.repeat(64);   // as realtime starts its server (run.ts realtimeEntry)
+    let r: Awaited<ReturnType<typeof runPill>>;
+    try { r = await runPill({ activity: 'Working' }, ['TESTPROBE', 'MIC listening', 'TESTPROBE'], 500); }
+    finally {
+      for (const [k, v] of [['CLAWDCURSOR_RUN_ID', saved.id], ['CLAWDCURSOR_RT_TOKEN', saved.tok]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    }
+    expect(r.out.split(/\r?\n/).filter(l => l.startsWith('PROBE ')).map(l => l.split(' ').at(-1))).toEqual(['brand=Realtime', 'brand=Realtime']);
+    expect(r.err).toBe('');
+    expect(r.code).toBe(0);
+  }, 40_000);
+
   it('the play button: visible while dormant, a click writes LISTEN, hidden while working', async () => {
     const r = await runPill({ activity: 'Working' }, ['MIC dormant', 'TESTPROBE', 'TESTLISTEN', 'MIC working', 'TESTPROBE'], 1000);
     expect(r.out.split(/\r?\n/).filter(l => l.startsWith('PROBE ') || l === 'LISTEN')).toEqual(
-      ['PROBE listen=True hold=False', 'LISTEN', 'PROBE listen=False hold=True']);
+      ['PROBE listen=True hold=False brand=ClawdCursor', 'LISTEN', 'PROBE listen=False hold=True brand=ClawdCursor']);
     expect(r.err).toBe('');
     expect(r.code).toBe(0);
   }, 40_000);

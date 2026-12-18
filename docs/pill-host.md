@@ -64,13 +64,14 @@ The command gets clawdcursor's whole environment, plus:
 | --- | --- | --- |
 | `CLAWD_BANNER_ACTIVITY` | running | What the agent is doing when the pill appears, e.g. `running in background · Typing in Edge` or `requires foreground · Clicking in Paint`; the mode alone (`running in background`) before there is an activity. Empty: show a neutral word such as "Working". |
 | `CLAWD_BANNER_APP` | paused | The app the agent was working in, e.g. `Edge`, for the card's title. May be empty. |
+| `CLAWD_BANNER_BRAND` | both | The name the built-in pill and card show: `ClawdCursor`, or `Realtime` when the server was started by `clawdcursor realtime`. |
 | `CLAWD_BANNER_MODE` | paused | `paused`. |
 | `CLAWD_BANNER_MESSAGE` | paused | The instruction to show: `The agent says: ` followed by the agent's message (one line, at most 300 characters). Show it as it is: the prefix tells the user the text was written by the agent. |
 | `CLAWD_BANNER_CHOICES` | paused | Empty, or a JSON array of 2 to 6 strings (each at most 40 characters): one button per option. |
 | `CLAWD_BANNER_INPUT` | paused | Empty, or a JSON object `{"placeholder"?: string, "multiline"?: true}`: show a text box on the card. |
 | `CLAWD_PAUSE_SOUND` | paused | `1`: play a short sound when the card appears. `0`: stay silent. |
 
-`CLAWD_BANNER_ACTIVITY` and `CLAWD_BANNER_APP` are always set (possibly empty). The others are set only in the
+`CLAWD_BANNER_ACTIVITY`, `CLAWD_BANNER_APP` and `CLAWD_BANNER_BRAND` are always set (the first two possibly empty). The others are set only in the
 paused form.
 
 ## Commands on stdin
