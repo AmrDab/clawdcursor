@@ -93,7 +93,8 @@ describe.runIf(process.platform === 'win32')('banner.ps1 (Windows only)', () => 
       { id: 'model', label: 'Model and agent', children: [{ id: 'model:codex:default', label: 'Codex' }] }, { id: 'bad id!', label: 'Dropped' },
     ] };
     let seen: { w: number; h: number; affinity: number }[] = [];
-    const r = await runPill({ activity: 'Working' }, [`MENU ${JSON.stringify(menu)}`, 'MENUOPEN'], 0, async (_pid, send) => {
+    // The menu is realtime's: a MIC line first (an ordinary pill has no menu, below).
+    const r = await runPill({ activity: 'Working' }, ['MIC idle', `MENU ${JSON.stringify(menu)}`, 'MENUOPEN'], 0, async (_pid, send) => {
       await wait(1000);
       seen = windowsOf(_pid);
       send('MENUPICK model:claude:sonnet'); send('MENUPICK model'); send('MENUPICK nope');   // a choice; a parent and an unknown id are not choices
@@ -105,6 +106,18 @@ describe.runIf(process.platform === 'win32')('banner.ps1 (Windows only)', () => 
     expect(m[0].affinity).toBe(0x11);   // WDA_EXCLUDEFROMCAPTURE
     expect(r.out.split(/\r?\n/).filter(l => l.startsWith('CHOOSE '))).toEqual(['CHOOSE model:claude:sonnet']);
     expect(r.diedEarly, `pill died early: ${r.err}`).toBeUndefined();
+    expect(r.err).toBe('');
+    expect(r.code).toBe(0);
+  }, 40_000);
+
+  it('an ordinary pill (no MIC line) opens no menu: it would take the foreground from the app being worked in', async () => {
+    const menu = { title: 'clawdcursor realtime', state: 'Ready', kind: 'ok', items: [{ id: 'model:claude:opus', label: 'Opus' }] };
+    let seen: { w: number; h: number; affinity: number }[] = [];
+    const r = await runPill({ activity: 'Working' }, [`MENU ${JSON.stringify(menu)}`, 'MENUOPEN'], 0, async pid => {
+      await wait(1000);
+      seen = windowsOf(pid);
+    });
+    expect(seen.filter(w => Math.abs(w.w - 284) <= 3), `a menu-wide window among ${JSON.stringify(seen)}`).toEqual([]);
     expect(r.err).toBe('');
     expect(r.code).toBe(0);
   }, 40_000);
