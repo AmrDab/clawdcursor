@@ -38,6 +38,7 @@
     .logo img { width: 100%; height: auto; display: block; }
     .hero h1 { font-size: 2rem; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 10px; }
     .hero p { color: var(--text2); max-width: 560px; margin: 0 auto; font-size: 1.02rem; }
+    .hero .by { color: var(--text3); font-size: 0.85rem; letter-spacing: 0.04em; margin: -6px auto 22px; }
 
     h2 { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 2px; color: var(--cyan); margin: 44px 0 14px; }
 
@@ -87,6 +88,7 @@
       .js.play .logo .b { animation: streak-b 0.5s cubic-bezier(0.2, 0.7, 0.2, 1) 0.55s both; }
       .js .hero h1 { animation: rise 0.6s cubic-bezier(0.2, 0.7, 0.2, 1) 0.5s both; }
       .js .hero p { animation: rise 0.6s cubic-bezier(0.2, 0.7, 0.2, 1) 0.62s both; }
+      .js .hero .by { animation-delay: 0.4s; }
 
       .js :is(h2, .wrap > .card, .step, tr, .cards .card, .needs, footer) {
         opacity: 0; transform: translateY(18px);
@@ -111,6 +113,7 @@
 
   <div class="hero">
     <div class="logo"><img src="/logo.png" alt="Realtime" width="1200" height="253"></div>
+    <p class="by">powered by <a href="https://clawdcursor.com">clawdcursor</a></p>
     <h1>Say it. Your AI does it.</h1>
     <p>Talk to your computer. Your own Claude Code or Codex carries out what you say on your desktop through clawdcursor, in real time. Speech is turned into text on your computer, and the screen is read as text too, so no video model is needed.</p>
   </div>
