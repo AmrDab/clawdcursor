@@ -32,7 +32,7 @@
 
 ## Realtime: talk to it
 
-Run `clawdcursor` in a terminal, tap Ctrl+Win (macOS: Ctrl+Cmd, Linux: Ctrl+Super) or say "hey realtime", and say what
+Run `clawdcursor realtime` in a terminal, tap Ctrl+Win (macOS: Ctrl+Cmd, Linux: Ctrl+Super) or say "hey realtime", and say what
 you want done. Your own Claude Code or Codex does it on your desktop through clawdcursor. Speech is turned into text on
 your computer, with a one-time download of about 488 MB. Simple commands such as "open Spotify" run with no model call.
 It can make mistakes, and it asks on screen before anything it can't undo. Windows, macOS on Apple silicon, Linux (X11).

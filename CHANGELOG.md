@@ -5,12 +5,12 @@ All notable changes to Clawd Cursor will be documented in this file.
 ## [Unreleased]
 
 ### Added
-- **Realtime: talk to your computer.** Run `clawdcursor` in a terminal (or `clawdcursor realtime`), tap or hold the
+- **Realtime: talk to your computer.** Run `clawdcursor realtime` in a terminal (plain `clawdcursor` too), tap or hold the
   hotkey, or say "hey realtime", and say what you want done. Your own Claude Code or Codex carries it out on the desktop
   through clawdcursor, on your agent's plan: no cloud speech service and no extra API key. Windows (x64, ARM64), macOS
   on Apple silicon and Linux (x64, ARM64, X11); macOS on Intel is not supported. How to start:
   https://realtime.clawdcursor.com, full guide: docs/realtime.md.
-- **Two commands from install to talking:** `npm i -g clawdcursor`, then `clawdcursor`. The first start in a terminal
+- **Two commands from install to talking:** `npm i -g clawdcursor`, then `clawdcursor realtime`. The first start in a terminal
   asks the one-time desktop-control consent itself (the same question as `clawdcursor consent`).
 - **Speech stays on your computer.** Speech is turned into text on-device with NVIDIA Parakeet (sherpa-onnx on ONNX
   Runtime). The first start installs three small npm packages and the speech model, a download of about 488 MB (about
