@@ -70,6 +70,8 @@ export const EARLY_PAUSE_MS = 300;
 /** Speech that stops a running request with a new instruction must be at least this long and this loud (mean RMS of its loud chunks): more than it takes to be heard at all. */
 export const INTERRUPT_MIN_SECONDS = 0.5;
 export const INTERRUPT_RMS = 2 * SPEECH_RMS;
+/** A spoken answer to a card's text box must be as loud as that (said at the mic, not across the room) for at least this long: a one-word answer ("fifteen") is shorter than an instruction. */
+export const ANSWER_MIN_SECONDS = 0.2;
 const LEVEL_EVERY_MS = 100;
 const MAX_STEP_WORDS = 4;
 /** The note given to the agent about instant commands: the last few, and not longer than this. */
@@ -93,7 +95,7 @@ export function isStopWord(text: string, working = false): boolean {
 }
 
 /** What is known about a hands-free utterance besides its text: what its early decode already did, and whether it was long and loud enough to interrupt. */
-interface Said { opened?: EarlyOpen; stopped?: boolean; barged?: boolean; sure?: boolean; /** When the person began to say it. */ startedAt?: number }
+interface Said { opened?: EarlyOpen; stopped?: boolean; barged?: boolean; sure?: boolean; /** Loud enough, for long enough, to answer a card's text box (ANSWER_MIN_SECONDS). */ near?: boolean; /** When the person began to say it. */ startedAt?: number }
 /** An open, switch-to or go-to command run from the start of a sentence while the rest was still being said. */
 interface EarlyOpen { call: string; ok: Promise<boolean> }
 interface Queued { text: string; hf: boolean; opened?: EarlyOpen }
@@ -603,11 +605,13 @@ export class VoiceSession {
       // A card that woke a dormant realtime is not an invitation to anything said in the room: a spoken hands-free answer counts
       // only after the wake phrase ("hey realtime, yes"). Held-key and typed answers always count.
       if (this.cardFromDormant && source === 'hf' && !typed && !woke.woke) {
-        if (!this.cardWakeHinted) { this.cardWakeHinted = true; this.d.out('Say "hey realtime, yes" or tap the card.'); }
+        if (!this.cardWakeHinted) { this.cardWakeHinted = true; this.d.out(this.card.input ? 'Say "hey realtime" and your answer, or type it.' : 'Say "hey realtime, yes" or tap the card.'); }
         this.showPill();
         return;
       }
-      this.answerCard(text, source === 'ptt', typed);
+      // A text box takes what is said hands-free when it was said to realtime: after the wake phrase or a tap, or at the mic
+      // (near). Quieter speech is the room, and fills nothing in.
+      this.answerCard(text, source === 'ptt', typed, source === 'hf' && !typed && (woke.woke || this.addressed || !!said?.near));
       return;
     }
     // A lone filler, "okay", "and" or "yes" (the start of a sentence, or said to oneself) is never a request, follow-up or not. Keep listening, still addressed if it was.
@@ -1226,6 +1230,7 @@ export class VoiceSession {
     if (spoken < MIN_UTTERANCE_SECONDS * SAMPLE_RATE) return;
     h.ended = true;
     h.said.sure = h.loud >= INTERRUPT_MIN_SECONDS * SAMPLE_RATE && h.power / h.loud >= INTERRUPT_RMS;
+    h.said.near = h.loud >= ANSWER_MIN_SECONDS * SAMPLE_RATE && h.power / h.loud >= INTERRUPT_RMS;
     this.hfDecoding++;
     this.showPill();
     const started = this.clock();
@@ -1261,12 +1266,14 @@ export class VoiceSession {
     this.showPill();
   }
 
-  private answerCard(text: string, held: boolean, typed = false): void {
+  private answerCard(text: string, held: boolean, typed = false, spoken = false): void {
     const card = this.card!;
-    const a = matchCard(text, card, held, typed);
+    // A text box is filled in by what is dictated with the hotkey held, or said hands-free to realtime (`spoken`), as it was
+    // said. A lone filler ("um") is not an answer.
+    const a = matchCard(text, card, held || (spoken && !isLoneWord(text)), typed);
     if (!a) {
-      // A text box is answered by dictating while the hotkey is held; anything else is only said once what to say.
-      if (card.input && !held) { if (!this.cardHinted) { this.cardHinted = true; this.d.out(`Hold ${this.key()} to dictate your reply.`); } return; }
+      // Anything else is only said once what to do.
+      if (card.input && !held) { if (!this.cardHinted) { this.cardHinted = true; this.d.out(`Not heard clearly: say it again closer to the mic, or hold ${this.key()} to dictate.`); } return; }
       if (!this.cardWrong) { this.cardWrong = true; this.d.out('I did not catch which: say yes, no, the number or the name.'); }
       return;
     }
