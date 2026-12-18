@@ -49,13 +49,19 @@ describe('fillers do not defeat the instant and media matchers', () => {
 describe('isInstruction: what hands-free acts on', () => {
   it.each([
     'open paint', 'please open notepad', 'search for cheap flights to Rome', 'write an email to Dana saying I am late', 'what time is it', 'what is on my screen',
-    'can you summarize this page', 'pause', 'next song', 'volume up', 'close this window', 'okay, find the invoice from May', 'show me the downloads folder',
+    'can you summarize this page', 'could you open my calendar', 'will you close chrome', 'pause', 'next song', 'volume up', 'close this window', 'okay, find the invoice from May', 'show me the downloads folder',
   ])('%s: yes', t => expect(isInstruction(t, { followUp: false })).toBe(true));
   it.each([
     "I'm walking down the street with my baby", 'and then she said she would call me back tomorrow', 'oh my god that is hilarious',
     'love me like you do', 'the weather has been so nice lately', 'yeah yeah', 'hmm', 'it was a long time ago when we first met in the city', '',
     'we should probably get dinner later tonight if you want to come along with us this time',
+    // the speaker about themselves, to someone in the room or to oneself (heard on a Mac while a task ran: "Can I go ahead?")
+    'Can I go ahead?', 'could I borrow your charger', 'so can we leave now', 'would I need a coat', 'will we make it in time', 'should I call him back',
+    'let me think', 'let me see what she sent', 'okay let me check',
   ])('%s: no', t => expect(isInstruction(t, { followUp: false })).toBe(false));
+  it('the speaker about themselves is not a follow-up either', () => {
+    for (const t of ['can I go ahead', 'let me see']) expect(isInstruction(t, { followUp: true })).toBe(false);
+  });
   it('a long monologue is never an instruction, even if it starts with a verb', () => {
     expect(isInstruction(`open ${'word '.repeat(30)}`, { followUp: false })).toBe(false);
   });

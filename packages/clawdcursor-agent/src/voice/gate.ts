@@ -102,6 +102,8 @@ const FOLLOW = new Set(['it', 'that', 'this', 'those', 'them', 'these', 'again',
 export const MAX_INSTRUCTION_WORDS = 25;
 export const MAX_FOLLOW_WORDS = 10;
 const FILLER = /^(?:(?:hey|ok|okay|um+|uh+|uhm|erm|alright|great|so|well|and|please|kindly)\s+)+/;
+/** The speaker about themselves ("can I go ahead?", "could we leave now", "let me think"): said to someone in the room, or to oneself, never a request to realtime. */
+const SELF = /^(?:(?:can|could|would|will|should|may|might|shall) (?:i|we)|let me)\b/;
 
 export interface GateContext {
   /** One finished a moment ago (not one still running: then only a clear instruction counts, the room is full of other talk): a short remark may be about it. */
@@ -117,6 +119,7 @@ export function isInstruction(text: string, ctx: GateContext): boolean {
   if (words.length > MAX_INSTRUCTION_WORDS) return false;
   const body = t.replace(FILLER, '');
   const first = body.split(' ')[0];
+  if (SELF.test(body)) return false;
   if (IMPERATIVES.has(first) || QUESTIONS.has(first)) return true;
   if (ctx.followUp && words.length <= MAX_FOLLOW_WORDS && (FOLLOW.has(first) || IMPERATIVES.has(first))) return true;
   return false;
