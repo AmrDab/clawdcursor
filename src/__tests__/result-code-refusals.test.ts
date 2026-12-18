@@ -65,6 +65,6 @@ describe('every refusal a tool writes has a code, never UNKNOWN', () => {
     const c = classifyResult(text, true, true)!;
     expect(c.code).toBe(code);
     expect(c.code).not.toBe('UNKNOWN');
-    expect(c.hint.length).toBeGreaterThan(10);
+    expect(c.hint?.length ?? 0).toBeGreaterThan(10);
   });
 });
