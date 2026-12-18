@@ -23,6 +23,8 @@ All notable changes to Clawd Cursor will be documented in this file.
   model itself (the first 2 s of what is said while dormant), so there is no second model; on a computer too slow for
   it (2 s of speech decoded in over 0.7 s) it is off and you tap instead. Tapping the hotkey to go dormant drops the
   hands-free requests still queued (the running one continues; typed and held-key requests stay). Hands-free acts only on speech clearly meant for it, decided on your computer.
+- **A hands-free sentence that stops mid-way waits for the rest.** Speech ending on "the", "of", "and", "to" or a comma
+  waits up to 3 s and is joined with what follows, whatever its length, before it is judged or sent.
 - **The speech model is chosen for your computer.** The default is Parakeet 0.6B v3 (25 languages). On a computer that
   decodes it too slowly and has an English system language, realtime fetches Parakeet 110M (108 MB, English only, about
   2 to 5 times faster), tries it and uses it if it passes. A model you pick yourself is never replaced.

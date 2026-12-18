@@ -39,7 +39,7 @@ class FakeAgent implements VoiceAgent {
   close() { this.closed = true; }
 }
 
-function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; media?: ToolCaller; link?: Link; wakeCheck?: Promise<boolean>; startDormant?: boolean; resume?: () => Promise<boolean>; idleMs?: number; followMs?: number; joinMs?: number; learn?: LearnDeps; clock?: () => number; certainty?: { reset(): void; describe(): string }; instantRetryMs?: number } = {}) {
+function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; media?: ToolCaller; link?: Link; wakeCheck?: Promise<boolean>; startDormant?: boolean; resume?: () => Promise<boolean>; idleMs?: number; followMs?: number; joinMs?: number; incompleteMs?: number; learn?: LearnDeps; clock?: () => number; certainty?: { reset(): void; describe(): string }; instantRetryMs?: number } = {}) {
   const lines: string[] = [];
   const mics: FakeMic[] = [];
   const agent = new FakeAgent();
@@ -47,7 +47,7 @@ function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolC
   const hook: Hook & { stopped: boolean } = { stopped: false, start() { /* the test calls onKey */ }, stop() { this.stopped = true; } };
   const recognizer = { transcribe: vi.fn(async () => heard.shift() ?? '') };
   const session = new VoiceSession({ postRollMs: 0,
-    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, wakeCheck: opts.wakeCheck, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, micRetryMs: opts.micRetryMs, turnMaxMs: opts.turnMaxMs, instantRetryMs: opts.instantRetryMs ?? 5, followMs: opts.followMs, joinMs: opts.joinMs ?? 0, learn: opts.learn, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
+    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, wakeCheck: opts.wakeCheck, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, micRetryMs: opts.micRetryMs, turnMaxMs: opts.turnMaxMs, instantRetryMs: opts.instantRetryMs ?? 5, followMs: opts.followMs, joinMs: opts.joinMs ?? 0, incompleteMs: opts.incompleteMs ?? 0, learn: opts.learn, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
     saveAudio: opts.saveAudio, now: () => new Date('2026-12-15T12:00:00Z'),
   });
   /** hold, speak `s` seconds, release */
@@ -795,10 +795,10 @@ const loud = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE)).fill(0
 const quiet = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE));
 
 type LearnDeps = NonNullable<ConstructorParameters<typeof VoiceSession>[0]['learn']>;
-function hands(opts: { learn?: LearnDeps; transcripts?: string[]; wake?: boolean; wakeCheck?: Promise<boolean>; idleMs?: number; instant?: ToolCaller; media?: ToolCaller; followMs?: number; joinMs?: number; startDormant?: boolean; resume?: () => Promise<boolean>; certainty?: { reset(): void; describe(): string } } = {}) {
+function hands(opts: { learn?: LearnDeps; transcripts?: string[]; wake?: boolean; wakeCheck?: Promise<boolean>; idleMs?: number; instant?: ToolCaller; media?: ToolCaller; followMs?: number; joinMs?: number; incompleteMs?: number; startDormant?: boolean; resume?: () => Promise<boolean>; certainty?: { reset(): void; describe(): string } } = {}) {
   const link = new FakeLink();
   let t = 1_000_000;
-  const r = rig({ transcripts: opts.transcripts, link, wakeCheck: opts.wake === false ? undefined : opts.wakeCheck ?? Promise.resolve(true), startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, followMs: opts.followMs, joinMs: opts.joinMs, instant: opts.instant, media: opts.media, certainty: opts.certainty, learn: opts.learn, clock: () => t });
+  const r = rig({ transcripts: opts.transcripts, link, wakeCheck: opts.wake === false ? undefined : opts.wakeCheck ?? Promise.resolve(true), startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, followMs: opts.followMs, joinMs: opts.joinMs, incompleteMs: opts.incompleteMs, instant: opts.instant, media: opts.media, certainty: opts.certainty, learn: opts.learn, clock: () => t });
   const advance = (ms: number) => { t += ms; };
   /** a quick tap of the hotkey */
   const tap = async () => { r.session.onKey('down'); advance(100); r.session.onKey('up'); await tick(); };
@@ -1062,6 +1062,71 @@ describe('hands-free: what it acts on', () => {
       await h.say(); await h.say();
       await new Promise(r => setTimeout(r, 120));
       expect(h.agent.sent).toEqual([]);
+    });
+  });
+  describe('a request that stops mid-sentence waits for the rest', () => {
+    it('"Okay, what kind of" then "day is it today?" is one request, and nothing is sent before the second part', async () => {
+      const h = hands({ transcripts: ['Okay, what kind of', 'day is it today?'], incompleteMs: 300 });
+      h.session.start();
+      await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+      await h.say();
+      expect(h.agent.sent).toEqual([]);
+      await h.say();
+      expect(h.agent.sent).toEqual(['Okay, what kind of day is it today?']);
+    });
+    it('"open the" alone is sent only after the wait', async () => {
+      const h = hands({ transcripts: ['open the'], incompleteMs: 40 });
+      h.session.start();
+      await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+      await h.say();
+      expect(h.agent.sent).toEqual([]);
+      await new Promise(r => setTimeout(r, 120));
+      expect(h.agent.sent).toEqual(['open the']);   // addressed by the tap
+    });
+    it('a fragment the gate would refuse alone is sent when the joined text is an instruction', async () => {
+      const h = hands({ transcripts: ['open the invoice folder', 'okay, the', 'volume up'], incompleteMs: 300 });
+      h.session.start();
+      await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+      await h.say();                                   // the first utterance after the tap is for us
+      h.agent.settle({ ok: true, text: 'Opened it.' });
+      await tick(); await tick();
+      h.advance(60_000);
+      await h.say();
+      expect(h.agent.sent).toEqual(['open the invoice folder']);   // held, not judged
+      expect(h.link.pills.at(-1)).not.toBe('dormant');
+      await h.say();
+      expect(h.agent.sent).toEqual(['open the invoice folder', 'okay, the volume up']);
+      expect(h.lines.some(l => /Dormant/.test(l))).toBe(false);
+    });
+    it('a short request joined with a part that is still unfinished waits again: "Send it", "to the", "printer"', async () => {
+      const h = hands({ transcripts: ['Send it', 'to the', 'printer'], joinMs: 300, incompleteMs: 300 });
+      h.session.start();
+      await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+      await h.say(); await h.say();
+      expect(h.agent.sent).toEqual([]);
+      await h.say();
+      expect(h.agent.sent).toEqual(['Send it to the printer']);
+    });
+    it('"stop" during the wait drops it', async () => {
+      const h = hands({ transcripts: ['open the', 'stop'], incompleteMs: 60 });
+      h.session.start();
+      await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+      await h.say(); await h.say();
+      await new Promise(r => setTimeout(r, 120));
+      expect(h.agent.sent).toEqual([]);
+    });
+    it('push-to-talk ending in "the" is sent at once', async () => {
+      const h = hands({ transcripts: ['open the'], incompleteMs: 5000 });
+      h.session.start();
+      h.session.onKey('down'); h.mics.at(-1)!.onChunk!(loud(0.6)); h.advance(600); h.session.onKey('up');   // held, not a tap
+      await tick(); await tick();
+      expect(h.agent.sent).toEqual(['open the']);
+    });
+    it('"hey realtime, open the" then "notepad" is one woken request', async () => {
+      const h = hands({ transcripts: ['hey realtime, open the', 'notepad'], incompleteMs: 300, startDormant: true });
+      h.session.start();
+      await h.say(); await h.say();
+      expect(h.agent.sent).toEqual(['open the notepad']);
     });
   });
   it('a sound too short to be speech is not decoded', async () => {

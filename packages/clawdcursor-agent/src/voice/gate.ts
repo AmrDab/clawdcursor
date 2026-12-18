@@ -125,6 +125,18 @@ export function isInstruction(text: string, ctx: GateContext): boolean {
   return false;
 }
 
+/** Words a sentence cannot end on: an article, a preposition that needs its object, a conjunction, a possessive, a filler. */
+const DANGLING = new Set(['a', 'an', 'the', 'of', 'to', 'for', 'with', 'from', 'into', 'onto', 'about', 'between', 'than', 'and', 'or', 'but', 'because', 'if', 'my', 'your', 'our', 'their', 'um', 'uh', 'er', 'erm', 'uhm']);
+
+/** Does the text plainly stop mid-sentence ("what kind of", "open the", "wait,")? Pure; conservative: "in", "it", "now" and the like can end a complete request. */
+export function seemsIncomplete(text: string): boolean {
+  const t = text.trim();
+  if (/[?!]$/.test(t)) return false;
+  if (/(?:[,;:\-–—…]|\.\.\.)$/.test(t)) return true;
+  const last = t.replace(/[.\s]+$/, '').split(/\s+/).pop()!.toLowerCase().replace(/^["'“‘]+|["'”’]+$/g, '');
+  return DANGLING.has(last);
+}
+
 // ── answering a card ──
 
 /** How a card's own option is worded, to find "the yes one" among its choices. Not what the person may say. */

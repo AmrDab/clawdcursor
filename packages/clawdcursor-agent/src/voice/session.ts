@@ -14,7 +14,7 @@ import { checkHotkey } from './hotkey-cmd';
 import { buildMenu, CLAUDE_ALIASES, modelText, type AgentAvail, type SpeechOption } from './menu';
 import type { RealtimeConfig } from './config';
 import type { HotkeyEvent } from './hotkey';
-import { describeAnswer, isInstruction, isLoneWord, matchCard, matchWake, startsMedia, stripWake } from './gate';
+import { describeAnswer, isInstruction, isLoneWord, matchCard, matchWake, seemsIncomplete, startsMedia, stripWake } from './gate';
 import { matchInstant, matchMedia, type InstantCommand } from './instant';
 import type { CardInfo, Link, PillState } from './link';
 import { isCorrection, troubleOf, type RunRecord } from './learn';
@@ -52,6 +52,8 @@ export const FOLLOW_MS = 20_000;
 /** A short hands-free request (this many words or fewer) waits this long for the rest of a sentence the person paused in, before it is sent. */
 export const JOIN_MS = 1200;
 export const JOIN_WORDS = 4;
+/** How long hands-free text that stops mid-sentence ("open the") waits for the rest, whatever its length. */
+export const INCOMPLETE_MS = 3000;
 /** What counts as speech in hands-free (RMS of a mic chunk), how long a silence ends an utterance, and the shortest utterance worth decoding. */
 export const SPEECH_RMS = 0.015;
 export const UTTERANCE_END_MS = 900;
@@ -160,6 +162,7 @@ export interface SessionDeps {
   report?: () => Promise<string>;
   followMs?: number;
   joinMs?: number;
+  incompleteMs?: number;
   postRollMs?: number;
   armTimeoutMs?: number;
 }
@@ -205,7 +208,7 @@ export class VoiceSession {
   private resumeNeeded = false;                    // the pill's Stop is still in force: the next request gives control back first
   private resuming: Promise<boolean> | null = null;
   /** A short hands-free request held back for the rest of the sentence (see holdShort). */
-  private joining: { text: string; endedAt?: number; timer: ReturnType<typeof setTimeout>; since: number } | null = null;
+  private joining: { text: string; endedAt?: number; timer: ReturnType<typeof setTimeout>; since: number; ctx?: { woke: boolean; addressed: boolean } } | null = null;
   /** The last agent run, for a correction that comes after it; and the troubled run waiting for its review, and the review under way. */
   private lastRun: { rec: RunRecord; doneAt: number; settled: boolean } | null = null;
   private reviewDue: { rec: RunRecord; doneAt: number; settled: boolean }[] = [];
@@ -546,11 +549,17 @@ export class VoiceSession {
     if (source === 'hf' && this.joining) { this.joinHeld(text, endedAt); return; }
     const addressed = source === 'hf' && this.addressed;
     if (source === 'hf') this.addressed = false;   // for this one utterance only
-    if (source === 'hf' && !woke.woke && !addressed && !isInstruction(text, { followUp: !this.running && this.clock() - this.lastDoneAt < (this.d.followMs ?? FOLLOW_MS) })) {
+    if (source === 'hf' && this.holdIncomplete(text, endedAt, { woke: woke.woke, addressed })) return;
+    this.finish(text, source, endedAt, { woke: woke.woke, addressed }, true);
+  }
+
+  /** The rest of the path for a transcript: the gate (not for realtime: dormant), the short hold, then the agent. */
+  private finish(text: string, source: 'ptt' | 'hf', endedAt: number | undefined, ctx: { woke: boolean; addressed: boolean }, mayHold: boolean): void {
+    if (source === 'hf' && !ctx.woke && !ctx.addressed && !isInstruction(text, { followUp: !this.running && this.clock() - this.lastDoneAt < (this.d.followMs ?? FOLLOW_MS) })) {
       this.goDormant("that was not for me");
       return;
     }
-    if (source === 'hf' && this.holdShort(text, endedAt)) return;
+    if (mayHold && source === 'hf' && this.holdShort(text, endedAt)) return;
     this.sendHeard(text, source, endedAt);
   }
 
@@ -570,6 +579,19 @@ export class VoiceSession {
     const ms = this.d.joinMs ?? JOIN_MS;
     if (ms <= 0 || text.split(/\s+/).length > JOIN_WORDS) return false;
     if ((this.d.instant && matchInstant(text)) || (this.d.media && matchMedia(text))) return false;
+    this.hold(text, endedAt, ms);
+    return true;
+  }
+
+  /** Hands-free text that stops mid-sentence waits INCOMPLETE_MS before the gate has seen it; the gate then judges it with what it was said with (a wake, a tap). */
+  private holdIncomplete(text: string, endedAt: number | undefined, ctx: { woke: boolean; addressed: boolean }): boolean {
+    const ms = this.d.incompleteMs ?? INCOMPLETE_MS;
+    if (ms <= 0 || !seemsIncomplete(text)) return false;
+    this.hold(text, endedAt, ms, ctx);
+    return true;
+  }
+
+  private hold(text: string, endedAt: number | undefined, ms: number, ctx?: { woke: boolean; addressed: boolean }): void {
     const since = this.clock();
     const fire = (): void => {
       const h = this.joining;
@@ -577,20 +599,24 @@ export class VoiceSession {
       // Speech has started (or is being decoded): it joins this one when it arrives, so wait for it (up to a limit).
       if ((this.hf.speaking || this.hfDecoding > 0) && this.clock() - h.since < 8000) { h.timer = setTimeout(fire, 100); h.timer.unref?.(); return; }
       this.joining = null;
-      this.sendHeard(h.text, 'hf', h.endedAt);
+      if (ctx) this.finish(h.text, 'hf', h.endedAt, ctx, false); else this.sendHeard(h.text, 'hf', h.endedAt);
     };
     const timer = setTimeout(fire, ms);
     timer.unref?.();
-    this.joining = { text, endedAt, timer, since };
+    this.joining = { text, endedAt, timer, since, ctx };
     this.showPill();
-    return true;
   }
 
   private joinHeld(more: string, endedAt?: number): void {
     const h = this.joining!;
     clearTimeout(h.timer); this.joining = null;
     const lower = /^I\b/.test(more) ? more : more.replace(/^[A-Z]/, c => c.toLowerCase());
-    this.sendHeard(`${h.text.replace(/[\s.,;:!?]+$/, '')} ${lower}`, 'hf', endedAt ?? h.endedAt);
+    const text = `${h.text.replace(/[\s.,;:!?]+$/, '')} ${lower}`;
+    // A short hold had already passed the gate: what it joins is for realtime too. Still unfinished, either kind waits again.
+    const ctx = h.ctx ?? { woke: false, addressed: true };
+    if (this.holdIncomplete(text, endedAt ?? h.endedAt, ctx)) return;
+    if (!h.ctx) { this.sendHeard(text, 'hf', endedAt ?? h.endedAt); return; }
+    this.finish(text, 'hf', endedAt ?? h.endedAt, h.ctx, true);
   }
 
   private submit(text: string, hf = false): void {

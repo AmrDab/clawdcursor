@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { matchInstant, matchMedia } from '../src/voice/instant';
-import { isInstruction, isLoneWord, matchCard, matchWake, startsMedia, stripWake } from '../src/voice/gate';
+import { isInstruction, isLoneWord, matchCard, matchWake, seemsIncomplete, startsMedia, stripWake } from '../src/voice/gate';
 import { Thread } from '../src/voice/thread';
 import type { CardInfo } from '../src/voice/link';
 
@@ -219,4 +219,13 @@ describe('isLoneWord', () => {
   });
   it.each(['Okay.', 'um', 'Yes', 'no!', 'Yeah,', 'hmm...', 'thank you', 'So', 'And', 'and.', 'But', 'Or', 'Then', 'Er', 'Uh,'])('%s', t => expect(isLoneWord(t)).toBe(true));
   it.each(['open paint', 'okay open paint', 'yes please do', 'what time is it', 'um okay', '', 'and then save it'])('not: %s', t => expect(isLoneWord(t)).toBe(false));
+});
+
+describe('seemsIncomplete', () => {
+  it('is true for text that plainly stops mid-sentence', () => {
+    for (const t of ['Okay, what kind of', 'open the', 'send it to', 'copy this and', 'um, open my', 'wait,', 'open the...', 'and then...']) expect(seemsIncomplete(t)).toBe(true);
+  });
+  it('is false for a finished request or one ending on a word that can end one', () => {
+    for (const t of ['turn it on', 'zoom in', 'what time is it?', 'open notepad.', 'log in', 'call her', 'close that']) expect(seemsIncomplete(t)).toBe(false);
+  });
 });
