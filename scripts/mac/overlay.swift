@@ -82,6 +82,14 @@ func option(_ name: String, _ fallback: String) -> String {
     return fallback
 }
 
+/// A repeating timer that keeps firing while a menu (or any tracking loop) is open: the default run-loop mode pauses then,
+/// which froze the pill's orb, roll and marquee for as long as its menu was up.
+func commonTimer(_ interval: TimeInterval, _ block: @escaping (Timer) -> Void) -> Timer {
+    let t = Timer(timeInterval: interval, repeats: true, block: block)
+    RunLoop.main.add(t, forMode: .common)
+    return t
+}
+
 func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> NSColor {
     return NSColor(srgbRed: r / 255, green: g / 255, blue: b / 255, alpha: 1)
 }
@@ -280,7 +288,7 @@ final class ThreadLineView: NSView {
     func startRoll() {
         rollStart = Date()
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+        timer = commonTimer(1.0 / 30) { [weak self] _ in
             guard let self = self, let rows = self.shown else { self?.timer?.invalidate(); return }
             self.needsDisplay = true
             if self.rollPos(rows) >= CGFloat(rows.count - 1) { self.timer?.invalidate(); self.timer = nil }
@@ -472,7 +480,7 @@ final class OrbView: NSView {
     /// The breathing ring (idle and dormant, most of a realtime session) needs only about 4.
     func schedule() {
         redraw?.invalidate()
-        redraw = Timer.scheduledTimer(withTimeInterval: state == "breathing" ? 0.25 : 0.1, repeats: true) { [weak self] _ in
+        redraw = commonTimer(state == "breathing" ? 0.25 : 0.1) { [weak self] _ in
             guard let self = self else { return }
             // The glow eases toward 0.15 + 0.45 x level while the mic listens, and back to nothing.
             let target = self.glow ? 0.15 + 0.45 * self.level : 0
@@ -493,7 +501,7 @@ final class OrbView: NSView {
         let t = state == "paused" ? frozen : clock(state)
         let centre = box / 2, radius = centre * 0.82, scale = pow(box / 300, 0.6)
         // The running pill's orb view is larger than its 20 pt orb (the glow needs room): the orb sits in the middle.
-        let pad = (min(bounds.width, bounds.height) - box) / 2
+        let pad = (min(bounds.width, bounds.height) - CGFloat(box)) / 2
         // Behind the orb, while the mic listens: a soft blue radial glow, 0.15 + 0.45 x level, fading linearly to the edge.
         let target = glow ? 0.15 + 0.45 * level : 0
         let gl = redraw == nil ? target : glowNow
@@ -1198,66 +1206,79 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMen
     /// the app under it (it sits where browsers keep their tab strip and address bar), then comes back on its own.
     var hideToken = 0
     func listenForCommands() {
-        var pending = ""
-        FileHandle.standardInput.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            if data.isEmpty {   // EOF: the parent is gone, and neither the pill nor the outline may outlive it
-                handle.readabilityHandler = nil
-                DispatchQueue.main.async { NSApp.terminate(nil) }
-                return
-            }
-            pending += String(decoding: data, as: UTF8.self)
-            while let nl = pending.firstIndex(of: "\n") {
-                let line = pending[..<nl].trimmingCharacters(in: .whitespaces)
-                pending = String(pending[pending.index(after: nl)...])
-                if line.hasPrefix("HIDE "), let ms = Int(line.dropFirst(5)) {
-                    DispatchQueue.main.async { self?.hide(for: ms) }
-                } else if line.hasPrefix("ACTIVITY ") {
-                    let text = String(line.dropFirst(9))
-                    DispatchQueue.main.async { self?.activityLine(text) }
-                } else if line == "HELD ON" || line == "HELD OFF" {
-                    let on = line == "HELD ON"
-                    DispatchQueue.main.async { self?.setHeld(on) }
-                } else if line.hasPrefix("ORB ") {
-                    let asked = String(line.dropFirst(4)).trimmingCharacters(in: .whitespaces)
-                    // Anything the orb does not know is the orbits, as on Windows.
-                    let state = ["working", "paused", "listening", "searching", "breathing"].contains(asked) ? asked : "working"
-                    DispatchQueue.main.async { (self?.runDot as? OrbView)?.state = state }
-                } else if line.hasPrefix("MIC ") {
-                    let state = String(line.dropFirst(4)).trimmingCharacters(in: .whitespaces)
-                    DispatchQueue.main.async { self?.setMic(state) }
-                } else if line.hasPrefix("LEVEL ") {
-                    if let v = Double(line.dropFirst(6).trimmingCharacters(in: .whitespaces)) {
-                        DispatchQueue.main.async { (self?.runDot as? OrbView)?.level = v }
+        // A blocking read on its own thread (as keywatch does): a readabilityHandler missed the EOF in a Mac run and the pill
+        // outlived its stdin; a read() that returns 0 cannot miss it. Lines are cut on bytes, so a character split between two
+        // reads stays whole.
+        Thread.detachNewThread { [weak self] in
+            var pending = [UInt8]()
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let n = read(0, &buffer, buffer.count)
+                if n == 0 { break }
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    break
+                }
+                pending.append(contentsOf: buffer[0..<n])
+                while let nl = pending.firstIndex(of: 10) {
+                    let line = String(decoding: pending[0..<nl], as: UTF8.self).trimmingCharacters(in: .whitespaces)
+                    pending.removeSubrange(0...nl)
+                    if line.hasPrefix("HIDE "), let ms = Int(line.dropFirst(5)) {
+                        DispatchQueue.main.async { self?.hide(for: ms) }
+                    } else if line.hasPrefix("ACTIVITY ") {
+                        let text = String(line.dropFirst(9))
+                        DispatchQueue.main.async { self?.activityLine(text) }
+                    } else if line == "HELD ON" || line == "HELD OFF" {
+                        let on = line == "HELD ON"
+                        DispatchQueue.main.async { self?.setHeld(on) }
+                    } else if line.hasPrefix("ORB ") {
+                        let asked = String(line.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+                        // Anything the orb does not know is the orbits, as on Windows.
+                        let state = ["working", "paused", "listening", "searching", "breathing"].contains(asked) ? asked : "working"
+                        DispatchQueue.main.async { (self?.runDot as? OrbView)?.state = state }
+                    } else if line.hasPrefix("MIC ") {
+                        let state = String(line.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+                        DispatchQueue.main.async { self?.setMic(state) }
+                    } else if line.hasPrefix("LEVEL ") {
+                        if let v = Double(line.dropFirst(6).trimmingCharacters(in: .whitespaces)) {
+                            DispatchQueue.main.async { (self?.runDot as? OrbView)?.level = v }
+                        }
+                    } else if line.hasPrefix("LINES ") {
+                        let json = String(line.dropFirst(6))
+                        DispatchQueue.main.async { self?.setThread(json) }
+                    } else if line.hasPrefix("MENU ") {
+                        let json = String(line.dropFirst(5))
+                        DispatchQueue.main.async { self?.setMenu(json) }
+                    } else if testCommands && (line == "MENUOPEN" || line == "TESTLISTEN" || line == "TESTPROBE" || line.hasPrefix("MENUPICK ")) {
+                        let cmd = line
+                        DispatchQueue.main.async { self?.testCommand(cmd) }
+                    } else if line == "TARGET" || line.hasPrefix("TARGET ") {
+                        // Pairs after the word: <window number or 0> <pid>.
+                        let parts = line.split(separator: " ")
+                        var found: [(num: Int, pid: Int)] = []
+                        var i = 1
+                        while i + 1 < parts.count {
+                            if let pid = Int(parts[i + 1]), pid != 0 { found.append((num: Int(parts[i]) ?? 0, pid: pid)) }
+                            i += 2
+                        }
+                        DispatchQueue.main.async { self?.targets = found }
+                    } else if line == "ON" || line == "OFF" {
+                        DispatchQueue.main.async { self?.glowOn = line == "ON" }
+                    } else if line == "GHOST" || line.hasPrefix("GHOST ") {
+                        let parts = line.split(separator: " ")
+                        let point = parts.count > 2 ? Double(parts[1]).flatMap { x in Double(parts[2]).map { y in CGPoint(x: x, y: y) } } : nil
+                        DispatchQueue.main.async { self?.showGhost(point) }
                     }
-                } else if line.hasPrefix("LINES ") {
-                    let json = String(line.dropFirst(6))
-                    DispatchQueue.main.async { self?.setThread(json) }
-                } else if line.hasPrefix("MENU ") {
-                    let json = String(line.dropFirst(5))
-                    DispatchQueue.main.async { self?.setMenu(json) }
-                } else if testCommands && (line == "MENUOPEN" || line == "TESTLISTEN" || line == "TESTPROBE" || line.hasPrefix("MENUPICK ")) {
-                    let cmd = line
-                    DispatchQueue.main.async { self?.testCommand(cmd) }
-                } else if line == "TARGET" || line.hasPrefix("TARGET ") {
-                    // Pairs after the word: <window number or 0> <pid>.
-                    let parts = line.split(separator: " ")
-                    var found: [(num: Int, pid: Int)] = []
-                    var i = 1
-                    while i + 1 < parts.count {
-                        if let pid = Int(parts[i + 1]), pid != 0 { found.append((num: Int(parts[i]) ?? 0, pid: pid)) }
-                        i += 2
-                    }
-                    DispatchQueue.main.async { self?.targets = found }
-                } else if line == "ON" || line == "OFF" {
-                    DispatchQueue.main.async { self?.glowOn = line == "ON" }
-                } else if line == "GHOST" || line.hasPrefix("GHOST ") {
-                    let parts = line.split(separator: " ")
-                    let point = parts.count > 2 ? Double(parts[1]).flatMap { x in Double(parts[2]).map { y in CGPoint(x: x, y: y) } } : nil
-                    DispatchQueue.main.async { self?.showGhost(point) }
                 }
             }
+            // EOF: the parent is gone, and neither the pill nor the outline may outlive it.
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+            sleep(3)
+            exit(0)   // terminate was held up: leave anyway
         }
+        // The parent died while something else still holds the pipe: reparented to launchd, so leave too.
+        let orphaned = Timer(timeInterval: 2, repeats: true) { _ in if getppid() == 1 { NSApp.terminate(nil) } }
+        RunLoop.main.add(orphaned, forMode: .common)
     }
 
     func hide(for ms: Int) {
@@ -1573,8 +1594,8 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMen
 
         // The running pill's clock; the card's orb moves by itself.
         if !paused {
-            timer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] _ in self?.updateClock() }
-            marqueeTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.stepMarquee() }
+            timer = commonTimer(0.7) { [weak self] _ in self?.updateClock() }
+            marqueeTimer = commonTimer(1.0 / 30) { [weak self] _ in self?.stepMarquee() }
         }
     }
 
@@ -1643,7 +1664,7 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMen
     func windowOutline() {
         outlineColor = option("--color", "#f59e0b")
         listenForCommands()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        timer = commonTimer(0.1) { [weak self] _ in
             guard let self = self else { return }
             let frames = self.targetFrames()
             while self.outlineWindows.count < frames.count {
@@ -1787,7 +1808,7 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMen
         }
         listenForCommands()   // stdin: ON / OFF / HIDE <ms>, and its EOF ends the glow
         // A HIDE runs out by itself: the glow comes back if it is still wanted.
-        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.updateGlow() }
+        timer = commonTimer(0.1) { [weak self] _ in self?.updateGlow() }
     }
 }
 

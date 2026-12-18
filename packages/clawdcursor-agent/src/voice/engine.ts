@@ -99,7 +99,10 @@ export function createHook(req: Requirer, hotkeySpec: string, platform: string =
   const hotkey = parseHotkey(hotkeySpec);
   let tracker = new HotkeyTracker(hotkey, UiohookKey);
   let capturing: { chord: ChordCapture; done: (spec: string | null) => void } | null = null;
-  const finish = (spec: string | null) => { const c = capturing; capturing = null; c?.done(spec); };
+  // The Swift watcher reports only these keys by code (besides modifiers and Escape): the hotkey's main key.
+  const watch = (h: ReturnType<typeof parseHotkey>) => source.setWatched?.(h.key ? [h.key] : []);
+  watch(hotkey);
+  const finish = (spec: string | null) => { const c = capturing; capturing = null; source.setCapture?.(false); c?.done(spec); };
   // Nothing is injected while the chord is held: Ctrl+Win+F24 is Windows 11's touchpad on/off shortcut, so a masking tap
   // of F24 turned the touchpad off and on with every press.
   return {
@@ -112,10 +115,11 @@ export function createHook(req: Requirer, hotkeySpec: string, platform: string =
         const r = tracker.keyup(e); if (r) onEvent(r);
       });
     },
-    rebind(spec) { tracker = new HotkeyTracker(parseHotkey(spec), UiohookKey); },
+    rebind(spec) { const h = parseHotkey(spec); tracker = new HotkeyTracker(h, UiohookKey); watch(h); },
     capture(done) {
       capturing = { chord: new ChordCapture(UiohookKey), done };
-      return () => { capturing = null; };
+      source.setCapture?.(true);
+      return () => { capturing = null; source.setCapture?.(false); };
     },
     stop() { source.stop(); },
   };

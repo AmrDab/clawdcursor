@@ -395,7 +395,13 @@ describe('no overlay outlives its parent', () => {
     for (const ps of [read('banner.ps1'), read('window-outline.ps1')]) {
       expect(ps).toMatch(/while \(\(line = (?:stdin|Console\.In)\.ReadLine\(\)\) != null\) \{[\s\S]*?\n {16}\}\n {16}Environment\.Exit\(0\);/);
     }
-    expect(read('mac', 'overlay.swift')).toMatch(/if data\.isEmpty \{[^}]*NSApp\.terminate\(nil\)/);
+    // macOS: a blocking read on its own thread (a readabilityHandler missed the EOF in a Mac run), exit even if terminate
+    // is held up, and leave when orphaned while something else holds the pipe.
+    const swift = read('mac', 'overlay.swift');
+    expect(swift).not.toMatch(/standardInput\.readabilityHandler/);
+    expect(swift).toMatch(/let n = read\(0, &buffer, buffer\.count\)\n\s+if n == 0 \{ break \}/);
+    expect(swift).toMatch(/DispatchQueue\.main\.async \{ NSApp\.terminate\(nil\) \}\n\s+sleep\(3\)\n\s+exit\(0\)/);
+    expect(swift).toMatch(/getppid\(\) == 1 \{ NSApp\.terminate\(nil\) \}/);
     expect(read('linux', 'overlay.py').match(/if not chunk:\n\s+Gtk\.main_quit\(\)/g)).toHaveLength(2);
   });
 });
