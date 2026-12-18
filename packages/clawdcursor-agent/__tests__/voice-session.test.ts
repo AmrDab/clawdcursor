@@ -1484,6 +1484,28 @@ describe('a tap to dormant', () => {
     h.agent.settle({ ok: true, text: 'one' }); await tick(); await tick();
     expect(h.agent.sent).toEqual(['open notepad', 'write a note']);
   });
+  it('drops a short hands-free request held to be joined: it does not fire after the tap', async () => {
+    const h = hands({ transcripts: ['open notepad'], joinMs: 300 });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();
+    expect(h.agent.sent).toEqual([]);   // held, waiting for more
+    await h.tap();
+    expect(h.lines.filter(l => l === 'Dropped 1 queued request.')).toHaveLength(1);
+    await new Promise(r => setTimeout(r, 400)); await tick();
+    expect(h.agent.sent).toEqual([]);
+  });
+  it('an utterance still being decoded when the tap comes is not sent', async () => {
+    let release!: (t: string) => void;
+    const h = hands();
+    (h.session as unknown as { d: { recognizer: { transcribe(): Promise<string> } } }).d.recognizer.transcribe = () => new Promise<string>(r => { release = r; });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+    await h.say();                      // speech ended: decoding
+    await h.tap();                      // dormant before the decode is back
+    release('open calculator'); await tick(); await tick(); await tick();
+    expect(h.agent.sent).toEqual([]);
+  });
   it('says nothing when nothing hands-free was queued', async () => {
     const h = hands();
     h.session.start();
