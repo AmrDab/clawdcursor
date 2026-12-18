@@ -27,6 +27,7 @@ export const VOICE_PROMPT = [
   'Drawing, or placing or moving things on a canvas or board (Paint, a whiteboard, sticky notes on a board): one screenshot at the start to find the canvas and its objects, then plan every stroke or move and send them in ONE batch (up to 40 steps; drag_path takes many points), then one screenshot_region check.',
   'Otherwise, a screenshot only after a name-based action has failed.',
   '"The note", "this", "it", "here" and "the window" mean what is in the app in front: never open another app for them.',
+  'Change what is already there in place (fill, recolour, move, resize, edit): never delete or redo work the person can see unless they asked.',
   'Each tool result ends with a certainty line. Check once, before saying Done, never after each step: if any step since your last look (page_context, read_text, read_tree, copy_all_text or a screenshot) is under 80%, read the result by name (page_context or read_text on a web page, find or read_tree in an app), or on a canvas take a screenshot_region of only the changed area, then fix what is wrong once. At 80% or more, finish without looking.',
   'You are a desktop assistant: a request to write, type, draft or fill in text means putting it where the person is working, in the app in front. Answer only in your reply line when it is a question (what time is it, what is on my screen).',
   'Use the pause card (the system tool, action pause_for_user) only for what only the person can do (a sign-in, a code, a CAPTCHA), when the request is truly ambiguous, or before an irreversible action they did not ask for (sending, deleting, paying, closing unsaved work); follow the answer.',
@@ -40,7 +41,7 @@ export interface AgentReply { ok: boolean; text: string; /** The request was abo
 export interface VoiceAgent {
   /** One request at a time (the session guarantees it). Never rejects: a failure is a reply with ok=false. */
   send(text: string): Promise<AgentReply>;
-  /** Stop the running request now: the agent process is killed, and the next send starts a fresh one. */
+  /** Stop the running request now: the agent process is killed, and the next send starts a fresh one. The reply still carries the calls made so far. */
   abort(): void;
   /** Kill the process and remove the temporary files. */
   close(): void;
@@ -74,7 +75,7 @@ function spawnEnv(c: CliCommand): NodeJS.ProcessEnv {
 }
 
 /** claude -p kept open: streaming JSON in and out, clawdcursor the only MCP server and the only tools. */
-export function claudeVoiceCommand(o: { exe: string; model?: string; mcpConfigPath: string }): CliCommand {
+export function claudeVoiceCommand(o: { exe: string; model?: string; mcpConfigPath: string; dropEnv?: string[] }): CliCommand {
   const c = claudeTaskCommand({ ...o, task: '', systemPrompt: VOICE_PROMPT });
   return { ...c, stdin: undefined };   // requests are written one by one, not up front
 }
@@ -106,7 +107,7 @@ export class ClaudeVoiceAgent implements VoiceAgent {
     const mcpConfigPath = path.join(this.workDir, 'mcp.json');
     const entry = this.o.server ?? mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: this.runId });
     fs.writeFileSync(mcpConfigPath, claudeMcpConfig(entry), { flag: 'wx', mode: 0o600 });
-    const c = claudeVoiceCommand({ exe: this.o.cli.exe, model: this.o.model, mcpConfigPath });
+    const c = claudeVoiceCommand({ exe: this.o.cli.exe, model: this.o.model, mcpConfigPath, dropEnv: this.o.cli.dropEnv });
     const child = this.spawn(c.cmd, c.args, { cwd: this.workDir, env: spawnEnv(c), stdio: ['pipe', 'pipe', 'pipe'] });
     this.rest = ''; this.lastText = ''; this.stderr = '';
     child.stdout!.on('data', (d: Buffer) => this.onData(d));
@@ -145,7 +146,13 @@ export class ClaudeVoiceAgent implements VoiceAgent {
     this.warmed({ ok: false, note: reply.text });
     this.dispose();
     const p = this.pending; this.pending = null;
-    p?.(reply);
+    p?.(this.withCalls(reply));
+  }
+
+  /** A request that did not finish still says which calls it had made (the session tells the next request: recapLine). */
+  private withCalls(reply: AgentReply): AgentReply {
+    const calls = this.rec.calls(); this.rec.reset();
+    return calls.length ? { ...reply, calls } : reply;
   }
 
   /** The process is gone already: its folder goes now. */
@@ -208,7 +215,7 @@ export class ClaudeVoiceAgent implements VoiceAgent {
     killTree(child.pid);
     if (dir) removeAfterExit(child, dir);
     const p = this.pending; this.pending = null;
-    p?.({ ok: false, text: 'stopped', stopped: true });
+    p?.(this.withCalls({ ok: false, text: 'stopped', stopped: true }));
   }
 
   close(): void { this.abort(); }
@@ -258,7 +265,7 @@ export class CodexVoiceAgent implements VoiceAgent {
         this.child = null;
         removeDir(workDir);
         const calls = rec.calls();
-        resolve(this.stopped ? { ok: false, text: 'stopped', stopped: true } : { ...r, ...(calls.length ? { calls } : {}) });
+        resolve({ ...(this.stopped ? { ok: false, text: 'stopped', stopped: true } : r), ...(calls.length ? { calls } : {}) });
       };
       const onLine = (line: string) => {
         this.o.trace?.line(line);

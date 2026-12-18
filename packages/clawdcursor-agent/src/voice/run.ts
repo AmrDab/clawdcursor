@@ -5,7 +5,7 @@
  */
 import * as path from 'path';
 import * as readline from 'readline';
-import { detectClaude, detectCodex, type CliStatus } from '../detect';
+import { claudeAuthLine, detectClaude, detectCodex, type CliStatus } from '../detect';
 import { mcpEntry } from '../runners';
 import type { CoreContext } from '../task';
 import { createAgent, pickAgent, type VoiceAgent } from './agent';
@@ -69,7 +69,7 @@ export interface VoiceDeps {
   stopped(dataDir: string): boolean;
   resume(ctx: CoreContext): Promise<boolean>;
   /** Test hooks: the review call after a troubled run (review.ts) and opening lessons.md. */
-  review?(which: 'claude' | 'codex', o: { exe: string; model?: string; prompt: string }): Review;
+  review?(which: 'claude' | 'codex', o: { exe: string; model?: string; prompt: string; dropEnv?: string[] }): Review;
   openFile?(file: string): void;
   watchFeed?(file: string, onLine: (line: string) => void): () => void;
   /** Lines typed in realtime's terminal (readTyped). */
@@ -157,6 +157,9 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   const [claude, codex] = await Promise.all([d.detect.claude(), d.detect.codex()]);
   const picked = pickAgent(opts.agent ?? saved.agent, claude, codex);
   if ('error' in picked) return fail(picked.error);
+  // Said once: whether Claude Code runs on the person's sign-in or on a key from the environment (a key there would otherwise be billed unnoticed).
+  const authLine = picked.agent === 'claude' ? claudeAuthLine(picked.cli) : null;
+  if (authLine) out(authLine);
   // The saved model belongs to the saved agent: another agent given with --agent runs on its own default.
   const model = opts.model ?? (picked.agent === saved.agent ? saved.model : undefined);
 
@@ -392,7 +395,7 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
       count: () => lessonCount(ctx.dataDir),
       open: () => (d.openFile ?? openInDefaultApp)(ensureLessonsFile(ctx.dataDir)),
       save: (r: Parameters<typeof recordRun>[1], lesson: string | null) => { recordRun(ctx.dataDir, r, lesson); if (lesson) addLesson(ctx.dataDir, r.request, lesson); },
-      review: (r: Parameters<typeof reviewPrompt>[0]) => (d.review ?? startReview)(wanted.agent, { exe: wanted.cli.exe, model: wanted.model, prompt: reviewPrompt(r) }),
+      review: (r: Parameters<typeof reviewPrompt>[0]) => (d.review ?? startReview)(wanted.agent, { exe: wanted.cli.exe, model: wanted.model, prompt: reviewPrompt(r), dropEnv: wanted.cli.dropEnv }),
     };
     const addonVersion = (() => { try { return (JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8')) as { version?: string }).version ?? 'unknown'; } catch { return 'unknown'; } })();
     const report = () => sendReport(ctx.dataDir, { clawdcursor: ctx.coreVersion, addon: addonVersion, agent: wanted.agent, model: wanted.model, speech: speechId, wake: readRealtimeConfig(ctx.dataDir).wake !== false });

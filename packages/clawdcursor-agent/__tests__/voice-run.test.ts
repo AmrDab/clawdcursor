@@ -375,7 +375,7 @@ describe('clawdcursor realtime', () => {
       const done = runVoice({}, ctx(r.dataDir), r.deps);
       await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true));
       on('pill');
-      await vi.waitFor(() => expect(r.lines.some(l => /^Stopped\. (Say 'hey realtime' or tap|Tap) Ctrl\+Win\.$/.test(l))).toBe(true));
+      await vi.waitFor(() => expect(r.lines.some(l => /^Stopped \(the pill\)\. (Say 'hey realtime' or tap|Tap) Ctrl\+Win\.$/.test(l))).toBe(true));
       expect(resume).not.toHaveBeenCalled();           // other agents stay stopped too
       expect(r.lines.some(l => l.endsWith('Goodbye.'))).toBe(false);
       expect(r.closed.bridge).toBe(0);
@@ -571,13 +571,13 @@ describe('stop while the agent is starting', () => {
     await tick();
     typed('stop');
     await tick();
-    expect(r.lines).toContain('Stopped.');
+    expect(r.lines).toContain('Stopped (typed "stop").');
     up();
     await tick();
     expect(r.sent).toEqual([]);
     expect(r.events).not.toContain('agent abort');
     typed('draw a clock');
-    await vi.waitFor(() => expect(r.sent).toEqual(['draw a clock']));
+    await vi.waitFor(() => expect(r.sent).toEqual([expect.stringMatching(/the person stopped it after \d+ s; it had called: nothing.*\n\ndraw a clock$/)]));
     r.quit(); await done; r.cleanup();
   });
   it('the same after a model switch: the request waiting for the fresh agent is cancelled', async () => {
@@ -924,5 +924,24 @@ describe('the faster English model, when the default is too slow', () => {
     b.deps.setup!.npm = async () => 1;
     await runVoice({ yes: true, announced: true }, ctx(b.dataDir), b.deps);
     expect(b.lines.filter(l => /Ctrl\+C cancels/.test(l))).toHaveLength(0);
+  });
+});
+
+describe('what Claude Code runs on is said once at the start', () => {
+  const run = async (status: Partial<CliStatus>) => {
+    const r = rig();
+    r.deps.detect = { claude: async () => ({ ...cli('claude'), ...status }), codex: async () => cli('codex', false) };
+    await runVoice({}, ctx(r.dataDir), r.deps);
+    r.cleanup();
+    return r;
+  };
+  it('a key in the environment behind a sign-in: the line says the key is not passed on, and the agent is started with that status', async () => {
+    const r = await run({ detail: 'claude.ai, max subscription', dropEnv: ['ANTHROPIC_API_KEY'] });
+    expect(r.lines.filter(l => l.startsWith('Claude Code runs on'))).toEqual(['Claude Code runs on your sign-in (claude.ai, max subscription): ANTHROPIC_API_KEY in the environment is not passed to it.']);
+    expect(r.newAgent.mock.calls[0][1]).toMatchObject({ dropEnv: ['ANTHROPIC_API_KEY'] });
+  });
+  it('only a key: said too, so that the billing is no surprise', async () => {
+    const r = await run({ detail: 'api_key', keyEnv: ['ANTHROPIC_API_KEY'] });
+    expect(r.lines.filter(l => l.startsWith('Claude Code runs on'))).toEqual(["Claude Code runs on ANTHROPIC_API_KEY from the environment (it is not signed in to a plan): requests are billed to that key's account."]);
   });
 });

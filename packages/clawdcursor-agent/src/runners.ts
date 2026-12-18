@@ -39,9 +39,10 @@ export function streamJsonUser(text: string): string {
  * claude -p, streaming JSON both ways, with clawdcursor as its only MCP server and only tools, none of the owner's
  * settings, and the task on stdin. `model` unset = the owner's default model.
  */
-export function claudeTaskCommand(o: { exe: string; model?: string; mcpConfigPath: string; task: string; systemPrompt?: string }): CliCommand {
+export function claudeTaskCommand(o: { exe: string; model?: string; mcpConfigPath: string; task: string; systemPrompt?: string;
+  /** Credentials in the environment that would be used in place of the person's sign-in (detect.ts `dropEnv`): not passed on. */ dropEnv?: string[] }): CliCommand {
   return {
-    unsetEnv: hostSessionEnv(),
+    unsetEnv: [...hostSessionEnv(), ...(o.dropEnv ?? [])],
     // claude -p starts the model without waiting for a server slower than its connect window: init says "pending",
     // the agent has no tools and may invent a PASS (a clawdcursor cold start on macOS, 2026-11-15). Wait for it, up to 60 s.
     env: { MCP_CONNECTION_NONBLOCKING: 'false', MCP_TIMEOUT: '60000' },

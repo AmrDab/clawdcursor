@@ -110,3 +110,18 @@ describe('openInDefaultApp', () => {
     expect(calls).toEqual([{ cmd: 'open', args: ['/home/a b/lessons.md'] }, { cmd: 'xdg-open', args: ['/home/a b/lessons.md'] }]);
   });
 });
+
+describe('the review runs on the sign-in, as the agent does', () => {
+  it('a key that would take the place of the sign-in is not in its environment; without that it is left alone', async () => {
+    vi.stubEnv('CLAUDECODE', '');
+    vi.stubEnv('ANTHROPIC_API_KEY', 'test-key');
+    try {
+      const envs: (NodeJS.ProcessEnv | undefined)[] = [];
+      const spawn = vi.fn((_c: string, _a: string[], o: { env?: NodeJS.ProcessEnv }) => { envs.push(o.env); return fakeChild().child as never; });
+      startReview('claude', { exe: '/bin/claude', prompt: 'p', spawn: spawn as never, dropEnv: ['ANTHROPIC_API_KEY'] }).cancel();
+      startReview('claude', { exe: '/bin/claude', prompt: 'p', spawn: spawn as never }).cancel();
+      expect(envs[0]).not.toHaveProperty('ANTHROPIC_API_KEY');
+      expect(envs[1]?.ANTHROPIC_API_KEY).toBe('test-key');
+    } finally { vi.unstubAllEnvs(); }
+  });
+});
