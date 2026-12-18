@@ -1659,6 +1659,12 @@ describe('voice answers: short and clear only', () => {
     await h.sayAt(0.1);                            // said again, closer
     expect(h.link.answers).toEqual([[8, { reply: 'fifteen' }]]);
   });
+  it('hands-free, a long sentence at the mic is not an answer: talk near the mic, dictated with the hotkey held instead', async () => {
+    const h = await askAge(['yeah so I was telling him the meeting moved to Thursday because the room was booked all week']);
+    await h.sayAt(0.1, 4);
+    expect(h.link.answers).toEqual([]);
+    expect(h.lines.filter(l => HINT.test(l))).toHaveLength(1);
+  });
   it('a lone filler is not an answer, however clear', async () => {
     const h = await askAge(['Um.']);
     await h.sayAt(0.1);

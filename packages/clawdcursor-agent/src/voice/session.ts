@@ -72,6 +72,8 @@ export const INTERRUPT_MIN_SECONDS = 0.5;
 export const INTERRUPT_RMS = 2 * SPEECH_RMS;
 /** A spoken answer to a card's text box must be as loud as that (said at the mic, not across the room) for at least this long: a one-word answer ("fifteen") is shorter than an instruction. */
 export const ANSWER_MIN_SECONDS = 0.2;
+/** A text box takes a hands-free answer of at most this many words: a longer one is more likely talk near the mic, and is dictated with the hotkey held. */
+export const ANSWER_MAX_WORDS = 12;
 const LEVEL_EVERY_MS = 100;
 const MAX_STEP_WORDS = 4;
 /** The note given to the agent about instant commands: the last few, and not longer than this. */
@@ -1269,8 +1271,8 @@ export class VoiceSession {
   private answerCard(text: string, held: boolean, typed = false, spoken = false): void {
     const card = this.card!;
     // A text box is filled in by what is dictated with the hotkey held, or said hands-free to realtime (`spoken`), as it was
-    // said. A lone filler ("um") is not an answer.
-    const a = matchCard(text, card, held || (spoken && !isLoneWord(text)), typed);
+    // said. A lone filler ("um") is not an answer, nor is a hands-free one longer than ANSWER_MAX_WORDS.
+    const a = matchCard(text, card, held || (spoken && !isLoneWord(text) && text.trim().split(/\s+/).length <= ANSWER_MAX_WORDS), typed);
     if (!a) {
       // Anything else is only said once what to do.
       if (card.input && !held) { if (!this.cardHinted) { this.cardHinted = true; this.d.out(`Not heard clearly: say it again closer to the mic, or hold ${this.key()} to dictate.`); } return; }

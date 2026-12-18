@@ -67,7 +67,7 @@ All notable changes to Clawd Cursor will be documented in this file.
   arrives while realtime is dormant, a spoken answer counts only after the wake phrase ("hey realtime, yes") or with
   the hotkey held; typing or clicking always works, and when you were already talking to it a plain "yes" works.
 - **A text box on a card is filled in by voice, hands-free.** When the agent asks for a typed reply ("What is your
-  age?"), say it: an answer spoken at the microphone, or after "hey realtime", is sent as you said it. Talk across the
+  age?"), say it: an answer of up to 12 words spoken at the microphone, or after "hey realtime", is sent as you said it. Talk across the
   room fills nothing in; holding the hotkey to dictate, typing and clicking still work.
 - **The pill says Realtime while realtime runs.** The pill and the question card of a `clawdcursor realtime` run are
   labelled "Realtime" on Windows, macOS and Linux; with any other agent they say "ClawdCursor" as before.
