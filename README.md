@@ -386,6 +386,12 @@ Restart the host afterwards so it starts the new server. `clawdcursor versions` 
 
 ## What's new
 
+**2.6.0** &mdash; **Realtime: talk to your computer.** ([full changelog](CHANGELOG.md))
+- `npm i -g clawdcursor`, then `clawdcursor realtime`: tap or hold the hotkey, or say "hey realtime", and say what you want done. Your own Claude Code or Codex does it through clawdcursor, on your agent's plan. Speech is turned into text on your computer (NVIDIA Parakeet); no cloud speech service and no extra API key.
+- Hands-free after one tap, with a wake word, instant commands that need no model call, spoken answers to question cards, and lessons kept from runs that went wrong. The terminal prints the conversation and takes typed requests.
+- Windows (x64, ARM64), macOS on Apple silicon and Linux (x64, ARM64, X11). The realtime pill and its menu are on Windows and macOS. How to start: [realtime.clawdcursor.com](https://realtime.clawdcursor.com).
+- A batch may have up to 40 steps (was 12), and desktop control on Windows is faster.
+
 **2.5.0** &mdash; **Your keyboard stays yours, and the browser tool attaches by itself.** ([full changelog](CHANGELOG.md))
 - A window you click into is never taken as the agent's, so its keys are not sent there. Bringing a window to the front waits until you have been quiet for 3 seconds, and stops after you press Stop.
 - The browser tool attaches to the agent's own browser on its first read. `navigate` waits for the page to settle and says when it landed somewhere else, and `read_text` reads only what is shown.

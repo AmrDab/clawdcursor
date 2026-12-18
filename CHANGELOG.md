@@ -2,7 +2,7 @@
 
 All notable changes to Clawd Cursor will be documented in this file.
 
-## [Unreleased]
+## [2.6.0] - 2026-12-18
 
 ### Added
 - **Realtime: talk to your computer.** Run `clawdcursor realtime` in a terminal (plain `clawdcursor` too), tap or hold the
