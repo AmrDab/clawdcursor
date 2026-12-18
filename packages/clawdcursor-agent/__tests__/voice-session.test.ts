@@ -1617,15 +1617,80 @@ describe('a stop already lifted by someone else does not brick realtime', () => 
 
 describe('voice answers: short and clear only', () => {
   const input: CardInfo = { id: 8, message: 'Name the file?', input: true };
-  it('a typed reply needs the hotkey held; otherwise one line says to hold it, once', async () => {
-    const h = hands({ transcripts: ['quarterly report', 'quarterly report again'] });
+  /**
+   * A request is running (said after a tap, so the tap no longer addresses what comes next) and its agent puts up a text card;
+   * `sayAt` is then one utterance at that microphone level, 0.6 s unless `secs` says. With startDormant: no request, the card alone.
+   */
+  const askAge = async (answers: string[], opts: Parameters<typeof hands>[0] = {}) => {
+    const h = hands({ ...opts, transcripts: opts.startDormant ? answers : ['take the test', ...answers] });
+    h.session.start();
+    if (!opts.startDormant) { await h.tap(); h.mics[0].onChunk!(quiet(0.1)); await h.say(); expect(h.agent.sent).toHaveLength(1); }
+    h.link.onCard!({ id: 8, message: 'Test asks your age. What is it?', input: true });
+    const sayAt = async (level: number, secs = 0.6) => {
+      await tick(); const m = h.mics.at(-1)!;
+      m.onChunk!(new Float32Array(Math.round(secs * SAMPLE_RATE)).fill(level)); m.onChunk!(quiet(1));
+      await tick(); await tick(); await tick();
+    };
+    return { ...h, sayAt };
+  };
+  const HINT = /^Not heard clearly: say it again closer to the mic, or hold the hotkey to dictate\.$/;
+  it('a clear spoken answer fills a text card hands-free, as it was said', async () => {
+    const h = await askAge(['fifteen.']);
+    await h.sayAt(0.1);
+    expect(h.link.answers).toEqual([[8, { reply: 'fifteen.' }]]);
+    expect(h.lines).toContain('Answered: fifteen.');
+    expect(h.lines.filter(l => HINT.test(l))).toEqual([]);
+    expect(h.agent.sent).toHaveLength(1);   // the answer went to the card, not to the agent as a request
+  });
+  it('one short word at the mic is enough (shorter than it takes to interrupt), and so is a long answer', async () => {
+    const h = await askAge(['Ten.']);
+    await h.sayAt(0.1, 0.45);   // under INTERRUPT_MIN_SECONDS: not "sure", still near
+    expect(h.link.answers).toEqual([[8, { reply: 'Ten.' }]]);
+    const long = await askAge(['call it the quarterly report for the board']);
+    await long.sayAt(0.1, 2);
+    expect(long.link.answers).toEqual([[8, { reply: 'call it the quarterly report for the board' }]]);
+  });
+  it('quiet or far speech does not fill it in: one hint line, once, and the card stays open', async () => {
+    const h = await askAge(['fifteen', 'she said fifteen people came', 'fifteen']);
+    await h.sayAt(0.02); await h.sayAt(0.02, 3);   // heard (above SPEECH_RMS), not at the mic (below INTERRUPT_RMS)
+    expect(h.link.answers).toEqual([]);
+    expect(h.lines.filter(l => HINT.test(l))).toHaveLength(1);
+    expect(h.agent.sent).toHaveLength(1);
+    await h.sayAt(0.1);                            // said again, closer
+    expect(h.link.answers).toEqual([[8, { reply: 'fifteen' }]]);
+  });
+  it('hands-free, a long sentence at the mic is not an answer: talk near the mic, dictated with the hotkey held instead', async () => {
+    const h = await askAge(['yeah so I was telling him the meeting moved to Thursday because the room was booked all week']);
+    await h.sayAt(0.1, 4);
+    expect(h.link.answers).toEqual([]);
+    expect(h.lines.filter(l => HINT.test(l))).toHaveLength(1);
+  });
+  it('a lone filler is not an answer, however clear', async () => {
+    const h = await askAge(['Um.']);
+    await h.sayAt(0.1);
+    expect(h.link.answers).toEqual([]);
+  });
+  it('a text card that came while dormant still needs the wake word first; after it, quiet or not, the answer counts', async () => {
+    const h = await askAge(['fifteen', 'hey realtime, fifteen'], { startDormant: true });
+    await h.sayAt(0.1);
+    expect(h.link.answers).toEqual([]);
+    expect(h.lines.filter(l => l === 'Say "hey realtime" and your answer, or type it.')).toHaveLength(1);
+    await h.sayAt(0.02);
+    expect(h.link.answers).toEqual([[8, { reply: 'fifteen' }]]);
+  });
+  it('typed in the terminal, a reply fills it in', async () => {
+    const h = await askAge([]);
+    h.session.typed('fifteen'); await tick();
+    expect(h.link.answers).toEqual([[8, { reply: 'fifteen' }]]);
+  });
+  it('a choice card is unchanged: clear speech that names no choice answers nothing', async () => {
+    const h = hands({ transcripts: ['fifteen', 'she said yes to all of them in the end'] });
     h.session.start();
     await h.tap(); h.mics[0].onChunk!(quiet(0.1));
-    h.link.onCard!(input);
+    h.link.onCard!({ id: 9, message: 'Send it?', choices: ['Yes, send it', "No, don't"] });
     await h.say(); await h.say();
     expect(h.link.answers).toEqual([]);
-    expect(h.lines.filter(l => /^Hold the hotkey to dictate your reply\.$/.test(l))).toHaveLength(1);
-    expect(h.agent.sent).toEqual([]);
+    expect(h.lines.filter(l => /I did not catch which/.test(l))).toHaveLength(1);
   });
   it('held, a reply of any length counts', async () => {
     const h = hands({ transcripts: ['call it the quarterly report for the board'] });

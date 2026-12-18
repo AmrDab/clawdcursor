@@ -1269,6 +1269,9 @@ function Copy-Text([string]$text, $ctl) {
     $t.Start()
 }
 
+# The name on the pill and the card: "Realtime" in a clawdcursor realtime run (CLAWD_BANNER_BRAND, banner.ts pillBrand).
+$brandText = if ($env:CLAWD_BANNER_BRAND) { [string]$env:CLAWD_BANNER_BRAND } else { 'ClawdCursor' }
+
 # -- PAUSED: the user's turn --------------------------------------------------
 if ($env:CLAWD_BANNER_MODE -eq 'paused') {
     # The orb, waiting for the user: the library's "listening" state (class Orb).
@@ -1278,7 +1281,7 @@ if ($env:CLAWD_BANNER_MODE -eq 'paused') {
 
     $title = New-Object System.Windows.Forms.Label
     $sep = ' ' + [char]0x00B7 + ' '   # a middle dot; non-ASCII stays out of the file (PowerShell 5.1 reads it as ANSI)
-    $title.Text      = 'ClawdCursor' + $sep + 'waiting for you'
+    $title.Text      = $brandText + $sep + 'waiting for you'
     if ($env:CLAWD_BANNER_APP) { $title.Text += $sep + $env:CLAWD_BANNER_APP }
     $title.UseMnemonic = $false
     $title.ForeColor = $blue
@@ -1525,7 +1528,7 @@ $dot.BackColor = $panel
 $status = New-Object StatusDot
 $status.BackColor = $panel
 $status.Dot = $blue
-$brand    = New-PillLabel 'ClawdCursor' $muted
+$brand    = New-PillLabel $brandText $muted
 $activity = New-PillLabel 'Working' $ink
 $elapsed  = New-PillLabel '0:00' $muted
 # The pill keeps one small size (owner, 2026-11-19: never growing with its text, and "small like it was before"). The
@@ -1783,7 +1786,7 @@ $form.add_MenuCommand([Action[string]]{
     param($c)
     if ($c -eq 'MENUOPEN') { if (-not $menu.IsOpen) { Show-Menu } }
     elseif ($c -eq 'TESTLISTEN') { $listen.PerformClickTest() }
-    elseif ($c -eq 'TESTPROBE') { [Console]::Out.WriteLine('PROBE listen=' + $listen.Visible + ' hold=' + $hold.Visible); [Console]::Out.Flush() }
+    elseif ($c -eq 'TESTPROBE') { [Console]::Out.WriteLine('PROBE listen=' + $listen.Visible + ' hold=' + $hold.Visible + ' brand=' + $brand.Text); [Console]::Out.Flush() }
     elseif ($c.StartsWith('MENUPICK ')) { [void]$menu.Pick($c.Substring(9).Trim()) }
 })
 $menu.add_Chosen([Action[string]]{ param($id) [Console]::Out.WriteLine('CHOOSE ' + $id); [Console]::Out.Flush() })

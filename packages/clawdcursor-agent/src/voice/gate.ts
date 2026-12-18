@@ -242,7 +242,8 @@ const sig = (t: string): string[] => norm(t).split(' ').filter(w => w && !STOPWO
  * The person's spoken answer to a card, or null when it is not clearly one. Only 1 to 4 words count: yes (yes, yeah, yep, yup,
  * approve, confirm, go ahead, do it), no (no, nope, cancel, don't), or a choice by its number or name. A bare "yes" approves
  * whatever the card is (owner's choice); on a card with choices it picks the affirmative one. Longer speech is ignored, except
- * a typed-style reply to a card with a text box, which counts only while the hotkey is held (`held`). A line typed in the
+ * a typed-style reply to a card with a text box, which counts only when it was said to realtime (`held`: the hotkey held, or
+ * hands-free speech the session takes as an answer, session.ts answerCard). A line typed in the
  * terminal (`typed`) may also be just "y" or "n"; said aloud, a lone letter is never an answer.
  */
 export function matchCard(text: string, card: CardInfo, held = false, typed = false): CardAnswer | null {

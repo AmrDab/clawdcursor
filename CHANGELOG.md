@@ -69,6 +69,11 @@ All notable changes to Clawd Cursor will be documented in this file.
   second one", an option's name) counts as the click. Longer or looser speech is not taken as an answer. If the card
   arrives while realtime is dormant, a spoken answer counts only after the wake phrase ("hey realtime, yes") or with
   the hotkey held; typing or clicking always works, and when you were already talking to it a plain "yes" works.
+- **A text box on a card is filled in by voice, hands-free.** When the agent asks for a typed reply ("What is your
+  age?"), say it: an answer of up to 12 words spoken at the microphone, or after "hey realtime", is sent as you said it. Talk across the
+  room fills nothing in; holding the hotkey to dictate, typing and clicking still work.
+- **The pill says Realtime while realtime runs.** The pill and the question card of a `clawdcursor realtime` run are
+  labelled "Realtime" on Windows, macOS and Linux; with any other agent they say "ClawdCursor" as before.
 - **The terminal stays an interface.** It prints the conversation; a line you type is a request (no wake word needed),
   a typed `y` or `n` answers a question card, and a typed `exit` or `quit` ends realtime.
 - **Stopping.** `clawdcursor stop`, Ctrl+C or a typed `exit` / `quit` ends realtime. Saying or typing "stop", or Escape
