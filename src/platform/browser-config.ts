@@ -9,18 +9,22 @@
 export const DEFAULT_CDP_PORT = 9223;
 
 /**
- * Port for the AGENT-OWNED dedicated browser instance (the one CDPDriver
- * launches itself with `--user-data-dir=~/.clawdcursor/cdp-profile`).
+ * The agent's OWN browser has no fixed port. It is the browser running on the agent's profile
+ * (`--user-data-dir=~/.clawdcursor/cdp-profile`), started on a port the browser picks itself, and it is used only when
+ * clawdcursor can prove it is its own (agent-browser-proof.ts). A port number alone proves nothing.
  *
- * Deliberately DIFFERENT from DEFAULT_CDP_PORT (9223): ownership is encoded in
- * the port. 9223 is reserved for browsers the USER put on the wire (their own
- * launch flags, `relaunch_with_cdp`, the browser relay) — attaching there means
- * "driving the user's session" and gets new-tab discipline. Sharing one port
- * for both meant the driver could not tell its own instance from the user's:
- * whoever squatted 9223 won, and a lingering agent instance the user adopted
- * (music, browsing) got its tabs hijacked (root-cause fix 2026-06-11).
+ * It stays apart from DEFAULT_CDP_PORT (9223), which is reserved for browsers the USER put on the wire (their own
+ * launch flags, `relaunch_with_cdp`, the browser relay): attaching there means "driving the user's session" and gets
+ * new-tab discipline.
+ *
+ * CLAWD_AGENT_CDP_PORT is for whoever starts the server and has started a browser for it (the bench and eval
+ * harnesses do): that port then IS the agent's browser, on their word, and the profile is not consulted. Unset, the
+ * default, there is no such port.
  */
-export const AGENT_CDP_PORT = Number(process.env.CLAWD_AGENT_CDP_PORT ?? '') || 9333;
+export const NAMED_AGENT_CDP_PORT: number | undefined = (() => {
+  const port = Number(process.env.CLAWD_AGENT_CDP_PORT ?? '');
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined;
+})();
 
 const DEFAULT_BROWSER_PROCESSES = ['msedge', 'chrome', 'chromium', 'firefox', 'brave', 'opera', 'arc', 'safari'];
 

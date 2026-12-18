@@ -36,9 +36,10 @@ import { spawn } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
-import { AGENT_CDP_PORT } from './browser-config';
+import { NAMED_AGENT_CDP_PORT } from './browser-config';
 import { recordAgentBrowserOwner, closeOwnedAgentBrowser } from './agent-browser-life';
-import { fenceCdpOnly } from '../core/fence';
+import { agentProfileDir, proveAgentBrowser, waitForAgentBrowser } from './agent-browser-proof';
+import { fenceActive } from '../core/fence';
 import { quoteScreenText } from '../core/untrusted-screen-content';
 import { guardInputMethods } from './pointer-guard';
 
@@ -89,6 +90,8 @@ export function freeDownloadPath(dir: string, suggested: string): string {
 const DEFAULT_CDP_PORT = 9223;
 /** How long an attach-only connect waits for the user's browser to open its port: a host may start it seconds before (#378). */
 const ATTACH_WAIT_MS = 10_000;
+/** How long a browser this server just started has to come up. */
+const LAUNCH_WAIT_MS = 12_000;
 /** How long one iframe may take to answer a probe before it is skipped (#398). */
 const CHILD_FRAME_MS = 1500;
 /** How long a selector action waits for the page's own element before taking an iframe's match (#398). */
@@ -253,10 +256,12 @@ function readerOf(locator: Locator): () => Promise<FieldShown | null> {
  * asks, and read_tree / find saw only the window's toolbar and tab strip.
  * Windows is left on demand: Chromium turns its UIA tree on when a UIA client
  * asks for it, so every page doesn't pay for a tree nobody reads.
+ * Port 0: the browser picks a free port and writes it into its profile, which is how it is later proved to be the
+ * agent's own (agent-browser-proof.ts). A fixed port is passed only when whoever started the server named one.
  */
-export function agentBrowserArgs(profileDir: string, platform: NodeJS.Platform = process.platform): string[] {
+export function agentBrowserArgs(profileDir: string, platform: NodeJS.Platform = process.platform, port = 0): string[] {
   return [
-    `--remote-debugging-port=${AGENT_CDP_PORT}`,
+    `--remote-debugging-port=${port}`,
     `--user-data-dir=${profileDir}`,
     '--no-first-run',
     '--no-default-browser-check',
@@ -383,30 +388,50 @@ export class CDPDriver {
    *   chrome.exe --remote-debugging-port=9223
    *
    * @param port Override the port for this attempt (defaults to the
-   *   constructor port). Ownership is encoded in the port: AGENT_CDP_PORT is
-   *   only ever used by our own dedicated-profile launcher, so connecting
-   *   there means 'dedicated'; any other port means we attached to a browser
-   *   someone else put on the wire → 'attached'.
+   *   constructor port). A port is a browser someone else put on the wire →
+   *   'attached'. A port number never makes a browser the agent's own: that is
+   *   connectOwn's proof. The one exception is the port whoever started the
+   *   server named as the agent's (CLAWD_AGENT_CDP_PORT) → 'dedicated'.
    * @param opts.quiet Do not log a failed attempt (a probe made on every browser read).
    * @param opts.timeoutMs How long to wait for the browser to answer (default 15 s).
    * @returns true if connected successfully
    */
   async connect(port?: number, opts: { quiet?: boolean; timeoutMs?: number } = {}): Promise<boolean> {
     const targetPort = port ?? this.cdpPort;
-    // The test fence (core/fence.ts): only the agent's own port, never a browser the user put on the wire.
-    const only = fenceCdpOnly(AGENT_CDP_PORT);
-    if (only !== undefined && targetPort !== only) {
-      this.connectError = `port ${targetPort} is closed to clawdcursor by the test fence (only the agent's own browser on port ${only} may be driven)`;
+    const named = targetPort === NAMED_AGENT_CDP_PORT;
+    // The test fence (core/fence.ts): only the agent's own browser, never one the user put on the wire.
+    if (fenceActive() && !named) {
+      this.connectError = `port ${targetPort} is closed to clawdcursor by the test fence (only the agent's own browser may be driven)`;
       return false;
     }
+    return this.open(`http://127.0.0.1:${targetPort}`, targetPort, named ? 'dedicated' : 'attached', opts);
+  }
+
+  /**
+   * Connect to the agent's OWN browser, if one is running: the browser on the agent's profile, proved by what that
+   * browser wrote there (agent-browser-proof.ts), on whatever port it picked. Nothing else is attached to, whatever
+   * port it listens on. With a port named by whoever started the server, that port is the agent's browser instead.
+   */
+  async connectOwn(opts: { quiet?: boolean; timeoutMs?: number } = {}): Promise<boolean> {
+    if (NAMED_AGENT_CDP_PORT !== undefined) return this.connect(NAMED_AGENT_CDP_PORT, opts);
+    const own = await proveAgentBrowser();
+    if (!own) {
+      this.connectError = "the agent's own browser is not running";
+      return false;
+    }
+    return this.open(own.wsUrl, own.port, 'dedicated', opts);
+  }
+
+  /** Attach over CDP to `endpoint` (an http address, or the browser's own socket) and pick the page to work in. */
+  private async open(endpoint: string, targetPort: number, mode: 'dedicated' | 'attached', opts: { quiet?: boolean; timeoutMs?: number }): Promise<boolean> {
     try {
       const { chromium } = await import('playwright-core');
       this.browser = await chromium.connectOverCDP(
-        `http://127.0.0.1:${targetPort}`,
+        endpoint,
         { timeout: opts.timeoutMs ?? 15000 },
       );
       this.ownsBrowser = true;
-      this.connectionMode = targetPort === AGENT_CDP_PORT ? 'dedicated' : 'attached';
+      this.connectionMode = mode;
       this.agentTab = null;   // fresh connection → no agent tab claimed yet
 
       // Get the most relevant tab — search ALL browser contexts (not just the first)
@@ -490,19 +515,19 @@ export class CDPDriver {
   /**
    * Ensure a CDP connection exists WITHOUT disturbing the user's own browser.
    *
-   * Ownership is encoded in the PORT (root-cause fix 2026-06-11 — a single
-   * shared port meant the driver could not tell its own dedicated instance
-   * from the user's browser, and a lingering agent instance the user had
-   * adopted got its tabs hijacked):
+   * The agent's own browser and the user's are told apart by proof, never by
+   * a port number (the agent's browser is used only when clawdcursor can prove
+   * it is its own):
    *
    *   1. Already connected → done.
-   *   2. Attach on AGENT_CDP_PORT — only our own dedicated-profile launcher
-   *      ever uses that port, so this is OUR instance → 'dedicated'.
+   *   2. Attach to our own dedicated instance (connectOwn): the browser running
+   *      on the agent's profile, proved by what it wrote there → 'dedicated'.
    *   3. Attach on the user port (constructor port, default 9223) — a browser
    *      the USER put on the wire (their own flags, relaunch_with_cdp, the
    *      relay) → 'attached'; navigation gets new-tab discipline.
-   *   4. If `launch` is allowed, spawn the SYSTEM browser on AGENT_CDP_PORT
-   *      with a dedicated `--user-data-dir`. Chromium keys its single-instance
+   *   4. If `launch` is allowed, spawn the SYSTEM browser with a dedicated
+   *      `--user-data-dir`, on a free port it picks itself, and attach once it
+   *      is proved. Chromium keys its single-instance
    *      lock on the profile directory, so this starts a SEPARATE process that
    *      never closes or reuses the user's windows. The blank tab is labeled
    *      "ClawdCursor — agent browser" so the window is recognizable and
@@ -517,10 +542,10 @@ export class CDPDriver {
   async ensureConnected(opts: { launch?: boolean; exePaths?: string[] } = {}): Promise<boolean> {
     if (await this.isConnected()) return true;
     // 2. Our own dedicated instance from a previous run, if it's still alive.
-    if (await this.connect(AGENT_CDP_PORT)) return true;       // → 'dedicated'
+    if (await this.connectOwn()) return true;                  // → 'dedicated'
     // 3. A browser the user put on the debug port. Attach-only has nothing to fall back to, and the host may have
     //    started that browser seconds ago: give its port a bounded wait before giving up (#378).
-    const fenced = fenceCdpOnly(AGENT_CDP_PORT) !== undefined;
+    const fenced = fenceActive();
     if (!opts.launch && !fenced) await waitForCdp(this.cdpPort, ATTACH_WAIT_MS);
     if (await this.connect(this.cdpPort)) return true;         // → 'attached'
     if (!opts.launch || fenced) return false;   // fenced: launch nothing
@@ -536,23 +561,37 @@ export class CDPDriver {
 
     // Dedicated profile dir → a separate Chromium instance that won't touch
     // the user's running browser.
-    const profileDir = path.join(os.homedir(), '.clawdcursor', 'cdp-profile');
+    const profileDir = agentProfileDir();
     try { fs.mkdirSync(profileDir, { recursive: true }); } catch { /* best-effort */ }
     seedAgentProfile(profileDir);
 
+    let browserPid: number | undefined;
+    const started = Date.now();
     try {
-      const child = spawn(exe, agentBrowserArgs(profileDir), { stdio: 'ignore', detached: true });
+      const child = spawn(exe, agentBrowserArgs(profileDir, process.platform, NAMED_AGENT_CDP_PORT ?? 0), { stdio: 'ignore', detached: true });
       child.unref();
-      recordAgentBrowserOwner(AGENT_CDP_PORT, child.pid);   // this server launched it: it closes it when the session ends
+      browserPid = child.pid;
     } catch (err) {
       console.log(`   ❌ CDPDriver: failed to spawn browser with CDP: ${err}`);
       this.connectError = `could not start ${exe}: ${err}`;
       return false;
     }
 
-    await waitForCdp(AGENT_CDP_PORT, 12_000);
-    // We spawned a dedicated --user-data-dir instance — the agent owns it.
-    const ok = await this.connect(AGENT_CDP_PORT);
+    // This server launched it: it closes it when the session ends. The record names the port the browser really took.
+    if (NAMED_AGENT_CDP_PORT !== undefined) {
+      recordAgentBrowserOwner(NAMED_AGENT_CDP_PORT, browserPid, started);
+      await waitForCdp(NAMED_AGENT_CDP_PORT, LAUNCH_WAIT_MS);
+    } else {
+      const own = await waitForAgentBrowser(LAUNCH_WAIT_MS, profileDir);
+      recordAgentBrowserOwner(own?.port ?? 0, browserPid, started);
+      if (!own) {
+        console.log('   ❌ CDPDriver: the agent browser was started but did not come up as the agent\'s own');
+        this.connectError = `the agent browser was started, but within ${LAUNCH_WAIT_MS / 1000} s no browser running on its profile (${profileDir}) answered as its own. If an agent browser window from an earlier session is still open, close it and connect again`;
+        return false;
+      }
+    }
+    // We spawned a dedicated --user-data-dir instance, and it proved itself: the agent owns it.
+    const ok = await this.connectOwn();
     if (ok) await this.labelAgentBrowser();
     return ok;
   }
@@ -657,14 +696,14 @@ export class CDPDriver {
   }
 
   /**
-   * A browser read's way in when nothing is attached: one quiet attempt on AGENT_CDP_PORT, the agent's OWN browser (the
-   * startup connect tries the user's port, so a browser already up on ours stays unattached until now). Never the user's
-   * port and never a launch, which is why attaching without being asked is safe. A local browser answers in milliseconds:
-   * the short wait keeps a port held by something else from stalling every read for connect's full 15 s.
+   * A browser read's way in when nothing is attached: one quiet attempt on the agent's OWN browser, proved as its own (the
+   * startup connect tries the user's port, so the agent's browser, already up, stays unattached until now). Never the user's
+   * port, never another program's and never a launch, which is why attaching without being asked is safe. A local browser
+   * answers in milliseconds: the short wait keeps a slow endpoint from stalling every read for connect's full 15 s.
    */
   async attachOwn(): Promise<boolean> {
     if (await this.isConnected()) return true;
-    return this.connect(AGENT_CDP_PORT, { quiet: true, timeoutMs: 3_000 });
+    return this.connectOwn({ quiet: true, timeoutMs: 3_000 });
   }
 
   /** Check if we're connected and the page is still alive */

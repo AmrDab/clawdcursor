@@ -106,7 +106,7 @@ export function getCdpTools(): ToolDefinition[] {
       safetyTier: 0,
       handler: async (_params, ctx) => {
         // Connected → the driver's own browser, whichever port/instance that is
-        // (the agent instance lives on AGENT_CDP_PORT, not the user port below).
+        // (the agent instance is on a port of its own, not the user port below).
         if (await ctx.cdp.isConnected()) {
           const tabs: Array<{ url: string; title: string; active: boolean }> = await ctx.cdp.listTabs();
           const pages = tabs.filter(t => !t.url.startsWith('edge://') && !t.url.startsWith('chrome://'));
