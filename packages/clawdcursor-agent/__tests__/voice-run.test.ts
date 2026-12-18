@@ -4,7 +4,8 @@ import * as os from 'os';
 import * as path from 'path';
 import type { CliStatus } from '../src/detect';
 import type { VoiceAgent } from '../src/voice/agent';
-import { realtimeEntry, runVoice, wakeTraceWriter, type VoiceDeps } from '../src/voice/run';
+import { readTyped, realtimeEntry, runVoice, wakeTraceWriter, type VoiceDeps } from '../src/voice/run';
+import { PassThrough } from 'stream';
 import { VOICE_PACKAGES, depsDir, type SetupDeps } from '../src/voice/setup';
 import { TAP_MS } from '../src/voice/session';
 import { readWakeStatus } from '../src/voice/wake';
@@ -55,7 +56,7 @@ function rig(o: { platform?: string; arch?: string; claude?: boolean; codex?: bo
     setup,
     detect: { claude: async () => cli('claude', o.claude ?? true), codex: async () => cli('codex', o.codex ?? false) },
     load: load as never, newAgent: newAgent as never, startServer: startServer as never,
-    wakeProbe: false, locale: () => 'de-DE', downloadSpeech: async () => { throw new Error('a test must not download'); }, stopped: () => false, resume: async () => true, watchStop: () => () => {},
+    wakeProbe: false, locale: () => 'de-DE', downloadSpeech: async () => { throw new Error('a test must not download'); }, stopped: () => false, resume: async () => true, watchStop: () => () => {}, typedInput: () => null,
     untilQuit: shutdown => new Promise(resolve => { quit = () => { shutdown(); resolve(); }; if (!o.hold) setImmediate(() => quit()); }),
   };
   return { die: (e: Error) => death(e), dataDir, lines, events, deps, load, newAgent, startServer, bridge, closed, sent, keys, callsMade, quit: () => quit(), cleanup: () => fs.rmSync(dataDir, { recursive: true, force: true }) };
@@ -125,6 +126,38 @@ describe('clawdcursor realtime', () => {
       expect(r.sent).toEqual(['draw a clock', 'write a poem']);
     }, { timeout: 2000, interval: 5 });
     r.quit(); await done; r.cleanup();
+  });
+  describe('typed in the terminal', () => {
+    it('a line typed in the terminal reaches the agent, and the Ready line says it can be typed', async () => {
+      const r = rig({ hold: true });
+      let typed: ((l: string) => void) | null = null;
+      let stopped = 0;
+      r.deps.typedInput = cb => { typed = cb; return () => { stopped++; }; };
+      const done = runVoice({}, ctx(r.dataDir), r.deps);
+      await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true));
+      expect(r.lines.find(l => l.startsWith('Ready'))).toContain(', or type here.');
+      typed!('summarize my inbox');
+      await vi.waitFor(() => expect(r.sent).toEqual(['summarize my inbox']));
+      r.quit(); await done; r.cleanup();
+      expect(stopped).toBe(1);
+    });
+    it('with no terminal to type in, the Ready line does not offer it', async () => {
+      const r = rig({ hold: true });
+      const done = runVoice({}, ctx(r.dataDir), r.deps);
+      await vi.waitFor(() => expect(r.lines.some(l => l.startsWith('Ready'))).toBe(true));
+      expect(r.lines.find(l => l.startsWith('Ready'))).not.toContain('type here');
+      r.quit(); await done; r.cleanup();
+    });
+    it('readTyped reads lines only from a terminal', async () => {
+      const piped = Object.assign(new PassThrough(), { isTTY: false }) as unknown as NodeJS.ReadStream;
+      expect(readTyped(() => {}, piped)).toBeNull();
+      const tty = Object.assign(new PassThrough(), { isTTY: true }) as unknown as NodeJS.ReadStream & PassThrough;
+      const got: string[] = [];
+      const stop = readTyped(l => got.push(l), tty)!;
+      tty.write('open notepad\nwrite a poem\n');
+      await vi.waitFor(() => expect(got).toEqual(['open notepad', 'write a poem']));
+      stop();
+    });
   });
   describe('the local test feed', () => {
     const withFeed = async (on: boolean) => {
