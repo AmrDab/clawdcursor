@@ -31,6 +31,8 @@ describe('scoreStep: the table', () => {
       expect(act('computer', { action: a }, 'done')).toEqual({ score: 40, why: 'pixel drawing, not checked' });
     }
     expect(act('mouse_click', {}, 'Clicked')).toMatchObject({ score: 40 });
+    // The browser tool clicks by visible text or selector: by name, so the agent is not sent to check a drawing.
+    expect(act('browser', { action: 'click', text: 'Next' }, 'cdp_click: clicked "Next" (text): hit <button> "Next"')).toEqual({ score: 70, why: 'by name, not verified' });
     expect(act('accessibility', { action: 'invoke' }, 'Invoked (read back ✓) in an Opaque area')).toMatchObject({ score: 40 });
   });
   it('a scroll is 70', () => { expect(act('computer', { action: 'scroll' }, 'Scrolled down')).toMatchObject({ score: 70 }); });

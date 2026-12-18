@@ -55,8 +55,14 @@ All notable changes to Clawd Cursor will be documented in this file.
   sentence about what to do next time, saved to `~/.clawdcursor/realtime/lessons.md` (plain text you can edit, at most
   50, URLs and paths removed). Relevant lessons go with later requests as notes that never authorize anything.
 - **Done lines show certainty.** Each step is scored from clawdcursor's own evidence (a value read back 95, a window
-  confirmed in front 90, a click by coordinates 40), the agent checks with one screenshot only when a step is under
-  80%, and the Done line prints the task's score.
+  confirmed in front 90, a click by coordinates 40), the agent checks once before finishing, by name or on a canvas with
+  one screenshot, only when a step is under 80%, and the Done line prints the task's score.
+- **Realtime picks the route by what the task is on.** A web task that does not need your sign-ins goes through the
+  `browser` tool in clawdcursor's own browser (read and clicked through the DOM, no screenshots); a site you are signed
+  in to and desktop apps are driven by element names, labels and shortcuts; only drawing or moving things on a canvas
+  starts with a screenshot, then sends every stroke in one batch (up to 40 steps). "The note" or "this" means what is
+  in the app in front. Lessons follow the same rule: one that recommends a screenshot or clicking by coordinates is
+  neither saved nor sent, except for drawing or canvas work.
 - **The realtime pill (Windows and macOS).** A microphone with level bars while it records, the last three lines of the
   conversation under the bar, a Listen button while it is idle or dormant, and a right-click menu to change the agent
   and model, speech model, wake word, microphone or hotkey, open Lessons, send a report, pause, stop or quit; each

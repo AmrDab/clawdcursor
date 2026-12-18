@@ -3,6 +3,8 @@
  * person's next message corrected it. One short tool-less review (review.ts) turns it into a sentence that owns the problem
  * and names one change; the sentence is saved to <dataDir>/realtime/lessons.md (the owner can edit it) and the relevant
  * lessons go back to the agent with later requests. Every troubled run is also kept, without the event dump, in runs.jsonl.
+ * A lesson that recommends a screenshot or clicking by coordinates is neither saved nor sent, except for drawing or canvas
+ * work: those lessons made every later request slower.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -126,6 +128,7 @@ export function reviewPrompt(r: RunRecord): string {
     `Calls in order (tool, action, result, time):\n${lines.length ? lines.join('\n') : '(none)'}`,
     ...(r.correction ? [`The person's next message, a correction: ${clip(r.correction, 200)}`] : []),
     'Reply with exactly one sentence, in the first person, that owns what went wrong or slow and says the one change you will make next time in how you use the tools. Example: "That took three tries; next time I\'ll send every line in one batch." It must be about using the tools, never about the person\'s data, names, files or accounts. No preamble, no list.',
+    'Choose a change that makes the next run faster without looking at the screen: act by element name, use the browser tool for a web page, use a keyboard shortcut, or send fewer, bigger batches. Never recommend a screenshot or clicking by coordinates, unless the request was drawing or work on a canvas.',
   ].join('\n').slice(0, 4000);
 }
 
@@ -145,6 +148,23 @@ const PATH_RE = /(?:\b[A-Za-z]:[\\/][^\s"'<>|]*|\\\\[^\s"'<>|]+|(?:^|[\s(])~?\/[
 export function cleanLesson(s: string, max = 200): string {
   const t = s.replace(URL_RE, '').replace(EMAIL_RE, '').replace(PATH_RE, m => (/^[\s(]/.test(m) ? m[0] : '')).replace(/[·\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
   return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
+}
+
+/** A request to draw, or to place or move things on a canvas or board: the one kind of work where a screenshot comes first. */
+const CANVAS_WORK = /\b(?:draw(?:s|ing|n)?|drew|sketch(?:es|ing)?|paint(?:s|ing)?|doodl(?:e|es|ing)|canvas|whiteboard|board|sticky notes?|stickies|freeform)\b/i;
+export const isCanvasWork = (request: string): boolean => CANVAS_WORK.test(request);
+
+const PIXEL_WORD = String.raw`(?:screen[ -]?shots?|screenshot_region|screen captures?|coordinates?|coords|pixels?|x\s*,\s*y)`;
+/** A screenshot or coordinates named at all. */
+const PIXEL_MENTION = new RegExp(String.raw`\b${PIXEL_WORD}\b`, 'i');
+/** ...named as what to drop: "instead of screenshots", "without a screenshot", "never click by coordinates". */
+const PIXEL_AGAINST = new RegExp(String.raw`\b(?:instead of|rather than|without|no|not|never|avoid(?:ing)?|skip(?:ping)?|stop(?:ping)?|fewer|less|don['’]?t|won['’]?t)\b(?:\s+[\w-]+){0,3}?\s+${PIXEL_WORD}\b`, 'gi');
+/** Where the sentence turns from what went wrong to the change: only the change is judged. */
+const CHANGE_AT = /\bnext time\b|\bfrom now on\b|\bI(?:['’]ll| will)\b/i;
+/** The lesson recommends a screenshot or clicking by coordinates (its change does, when the sentence has one). */
+export function isPixelLesson(text: string): boolean {
+  const at = CHANGE_AT.exec(text);
+  return PIXEL_MENTION.test((at ? text.slice(at.index) : text).replace(PIXEL_AGAINST, ' '));
 }
 
 export interface Lesson { date: string; request: string; text: string }
@@ -189,10 +209,13 @@ export function ensureLessonsFile(dataDir: string): string {
   return lessonsPath(dataDir);
 }
 
-/** Saves one lesson: URLs, addresses and paths stripped, 200 characters at most; one that overlaps an old one by 60% or more replaces it; the oldest go past 50. */
+/**
+ * Saves one lesson: URLs, addresses and paths stripped, 200 characters at most; one that overlaps an old one by 60% or more replaces it; the oldest go past 50.
+ * One that recommends a screenshot or coordinates is not saved, unless the request was drawing or canvas work.
+ */
 export function addLesson(dataDir: string, request: string, sentence: string, today = new Date()): Lesson | null {
   const text = cleanLesson(sentence);
-  if (!text) return null;
+  if (!text || (isPixelLesson(text) && !isCanvasWork(request))) return null;
   const date = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   const lesson: Lesson = { date, request: cleanLesson(request, 60).split(/\s+/).slice(0, 6).join(' '), text };
   const mine = words(text);
@@ -206,11 +229,16 @@ export function addLesson(dataDir: string, request: string, sentence: string, to
   return lesson;
 }
 
-/** Up to 5 lessons that share a word with the request, best first, newest on a tie, 600 characters in all; none when nothing overlaps. */
+/**
+ * Up to 5 lessons that share a word with the request, best first, newest on a tie, 600 characters in all; none when nothing overlaps.
+ * A lesson that recommends a screenshot or coordinates (an older file has them) goes only with a drawing or canvas request, and
+ * only when its own run was one; the line stays in the owner's file.
+ */
 export function relevantLessons(dataDir: string, request: string, skip: ReadonlySet<string> = new Set()): string[] {
   const want = words(request);
   if (!want.size) return [];
-  const scored = readLessons(dataDir).map((l, i) => ({ l, i, score: overlap(want, words(`${l.request} ${l.text}`)) }))
+  const canvas = isCanvasWork(request);
+  const scored = readLessons(dataDir).filter(l => !isPixelLesson(l.text) || (canvas && (!l.request || isCanvasWork(l.request)))).map((l, i) => ({ l, i, score: overlap(want, words(`${l.request} ${l.text}`)) }))
     .filter(x => x.score > 0 && !skip.has(x.l.text))
     .sort((a, b) => b.score - a.score || (b.l.date < a.l.date ? -1 : b.l.date > a.l.date ? 1 : b.i - a.i));
   const out: string[] = [];
