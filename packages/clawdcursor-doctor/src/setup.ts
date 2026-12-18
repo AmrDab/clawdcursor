@@ -124,3 +124,9 @@ export async function runSetup(ctx: SetupContext): Promise<number> {
     : `\n❌ The test call did not pass${r.reason ? `: ${r.reason}` : ''}. Fix that, then run \`clawdcursor doctor --setup\` again.`);
   return r.exitCode;
 }
+
+/** Only the realtime step (agent and model), for plain `clawdcursor doctor`: no test-agent questions, no test call. */
+export async function runRealtimeSetup(ctx: { agent: AgentApi; dataDir: string }): Promise<number> {
+  await realtimeStep(ctx.agent, ctx.dataDir, { ask, out, isTTY: process.stdin.isTTY === true });
+  return 0;
+}
