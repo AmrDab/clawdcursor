@@ -31,7 +31,7 @@ All notable changes to Clawd Cursor will be documented in this file.
   Defaults: Ctrl+Win on Windows, Ctrl+Cmd on macOS, Ctrl+Super on Linux. A modifier-only chord types nothing into the
   app in front.
 - **`clawdcursor doctor --setup` has a Realtime step** to choose Claude Code (its default, Sonnet 5.5, Opus 5.5 or
-  Haiku 5.5) or Codex. `--agent` and `--model` override it for one run, and the Ready line names the model.
+  Haiku 5.5) or Codex. `--agent` and `--model` override it for one run, and the Ready line names the model when one is chosen.
 - **Answer a question by voice.** When clawdcursor asks a question on its pause card, a short answer ("yes", "no", "the
   second one", an option's name) counts as the click. Longer or looser speech is not taken as an answer.
 - **Stopping.** `clawdcursor stop` or Ctrl+C ends realtime. Saying "stop", or Escape while holding the hotkey, cancels the
