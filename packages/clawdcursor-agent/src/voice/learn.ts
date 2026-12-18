@@ -9,7 +9,8 @@ import * as path from 'path';
 import type { TraceEvent } from '../trace';
 
 export interface CallRec { tool: string; action?: string; ok: boolean; ms: number; /** The failed result's code, or its first 160 characters. */ fail?: string;
-  /** A failed batch: the tool.action of the step that failed (identifiers only), read from the batch's fixed text. */ step?: string }
+  /** A failed batch: the tool.action of the step that failed (identifiers only), read from the batch's fixed text. */ step?: string;
+  /** Field names clawdcursor's validator said were missing / not taken (identifiers only: see namesAfter). */ missing?: string[]; notTaken?: string[] }
 
 /** Stamps each call and result event on arrival: every tool call gets a duration. */
 export class CallRecorder {
@@ -30,7 +31,9 @@ export class CallRecorder {
       const hit = i >= 0 ? this.order.splice(i, 1)[0] : this.order.shift();
       if (!hit) return;
       hit.rec.ms = Math.max(0, this.now() - hit.at);
-      if (!ev.ok || failedText(ev.text)) { hit.rec.ok = false; hit.rec.fail = failOf(ev.text); const st = stepOf(ev.text); if (st) hit.rec.step = st; }
+      if (!ev.ok || failedText(ev.text)) { hit.rec.ok = false; hit.rec.fail = failOf(ev.text); const st = stepOf(ev.text); if (st) hit.rec.step = st;
+        const miss = namesAfter(ev.text, 'missing required field(s):'); if (miss.length) hit.rec.missing = miss;
+        const not = namesAfter(ev.text, 'It does not take:'); if (not.length) hit.rec.notTaken = not; }
     }
   }
 
@@ -41,6 +44,22 @@ export class CallRecorder {
 const failedText = (t: string): boolean => /(^|\n)DEVIATION: /.test(t);
 /** "step 2 (window.open_file) errored": the identifier in the brackets, nothing of the text after it. */
 function stepOf(text: string): string | null { return /\bstep \d+ \(([a-z_]+\.[a-z_]+)\)/.exec(text)?.[1] ?? null; }
+export const FIELD_NAME = /^[a-z][a-z0-9_]{0,31}$/;
+/**
+ * The field names in clawdcursor's own validator wording, "missing required field(s): a, b." and "It does not take: c.".
+ * Only names shaped like a parameter survive (at most 5): the text can hold screen text, so anything else yields none.
+ */
+export function namesAfter(text: string, label: string): string[] {
+  const at = text.indexOf(label);
+  if (at < 0) return [];
+  const end = /\.(?:\s|$)/.exec(text.slice(at + label.length));
+  if (!end) return [];
+  const list = text.slice(at + label.length, at + label.length + end.index).trim();
+  const names = list.split(', ');
+  return names.every(n => FIELD_NAME.test(n)) ? names.slice(0, 5) : [];
+}
+/** Re-checks a recorded list (a file can be edited): identifier-shaped names only. */
+export const safeNames = (v: unknown): string[] => (Array.isArray(v) ? v.filter((n): n is string => typeof n === 'string' && FIELD_NAME.test(n)).slice(0, 5) : []);
 /** A result code (USER_ACTIVE, DEVIATION, ...) when the text has one, else its start. */
 function failOf(text: string): string {
   const code = /\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|DEVIATION)\b/.exec(text);
@@ -86,10 +105,19 @@ const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n -
 /** Only a result code reaches the review (result text can be screen text); anything else is the fixed word "failed". */
 const codeOf = (fail?: string): string => (fail && /^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|DEVIATION)$/.test(fail) ? fail : 'failed');
 
+/** " (step computer.drag_path; missing path; not taken: points)": identifiers only, or nothing. */
+function detail(c: CallRec): string {
+  const parts: string[] = [];
+  if (c.step && /^[a-z_]+\.[a-z_]+$/.test(c.step)) parts.push(`step ${c.step}`);
+  const miss = safeNames(c.missing); if (miss.length) parts.push(`missing ${miss.join(', ')}`);
+  const not = safeNames(c.notTaken); if (not.length) parts.push(`not taken: ${not.join(', ')}`);
+  return parts.length ? ` (${parts.join('; ')})` : '';
+}
+
 /** The one-sentence review request: about 1k tokens at most. */
 export function reviewPrompt(r: RunRecord): string {
   const shown = r.calls.slice(0, 30);
-  const lines = shown.map((c, i) => `${i + 1}. ${c.tool}${c.action ? ` ${c.action}` : ''} ${c.ok ? 'ok' : 'FAILED'} ${c.ms} ms${c.ok ? '' : `: ${codeOf(c.fail)}${c.step && /^[a-z_]+\.[a-z_]+$/.test(c.step) ? ` (step ${c.step})` : ''}`}`);
+  const lines = shown.map((c, i) => `${i + 1}. ${c.tool}${c.action ? ` ${c.action}` : ''} ${c.ok ? 'ok' : 'FAILED'} ${c.ms} ms${c.ok ? '' : `: ${codeOf(c.fail)}${detail(c)}`}`);
   if (r.calls.length > shown.length) lines.push(`... ${r.calls.length - shown.length} more calls`);
   return [
     'You are the voice assistant for clawdcursor, a desktop-automation tool. Look back at your last run, summarized below.',

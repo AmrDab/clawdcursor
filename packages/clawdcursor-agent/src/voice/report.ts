@@ -6,7 +6,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { readLessons, runsPath, type CallRec } from './learn';
+import { readLessons, runsPath, safeNames, type CallRec } from './learn';
 
 export const REPORT_URL = 'https://telemetry.clawdcursor.com/v1/report';
 export const MAX_REPORT_BYTES = 64 * 1024;
@@ -37,6 +37,8 @@ function reduceRun(r: Record<string, unknown>): Record<string, unknown> {
     tool: str(c.tool, 40), ...(c.action ? { action: str(c.action, 40) } : {}), ok: c.ok !== false, ms: typeof c.ms === 'number' ? c.ms : 0,
     ...(c.ok === false ? { fail: c.fail && CODE.test(c.fail) ? c.fail : 'failed' } : {}),
     ...(c.step && IDENT.test(c.step) ? { step: c.step } : {}),
+    ...(safeNames(c.missing).length ? { missing: safeNames(c.missing) } : {}),
+    ...(safeNames(c.notTaken).length ? { notTaken: safeNames(c.notTaken) } : {}),
   }));
   const out: Record<string, unknown> = {
     t: str(r.t, 30), request: str(r.request, 300), ms: typeof r.ms === 'number' ? r.ms : 0, why: Array.isArray(r.why) ? r.why.filter((w): w is string => typeof w === 'string').slice(0, 5).map(w => w.slice(0, 60)) : [],
