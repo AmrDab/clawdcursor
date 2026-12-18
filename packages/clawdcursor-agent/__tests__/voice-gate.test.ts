@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { matchInstant, matchMedia } from '../src/voice/instant';
-import { isInstruction, isLoneWord, matchCard, matchWake, seemsIncomplete, startsMedia, stripWake } from '../src/voice/gate';
+import { isInstruction, isLoneWord, leadOpen, matchCard, matchWake, seemsIncomplete, startsMedia, stripWake, whileRunning } from '../src/voice/gate';
 import { Thread } from '../src/voice/thread';
 import type { CardInfo } from '../src/voice/link';
 
@@ -227,5 +227,53 @@ describe('seemsIncomplete', () => {
   });
   it('is false for a finished request or one ending on a word that can end one', () => {
     for (const t of ['turn it on', 'zoom in', 'what time is it?', 'open notepad.', 'log in', 'call her', 'close that']) expect(seemsIncomplete(t)).toBe(false);
+  });
+});
+
+describe('whileRunning: hands-free speech while a request runs', () => {
+  it('a new instruction that stands on its own interrupts', () => {
+    for (const t of ['open notepad', 'Open Notepad instead.', 'no, open the downloads folder', 'Wait, search for flights to Rome.', 'actually write an email to Sam', 'okay close the window', 'go to youtube', 'never mind, open the calculator']) expect(whileRunning(t), t).toBe('interrupt');
+  });
+  it('an addition to the task is queued: "and then ...", "also ...", "after that ..."', () => {
+    for (const t of ['and then save it', 'And then open the calculator.', 'also open paint', 'after that close the window', 'then print the page', 'and open notepad', "when you're done, open the calendar", 'plus add a title']) expect(whileRunning(t), t).toBe('queue');
+  });
+  it('an instruction about the task under way is queued: it needs the conversation a stop would end', () => {
+    for (const t of ['make it bigger', 'save that', 'no, make it red', 'actually make it bigger', 'do that again', 'print this too']) expect(whileRunning(t), t).toBe('queue');
+  });
+  it('a question, or words people also say to each other, never interrupt: queued as before', () => {
+    for (const t of ['what time is it', 'is the door open', 'can you pass me the remote', 'could you turn the page', 'look at the size of the thing', 'tell him I said hello', 'give me a second', 'let us go', 'call me tomorrow', 'please']) expect(whileRunning(t), t).toBe('queue');
+  });
+  it('a media command is not an interruption: it is pressed at once and the work goes on', () => {
+    for (const t of ['pause', 'volume up', 'next song', 'stop the music']) expect(whileRunning(t), t).toBe('queue');
+  });
+  it('anything else is ignored: room talk, a lone filler, half a sentence', () => {
+    for (const t of ['and then she told me it was fine', 'the market is slow today', 'yeah I know right', 'um', 'actually', 'and then', 'no problem', 'I think we should open the window', 'she said open the door', "let me think about it", 'can I go now']) expect(whileRunning(t), t).toBe('ignore');
+  });
+});
+
+describe('leadOpen: a request that starts by opening an app', () => {
+  const call = (t: string, anyRest = false) => { const l = leadOpen(t, anyRest); return l ? [l.cmd.call.args.action, l.cmd.call.args.name ?? l.cmd.call.args.processName ?? l.cmd.call.args.url, l.rest] : null; };
+  it('open, switch to and go to a site, with what follows', () => {
+    expect(call('open paint and draw a horse')).toEqual(['open_app', 'paint', 'draw a horse']);
+    expect(call('Open Paint, and then draw a horse.')).toEqual(['open_app', 'paint', 'draw a horse.']);
+    expect(call('Open Paint. Draw a horse.')).toEqual(['open_app', 'paint', 'Draw a horse.']);
+    expect(call('Okay, can you open notepad then type hello world')).toEqual(['open_app', 'notepad', 'type hello world']);
+    expect(call('switch to chrome and open a new tab')).toEqual(['focus', 'chrome', 'open a new tab']);
+    expect(call('go to youtube and search for cats')).toEqual(['open_url', 'https://www.youtube.com', 'search for cats']);
+    expect(call('open paint and')).toEqual(['open_app', 'paint', '']);
+  });
+  it('nothing else may run ahead of the sentence: close, type, tabs, scrolling, media', () => {
+    for (const t of ['close notepad and open paint', 'type hello and open paint', 'new tab and go to youtube', 'scroll down and click the link', 'pause and open spotify', 'minimize chrome and open paint']) expect(leadOpen(t), t).toBeNull();
+  });
+  it('no second clause, a first clause that is not a command, or an app name cut short: null', () => {
+    for (const t of ['open paint', 'Open Paint.', 'draw a horse and open paint', 'open the file and print it', 'open android studio', 'open pai']) expect(leadOpen(t), t).toBeNull();
+  });
+  it('what follows must be an instruction of its own, and not about sending, deleting or paying', () => {
+    for (const t of ['open word and excel', 'open gmail and send the draft', 'open photos and delete the last one', 'open the store and buy it', 'open notepad and press enter']) expect(leadOpen(t), t).toBeNull();
+  });
+  it('anyRest: only the first clause is judged', () => {
+    expect(call('open word and excel', true)).toEqual(['open_app', 'word', 'excel']);
+    expect(call('open gmail and send the draft', true)).toEqual(['open_url', 'https://mail.google.com', 'send the draft']);
+    expect(leadOpen('close notepad and open paint', true)).toBeNull();
   });
 });

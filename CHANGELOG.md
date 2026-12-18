@@ -25,12 +25,19 @@ All notable changes to Clawd Cursor will be documented in this file.
   hands-free requests still queued (the running one continues; typed and held-key requests stay). Hands-free acts only on speech clearly meant for it, decided on your computer.
 - **A hands-free sentence that stops mid-way waits for the rest.** Speech ending on "the", "of", "and", "to" or a comma
   waits up to 3 s and is joined with what follows, whatever its length, before it is judged or sent.
+- **Talk over it to stop it.** While a request runs, "hey realtime" stops it (what follows the phrase is the new request),
+  and hands-free so do "stop", "cancel", "wait" and "hold on", heard at your first 0.3 s pause or 1.5 s in. A new
+  instruction that stands on its own stops it and runs instead; "and then ..." and "make it bigger" are queued; talk in
+  the room is ignored and neither stops the work nor waits in the queue.
+- **The app opens while you are still speaking.** In "open Paint and draw a horse", Paint opens about 1.5 s in and the
+  agent gets the rest with a note that it is open. Only open, switch to and go to a site run ahead of the sentence.
 - **The speech model is chosen for your computer.** The default is Parakeet 0.6B v3 (25 languages). On a computer that
   decodes it too slowly and has an English system language, realtime fetches Parakeet 110M (108 MB, English only, about
   2 to 5 times faster), tries it and uses it if it passes. A model you pick yourself is never replaced.
 - **Instant commands** run through clawdcursor with no model call, in well under a second: open, switch to, close,
   minimize and maximize an app, scroll, back and forward, new and close tab, type text, go to a site, and media keys
-  (Windows and Linux). Anything with a second clause, or about sending, deleting or paying, goes to your agent.
+  (Windows and Linux). A request that starts by opening an app has that part run at once and the rest sent to your
+  agent; anything else with a second clause, or about sending, deleting or paying, goes to your agent whole.
   `--no-instant` turns them off.
 - **`clawdcursor hotkey`** chooses the keys you hold to talk and saves them (`--hotkey` overrides it for one run).
   Defaults: Ctrl+Win on Windows, Ctrl+Cmd on macOS, Ctrl+Super on Linux. A modifier-only chord types nothing into the
