@@ -225,7 +225,7 @@ program
     // one-time consent here. With no terminal, realtime prints how to give it.
     const { hasConsent, runOnboarding } = await import('./onboarding');
     if (!hasConsent() && process.stdin.isTTY && process.stdout.isTTY) {
-      if (!(await runOnboarding('realtime'))) process.exit(1);
+      if (!(await runOnboarding('realtime'))) { process.exit(1); return; }
       await autoRegisterSkill();
     }
     const { runVoiceCommand } = await import('./addons');
