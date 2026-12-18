@@ -2,6 +2,86 @@
 
 All notable changes to Clawd Cursor will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Realtime: talk to your computer.** Run `clawdcursor` in a terminal (or `clawdcursor realtime`), tap or hold the
+  hotkey, or say "hey realtime", and say what you want done. Your own Claude Code or Codex carries it out on the desktop
+  through clawdcursor, on your agent's plan: no cloud speech service and no extra API key. Windows (x64, ARM64), macOS
+  on Apple silicon and Linux (x64, ARM64, X11); macOS on Intel is not supported. How to start:
+  https://realtime.clawdcursor.com, full guide: docs/realtime.md.
+- **Speech stays on your computer.** Speech is turned into text on-device with NVIDIA Parakeet (sherpa-onnx on ONNX
+  Runtime). The first start installs three small npm packages and the speech model, a download of about 488 MB (about
+  640 MB unpacked), printing each step and its size. Nothing is installed globally; delete `~/.clawdcursor/voice` to
+  remove it. Without a terminal it downloads nothing and prints the command to run (`--yes` installs there too).
+- **Hands-free, with a wake word.** One tap and it listens hands-free; after about 20 s with nothing said to it, or
+  speech that was not for it, it goes dormant until "hey realtime" or the hotkey. The wake word is heard by the speech
+  model itself, so there is no second model; on a computer too slow for it (2.5 s of speech decoded in over 0.7 s) it
+  is off and you tap instead. Hands-free acts only on speech clearly meant for it, decided on your computer.
+- **The speech model is chosen for your computer.** The default is Parakeet 0.6B v3 (25 languages). On a computer that
+  decodes it too slowly and has an English system language, realtime fetches Parakeet 110M (108 MB, English only, about
+  2 to 5 times faster), tries it and uses it if it passes. A model you pick yourself is never replaced.
+- **Instant commands** run through clawdcursor with no model call, in well under a second: open, switch to, close,
+  minimize and maximize an app, scroll, back and forward, new and close tab, type text, go to a site, and media keys
+  (Windows and Linux). Anything with a second clause, or about sending, deleting or paying, goes to your agent.
+  `--no-instant` turns them off.
+- **`clawdcursor hotkey`** chooses the keys you hold to talk and saves them (`--hotkey` overrides it for one run).
+  Defaults: Ctrl+Win on Windows, Ctrl+Cmd on macOS, Ctrl+Super on Linux. A modifier-only chord types nothing into the
+  app in front.
+- **`clawdcursor doctor --setup` has a Realtime step** to choose Claude Code (its default, Sonnet 5.5, Opus 5.5 or
+  Haiku 5.5) or Codex. `--agent` and `--model` override it for one run, and the Ready line names the model.
+- **Answer a question by voice.** When clawdcursor asks a question on its pause card, a short answer ("yes", "no", "the
+  second one", an option's name) counts as the click. Longer or looser speech is not taken as an answer.
+- **Stopping.** `clawdcursor stop` or Ctrl+C ends realtime. Saying "stop", or Escape while holding the hotkey, cancels the
+  request in flight. Stop on the pill halts the work and keeps realtime running; the next request gives control back.
+  One realtime runs at a time. A lost microphone is reopened, a stopped clawdcursor server is restarted once, and a
+  request over 10 minutes is stopped.
+- **Realtime learns from runs that went wrong.** After a failed or slow run, or when your next request says it was
+  wrong, one tool-less call to your own agent turns the run's step names and error codes (never screen text) into one
+  sentence about what to do next time, saved to `~/.clawdcursor/realtime/lessons.md` (plain text you can edit, at most
+  50, URLs and paths removed). Relevant lessons go with later requests as notes that never authorize anything.
+- **Done lines show certainty.** Each step is scored from clawdcursor's own evidence (a value read back 95, a window
+  confirmed in front 90, a click by coordinates 40), the agent checks with one screenshot only when a step is under
+  80%, and the Done line prints the task's score.
+- **The realtime pill (Windows).** A microphone with level bars while it records, the last three lines of the
+  conversation under the bar, and a right-click menu to change the agent and model, speech model, wake word,
+  microphone or hotkey, open Lessons, send a report, pause, stop or quit; each choice is saved and used at once. A line
+  too long for the pill rolls up like a teleprompter, and a double-click copies a line. On macOS and Linux the usual
+  pill shows while the agent works and realtime's messages print in the terminal.
+- **Send report (optional, Windows).** The pill menu's Send report row asks first; only Resume sends. The report holds
+  your recent troubled requests as step names, times and error codes (never their text), your lessons and the
+  versions; no screenshots or screen text. It is kept 90 days, and the copy sent is saved in
+  `~/.clawdcursor/realtime/reports/`.
+- **`BATCH_TOO_LONG`.** A batch over the step limit is refused with its own result code.
+
+### Changed
+- **A batch may have up to 40 steps** (was 12), so a drawing can be planned in one batch. Every limit the agent is told
+  (batch steps, click-path points and time, pause wait, card limits, wait and key-repeat ranges) comes from the constant
+  the code enforces, with a test that checks the served text.
+- **A call missing a required field also names the fields that action does not take** (`missing required field(s):
+  path. It does not take: points.`), so the agent fixes the call at once.
+- **Faster desktop control on Windows.** The PowerShell bridge is warmed at server start; opening an app, listing
+  windows, finding an element by name, focusing and maximizing a window run in the warm bridge; a drag is one round
+  trip instead of one per point; a full screenshot overlaps its window reads with the capture.
+- **Opening a URL in a browser that is already open** shows the page as a tab instead of a new window.
+- **Input is bound to the window the agent opened or focused, by its handle**, not to any window of the same app.
+- **The pill is sharper and its text heavier (Windows).** It is drawn at each monitor's own DPI with smooth corners and
+  shadow, round Pause and Stop buttons, and an animated orb for working, listening and idle; its text is one weight
+  heavier. The orb animates at about 4 frames per second when idle and 30 only while active. Its geometry is ported from
+  Thinking Orbs (MIT); the notice is in `scripts/THIRD_PARTY_NOTICES.md`.
+
+### Fixed
+- **A refusal is never reported as `UNKNOWN`:** every refusal a tool writes maps to its own result code.
+
+### Security
+- **Realtime cannot answer its own questions.** Only a card clawdcursor itself opened can be answered by voice. The link
+  between realtime and its clawdcursor server is localhost-only with a per-run token and passes only the standard tool
+  methods. The agent runs with clawdcursor as its only tool, in an empty temporary folder.
+- Speech model downloads are checked against their published size and SHA-256, and the speech packages are installed
+  from a shipped lockfile with install scripts off.
+- Trace files (`CLAWD_AGENT_TRACE`, `CLAWD_WAKE_TRACE`) are opt-in and local only, and no audio is saved unless you pass
+  `--save-audio`.
+
 ## [2.5.0] - 2026-12-15
 
 ### Security

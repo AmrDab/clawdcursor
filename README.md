@@ -18,6 +18,7 @@
 
 <p align="center">
   <a href="#what-it-does">What it does</a> &middot;
+  <a href="#realtime-talk-to-it">Realtime</a> &middot;
   <a href="#proof">Proof and speed</a> &middot;
   <a href="#how-it-works">How it works</a> &middot;
   <a href="#limits">Limits</a> &middot;
@@ -26,6 +27,16 @@
   <a href="#install">Install</a> &middot;
   <a href="CHANGELOG.md">Changelog</a>
 </p>
+
+---
+
+## Realtime: talk to it
+
+Run `clawdcursor` in a terminal, tap Ctrl+Win (macOS: Ctrl+Cmd, Linux: Ctrl+Super) or say "hey realtime", and say what
+you want done. Your own Claude Code or Codex does it on your desktop through clawdcursor. Speech is turned into text on
+your computer, with a one-time download of about 488 MB. Simple commands such as "open Spotify" run with no model call.
+It can make mistakes, and it asks on screen before anything it can't undo. Windows, macOS on Apple silicon, Linux (X11).
+How to start: [realtime.clawdcursor.com](https://realtime.clawdcursor.com). The full guide: [docs/realtime.md](docs/realtime.md).
 
 ---
 
@@ -466,6 +477,7 @@ The full guide for agents is [SKILL.md](SKILL.md); it ships in the npm package a
 For people setting up or diagnosing an install. Agents connect over MCP. Start here:
 
 ```
+clawdcursor                 Talk to it (realtime), when run in a terminal
 clawdcursor doctor          Check the install and set it up
 clawdcursor agent           Run clawdcursor, with a live log of every action on this computer
 clawdcursor task "<task>"   Test an agent: it does <task> with clawdcursor as its only tool, then PASS or FAIL
