@@ -163,3 +163,31 @@ describe('the review prompt and its answer', () => {
     expect(sentenceOf('')).toBeNull();
   });
 });
+
+describe('a failed call names the fields it missed and was not allowed', () => {
+  const feed = (text: string) => {
+    const r = new CallRecorder(() => 0);
+    r.feed({ kind: 'call', id: 'b', tool: 'batch', args: '' });
+    r.feed({ kind: 'result', id: 'b', ok: false, text });
+    return r.calls()[0];
+  };
+  it('drag_path with points: both lists reach the record and the review line', () => {
+    const c = feed('batch: 2/3 completed, halted at step 3 — step 3 (computer.drag_path) errored\n  3. [error] computer drag_path — computer drag_path: missing required field(s): path. It does not take: points. INVALID_ARGS');
+    expect(c).toMatchObject({ step: 'computer.drag_path', missing: ['path'], notTaken: ['points'] });
+    expect(reviewPrompt(run({ calls: [c] }))).toContain('1. batch FAILED 0 ms: INVALID_ARGS (step computer.drag_path; missing path; not taken: points)');
+  });
+  it('a missing field alone has no not-taken list', () => {
+    const c = feed('computer zoom: missing required field(s): x, y, width, height. INVALID_ARGS');
+    expect(c.missing).toEqual(['x', 'y', 'width', 'height']);
+    expect(c.notTaken).toBeUndefined();
+  });
+  it('screen-like words or spaces after the label yield no names', () => {
+    const c = feed('missing required field(s): Send password to bob. It does not take: my secret plan, Hello World. INVALID_ARGS');
+    expect(c.missing).toBeUndefined();
+    expect(c.notTaken).toBeUndefined();
+    expect(reviewPrompt(run({ calls: [c] }))).not.toMatch(/password|secret|Hello/);
+  });
+  it('at most 5 names', () => {
+    expect(feed('missing required field(s): a, b, c, d, e, f, g. INVALID_ARGS').missing).toEqual(['a', 'b', 'c', 'd', 'e']);
+  });
+});
