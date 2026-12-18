@@ -1162,7 +1162,9 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMen
     /// The test-only commands (stdin reads them only under CLAWD_BANNER_TEST=1).
     func testCommand(_ cmd: String) {
         if cmd == "MENUOPEN" {
-            if !menuOpen { showMenu(nil) }
+            // Opened from a run-loop timer, not from inside this main-queue block: a menu runs its loop where it is opened, and
+            // macOS runs no other main-queue block until a menu opened inside one closes, so a MENUPICK sent meanwhile would never arrive.
+            if !menuOpen { Timer.scheduledTimer(withTimeInterval: 0, repeats: false) { [weak self] _ in self?.showMenu(nil) } }
         } else if cmd == "TESTLISTEN" {
             listenClicked(nil)
         } else if cmd == "TESTPROBE" {
