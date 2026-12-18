@@ -239,7 +239,6 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
     session?.shutdown();
     void closeServer().then(() => finish(1));
   };
-  let cancelWatch: () => void = () => {};
   let stopTyping: (() => void) | null = null;
   const stoppedByPerson = () => {
     if (stopping) return;
@@ -412,7 +411,7 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   out(`Ready (${picked.agent}${model ? `, ${modelLabel(model)}` : ''}${lazyAgent.followUps ? '' : ', one run per request'}): tap ${label} to talk hands-free, or hold it to talk and release to send${wakeCheck && wakeWanted ? ", or say 'hey realtime'" : ''}${stopTyping ? ', or type here' : ''}. "stop" cancels. Ctrl+C to quit.`);
   const sess = session;
   // The pill's Stop only stops the work (realtime stays, dormant, control stays stopped until the next request); any other stop ends realtime.
-  cancelWatch = d.watchStop(ctx.dataDir, by => {
+  const cancelWatch = d.watchStop(ctx.dataDir, by => {
     if (by !== 'pill' || stopping || !session) { stoppedByPerson(); return; }
     session.pillStop();   // the stop stays in force until the next request (session.ts)
   });

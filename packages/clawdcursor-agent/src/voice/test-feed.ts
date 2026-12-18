@@ -7,11 +7,11 @@ export function watchTestFeed(file: string, onLine: (line: string) => void, poll
   let rest = '';
   const timer = setInterval(() => {
     try {
-      const size = fs.statSync(file).size;
-      if (size < offset) { offset = 0; rest = ''; }
-      if (size === offset) return;
-      const fd = fs.openSync(file, 'r');
+      const fd = fs.openSync(file, 'r');   // the size is read from the open file, never from the path before opening it
       try {
+        const size = fs.fstatSync(fd).size;
+        if (size < offset) { offset = 0; rest = ''; }
+        if (size === offset) return;
         const buf = Buffer.alloc(size - offset);
         const n = fs.readSync(fd, buf, 0, buf.length, offset);
         offset += n;
