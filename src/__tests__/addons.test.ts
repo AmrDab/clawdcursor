@@ -2,8 +2,9 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { AGENT_ADDON, DOCTOR_ADDON, addonEnv, addonPath, addonVersion, doctorSetupStep, load, ensureAddons, ensureVoiceAddon, installArgs, installCommandText, npmCli, type AddonDeps } from '../surface/addons';
+import { AGENT_ADDON, DOCTOR_ADDON, addonEnv, addonPath, addonVersion, doctorSetupStep, load, ensureAddons, ensureVoiceAddon, runVoiceCommand, voiceUnsupportedReason, installArgs, installCommandText, npmCli, type AddonDeps } from '../surface/addons';
 import { VERSION } from '../version';
+import { unsupportedReason } from '../../packages/clawdcursor-agent/src/voice/setup';
 
 let dataDir: string;
 beforeEach(() => { dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawdcursor-addons-')); });
@@ -255,5 +256,19 @@ describe('the add-on that is loaded is the one built with this core', () => {
     plant(AGENT_ADDON, VERSION, ws);
     fs.writeFileSync(path.join(ws, AGENT_ADDON, 'dist', 'index.js'), 'module.exports = { runVoice() {} };');
     expect(load<{ runVoice(): void }>(AGENT_ADDON, 'runVoice', '`clawdcursor realtime`', { ...d, env: { CLAWDCURSOR_ADDONS_DIR: ws } })).not.toBeNull();
+  });
+});
+
+describe('realtime on a machine it cannot run on', () => {
+  it('says so before anything is downloaded (macOS Intel), with the add-on\'s own message', async () => {
+    const m = deps({ isTTY: true });
+    expect(await runVoiceCommand({}, { ...m.d, platform: 'darwin', arch: 'x64' })).toBe(1);
+    expect(m.npmCalls).toEqual([]);
+    expect(m.asked).toEqual([]);
+    expect(m.lines).toEqual([unsupportedReason('darwin', 'x64')]);
+    expect(m.text()).toMatch(/no microphone build for darwin-x64/);
+  });
+  it('the core check agrees with the add-on\'s for every platform it knows', () => {
+    for (const p of ['win32', 'darwin', 'linux', 'freebsd']) for (const a of ['x64', 'arm64', 'ia32']) expect(voiceUnsupportedReason(p, a)).toBe(unsupportedReason(p, a));
   });
 });

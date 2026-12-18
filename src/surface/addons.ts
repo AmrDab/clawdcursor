@@ -226,8 +226,19 @@ export async function ensureVoiceAddon(opts: { yes?: boolean }, deps: Partial<Ad
   return { ready, yes, announced };
 }
 
+/**
+ * Why this machine cannot run realtime, or null. The same rule and message as the add-on's own check (clawdcursor-agent
+ * voice/setup.ts unsupportedReason), made here so it is said before anything is downloaded.
+ */
+export function voiceUnsupportedReason(platform: string = process.platform, arch: string = process.arch): string | null {
+  const ok = (platform === 'win32' && (arch === 'x64' || arch === 'arm64')) || (platform === 'darwin' && arch === 'arm64') || (platform === 'linux' && (arch === 'x64' || arch === 'arm64'));
+  return ok ? null : `\`clawdcursor realtime\` has no microphone build for ${platform}-${arch} (supported: Windows x64/arm64, macOS Apple silicon, Linux x64/arm64).`;
+}
+
 /** `clawdcursor realtime`: push-to-talk, transcribed offline, handed to the person's own agent CLI. The add-on installs its own speech packages and models. */
-export async function runVoiceCommand(opts: { agent?: string; model?: string; hotkey?: string; saveAudio?: string; yes?: boolean; instant?: boolean }): Promise<number> {
+export async function runVoiceCommand(opts: { agent?: string; model?: string; hotkey?: string; saveAudio?: string; yes?: boolean; instant?: boolean }, deps: Partial<AddonDeps> & { platform?: string; arch?: string } = {}): Promise<number> {
+  const unsupported = voiceUnsupportedReason(deps.platform, deps.arch);
+  if (unsupported) { (deps.out ?? DEFAULT_DEPS.out)(unsupported); return 1; }
   if (!hasConsent()) { DEFAULT_DEPS.out(CONSENT_FIRST); return 1; }
   const a = await ensureVoiceAddon(opts);
   if (a.ready !== 'ready') return a.ready;
