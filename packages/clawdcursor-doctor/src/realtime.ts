@@ -31,7 +31,7 @@ export function describeWake(api: RealtimeApi, dataDir: string): string | null {
   const s = api.readWakeStatus(dataDir);
   if (!s) return 'not checked yet: realtime times a decode on this computer each time it starts';
   const limit = api.WAKE_MAX_DECODE_MS ?? 700;
-  return s.ok ? `on (2.5 s of speech decoded in ${s.ms} ms, limit ${limit} ms)` : `off: this PC is too slow for it (2.5 s of speech took ${s.ms} ms to decode, limit ${limit} ms); tap the hotkey instead`;
+  return s.ok ? `on (2 s of speech decoded in ${s.ms} ms, limit ${limit} ms)` : `off: this PC is too slow for it (2 s of speech took ${s.ms} ms to decode, limit ${limit} ms); tap the hotkey instead`;
 }
 
 /** The saved file as it is on disk, so keys this step does not know survive; `fallback` when it cannot be read. */
