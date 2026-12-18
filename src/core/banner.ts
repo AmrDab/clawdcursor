@@ -173,6 +173,8 @@ export const psArgs = (script: string, extra: string[] = []) =>
   ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script, ...extra];
 
 const OVERLAY_OS = new Set(['win32', 'darwin', 'linux']);
+/** The pills that speak realtime's lines (MIC, LEVEL, LINES, MENU in; CHOOSE, LISTEN out). */
+const REALTIME_PILL_OS = new Set(['win32', 'darwin']);
 const macScript = () => path.join(getPackageRoot(), 'scripts', 'mac', 'overlay.swift');
 const linuxScript = () => path.join(getPackageRoot(), 'scripts', 'linux', 'overlay.py');
 
@@ -558,13 +560,14 @@ class ControlBanner {
     this.showActivity();
   }
 
-  // ── Realtime (the person's own `clawdcursor realtime` run, over realtime-link.ts): the pill is its interface. Windows only. ──
+  // ── Realtime (the person's own `clawdcursor realtime` run, over realtime-link.ts): the pill is its interface. Windows and macOS:
+  // their pills (banner.ps1, overlay.swift) read MIC / LEVEL / LINES / MENU; Linux's overlay.py does not yet, so there the pill stays the plain one. ──
   private rtMic = '';     // idle | listening | transcribing | working | dormant
   private rtLines = '';   // the thread under the pill, as one JSON line
 
   /** The mic state the pill shows: a mic icon and its words, or blank when idle. The pill is kept up while realtime runs. */
   realtimeMic(state: string): void {
-    if (process.platform !== 'win32' || !/^(idle|listening|transcribing|working|dormant)$/.test(state)) return;
+    if (!REALTIME_PILL_OS.has(process.platform) || !/^(idle|listening|transcribing|working|dormant)$/.test(state)) return;
     const first = this.rtMic === '';
     this.rtMic = state;
     // The pill is pinned for the whole run, so nothing else ends a request: when realtime is not working any more, the window
@@ -591,12 +594,12 @@ class ControlBanner {
   }
   /** The microphone level, 0..1, about ten times a second while listening. */
   realtimeLevel(v: number): void {
-    if (process.platform !== 'win32' || !this.rtMic || this.paused) return;
+    if (!REALTIME_PILL_OS.has(process.platform) || !this.rtMic || this.paused) return;
     send(this.child, `LEVEL ${Math.max(0, Math.min(1, Number(v) || 0)).toFixed(2)}`);
   }
   /** The thread under the pill: [{t: text, d: dimmed}], at most 3. An empty list clears it. */
   realtimeLines(lines: { t: string; d?: boolean }[]): void {
-    if (process.platform !== 'win32' || !this.rtMic) return;
+    if (!REALTIME_PILL_OS.has(process.platform) || !this.rtMic) return;
     this.rtLines = JSON.stringify(lines.slice(-3).map(l => ({ t: String(l.t).replace(/[\r\n]+/g, ' ').slice(0, 300), d: !!l.d })));
     if (!this.paused) send(this.child, `LINES ${this.rtLines}`);
   }
@@ -608,7 +611,7 @@ class ControlBanner {
   onMenuChoice(fn: (id: string) => void): () => void { this.onChoose = fn; return () => { if (this.onChoose === fn) this.onChoose = undefined; }; }
   /** The pill's right-click menu, from realtime. Anything that is not a well-formed menu is dropped. */
   realtimeMenu(menu: unknown): boolean {
-    if (process.platform !== 'win32' || !this.rtMic) return false;
+    if (!REALTIME_PILL_OS.has(process.platform) || !this.rtMic) return false;
     const m = sanitizeMenu(menu);
     if (!m) return false;
     this.rtMenu = JSON.stringify(m.menu); this.rtMenuIds = m.ids;
