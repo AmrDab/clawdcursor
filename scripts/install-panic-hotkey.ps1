@@ -1,7 +1,7 @@
-# install-panic-hotkey.ps1 — Windows panic stop for clawdcursor.
+# install-panic-hotkey.ps1 - Windows panic stop for clawdcursor.
 #
 # Creates a global keyboard shortcut (default Ctrl+Alt+K) that FORCE-KILLS every
-# running clawdcursor process — the daemon and its PowerShell UIA/OCR children —
+# running clawdcursor process - the daemon and its PowerShell UIA/OCR children -
 # instantly, for when an autonomous run misbehaves. No dependencies (uses a
 # Desktop shortcut's built-in HotKey; the .lnk must stay on the Desktop for the
 # hotkey to stay registered).
@@ -18,7 +18,7 @@ $dir = Join-Path $env:USERPROFILE '.clawdcursor'
 if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
 $kill = Join-Path $dir 'panic-kill.ps1'
 $body = @'
-# clawdcursor PANIC KILL — force-stop every clawdcursor process immediately.
+# clawdcursor PANIC KILL - force-stop every clawdcursor process immediately.
 $ErrorActionPreference = 'SilentlyContinue'
 Get-CimInstance Win32_Process -Filter "Name='node.exe'" |
   Where-Object { $_.CommandLine -match 'clawdcursor' -or $_.CommandLine -match 'cli\.js.*agent' } |

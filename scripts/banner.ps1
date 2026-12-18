@@ -1,15 +1,15 @@
-# banner.ps1 — "ClawdCursor — desktop control in progress" indicator.
+# banner.ps1 - "ClawdCursor - desktop control in progress" indicator.
 #
 # A small, always-on-top, borderless pill at the top-center of the monitor the
 # agent is working on: a small dotted orb, what the agent is doing ("Typing in Edge"), the
 # time since it appeared, and a Stop button. Shown by the daemon while an
 # agent is actively driving the desktop, so a human at the machine ALWAYS
-# knows automation is live (transparency requirement — same spirit as the
+# knows automation is live (transparency requirement - same spirit as the
 # labeled agent browser window).
 #
 # Interaction contract with the parent (src/core/banner.ts):
 #   - Parent spawns:  powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File banner.ps1
-#   - Stop, or a DOUBLE-CLICK anywhere on the banner → prints "BANNER_STOP" on
+#   - Stop, or a DOUBLE-CLICK anywhere on the banner -> prints "BANNER_STOP" on
 #     stdout and exits; the parent stops control (src/core/control.ts stopControl)
 #     until the user gives it back. In realtime (after the first MIC line) it is different: Stop prints
 #     BANNER_STOP and the pill STAYS UP (the work stops, the pill is realtime's interface), and a double-click is
@@ -22,11 +22,11 @@
 #     "MIC idle|listening|transcribing|working|dormant" (clawdcursor realtime) sets what the pill shows: the orb's state (breathing,
 #     the listening wave with a blue glow that follows "LEVEL <0..1>", searching, working, breathing dimmer), the status dot and
 #     the text; "LINES <json [{t,d}]>" is the thread inside the same panel, under a hairline.
-#   - Pause → prints "BANNER_PAUSE": the parent holds every act of the agent's until
-#     Resume → "BANNER_RESUME" (src/core/control.ts). The pill stays up either way.
+#   - Pause -> prints "BANNER_PAUSE": the parent holds every act of the agent's until
+#     Resume -> "BANNER_RESUME" (src/core/control.ts). The pill stays up either way.
 #   - PAUSED mode (env CLAWD_BANNER_MODE=paused, set by src/core/pause-gate.ts
 #     via banner.ts): the agent handed the desktop to the user. A card with a blue
-#     outline, "Waiting for you" (· the app from CLAWD_BANNER_APP), the
+#     outline, "Waiting for you" (- the app from CLAWD_BANNER_APP), the
 #     instruction from CLAWD_BANNER_MESSAGE, and three buttons: Resume
 #     (BANNER_RESUME) / Something else / End task (BANNER_END). The click prints
 #     that line on stdout and exits. "Something else" opens a text box (the pill
@@ -43,7 +43,7 @@
 # again when the monitor's scale changes), and its smooth rounded edge, hairline and shadow are a layered, click-through
 # backdrop window under it (class PillBackdrop; the pill's own window region is inset 1.5 DIP). Both are out of every capture.
 #
-# CRITICAL: the window must NEVER steal focus — it appears WHILE the agent is
+# CRITICAL: the window must NEVER steal focus - it appears WHILE the agent is
 # typing/clicking, and an activating window would redirect those keystrokes
 # (the exact focus-theft bug class fixed in v1.5.1). WS_EX_NOACTIVATE +
 # ShowWithoutActivation make it a zero-focus overlay; clicks still reach it.
@@ -166,7 +166,7 @@ public class NoActivateBannerForm : Form {
         var t = new System.Threading.Thread(() => {
             try {
                 string line;
-                // UTF-8, never the console's code page: "·" and "—" in an ACTIVITY line came out as box-drawing
+                // UTF-8, never the console's code page: "-" and "-" in an ACTIVITY line came out as box-drawing
                 // characters (owner, 2026-11-19), because a redirected stdin is read in the OEM code page by default.
                 var stdin = new System.IO.StreamReader(Console.OpenStandardInput(), new System.Text.UTF8Encoding(false));
                 while ((line = stdin.ReadLine()) != null) {
@@ -225,9 +225,9 @@ public class NoActivateBannerForm : Form {
         SetForegroundWindow(Handle);
         Activate();
     }
-    // Never take focus when shown…
+    // Never take focus when shown...
     protected override bool ShowWithoutActivation { get { return true; } }
-    // …or when clicked. WS_EX_NOACTIVATE (0x08000000) + WS_EX_TOPMOST (0x8).
+    // ...or when clicked. WS_EX_NOACTIVATE (0x08000000) + WS_EX_TOPMOST (0x8).
     protected override CreateParams CreateParams {
         get {
             CreateParams p = base.CreateParams;
@@ -408,7 +408,7 @@ public class PillMenu : Form {
     public event Action<string> Chosen;
     public string Face = "Segoe UI", FaceSemi = "Segoe UI Semibold";
     const int W = 260, HeaderH = 46, RowH = 32, LineH = 13, Pad = 6;   // DIP
-    string title = "clawdcursor realtime", state = "Starting…", kind = "busy";
+    string title = "clawdcursor realtime", state = "Starting\u2026", kind = "busy";
     System.Collections.Generic.List<MenuRow> rows = new System.Collections.Generic.List<MenuRow>();
     System.Collections.Generic.List<int> vis = new System.Collections.Generic.List<int>();
     System.Collections.Generic.List<RectangleF> rects = new System.Collections.Generic.List<RectangleF>();
@@ -1269,7 +1269,7 @@ function Copy-Text([string]$text, $ctl) {
     $t.Start()
 }
 
-# ── PAUSED: the user's turn ──────────────────────────────────────────────────
+# -- PAUSED: the user's turn --------------------------------------------------
 if ($env:CLAWD_BANNER_MODE -eq 'paused') {
     # The orb, waiting for the user: the library's "listening" state (class Orb).
     $dot = New-Object Orb
@@ -1506,7 +1506,7 @@ if ($env:CLAWD_BANNER_MODE -eq 'paused') {
     exit 0
 }
 
-# ── RUNNING: desktop control in progress ─────────────────────────────────────
+# -- RUNNING: desktop control in progress -------------------------------------
 # (orb) [dot] ClawdCursor / Typing in Edge   0:42  (Pause) (Stop)
 $dormantText = "Dormant $([char]0x00B7) say 'hey realtime'"
 
