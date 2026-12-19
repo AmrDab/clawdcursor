@@ -597,6 +597,8 @@ for verb in ('focus', 'toggle', 'select', 'expand', 'collapse'):
     OUT['exact_' + verb] = [act_exact(page_app(verb_btn), 'Request', verb), list(verb_btn.action.done)]
 colon_btn = Acc('Save As:', 'push button', actions=['press'])
 OUT['exact_colon'] = [act_exact(page_app(colon_btn), 'save  as').get('success'), list(colon_btn.action.done)]
+dots_btn = Acc('Save As\u2026', 'push button', actions=['press'])
+OUT['exact_ellipsis'] = [act_exact(page_app(dots_btn), 'save as').get('success'), act_exact(page_app(dots_btn), 'Save As...').get('success'), bridge.name_key('\u2026')]
 import argparse
 try:
     argparse.ArgumentParser.exit = lambda self, status=0, message=None: (_ for _ in ()).throw(ValueError(message))

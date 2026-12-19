@@ -48,8 +48,9 @@ var ACTION_ROLES = {
     'click':     ['button', 'menuitem', 'menubuttonitem', 'link', 'radiobutton', 'checkbox', 'popupbutton', 'cell', 'row', 'tab']
 };
 
-// A name as it is compared for an exact match: without padding or a label's trailing colon ("Save As:" is "Save As").
-function nameKey(s) { return String(s).trim().replace(/\s*:$/, ''); }
+// A name as it is compared for an exact match: without padding, a label's trailing colon or a trailing ellipsis
+// ("Save As:", "Save As\u2026" and "Save As..." are "Save As").
+function nameKey(s) { return String(s).trim().replace(/(?<=[^\s:.\u2026])(?:\s*(?::|\u2026|\.\.\.))+$/, ''); }
 
 // Does s start with w as a whole word? "Newsletter" only contains "New" (#386).
 function wordPrefix(s, w) {
@@ -83,10 +84,12 @@ function collectMatches(win, targetName, targetRole, maxDepth, deadline) {
                 var el = kids[k];
                 var nm = names[k] || '', ds = descs[k] || '', rl = roles[k] || '';
                 var hay = [String(nm).toLowerCase(), String(ds).toLowerCase()];
-                var nameOk = !want || hay[0].indexOf(want) !== -1 || hay[1].indexOf(want) !== -1;
+                // Exact also when only a trailing colon or ellipsis differs ("Save As" asked as "Save As..."): then neither holds the other.
+                var exact = !!want && !!nameKey(want) && (nameKey(hay[0]) === nameKey(want) || nameKey(hay[1]) === nameKey(want));
+                var nameOk = !want || exact || hay[0].indexOf(want) !== -1 || hay[1].indexOf(want) !== -1;
                 var roleOk = !wantRole || normRole(rl).indexOf(wantRole) !== -1;
                 if (nameOk && roleOk && (nm || ds || rl)) {
-                    out.push({ el: el, name: nm || ds, role: rl, exact: !!want && !!nameKey(want) && (nameKey(hay[0]) === nameKey(want) || nameKey(hay[1]) === nameKey(want)),
+                    out.push({ el: el, name: nm || ds, role: rl, exact: exact,
                         prefix: !!want && (wordPrefix(hay[0], want) || wordPrefix(hay[1], want)), depth: d });
                 }
                 var pop = (grand[k] || []).indexOf('AXPopover');

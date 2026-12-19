@@ -734,9 +734,15 @@ CONTAINER_ROLES = DIALOG_ROLES | {'frame', 'window', 'document web', 'document f
 
 
 def name_key(n: str) -> str:
-    """A name as it is compared for an exact match: without doubled spaces or a label's trailing colon ("File name:")."""
+    """A name as it is compared for an exact match: without doubled spaces, a label's trailing colon ("File name:") or a
+    trailing ellipsis ("Save As\u2026", "Save As...")."""
     n = ' '.join(n.split())
-    return n[:-1].rstrip() if n.endswith(':') else n
+    while n.endswith((':', '\u2026', '...')):
+        cut = n[:-3 if n.endswith('...') else -1].rstrip()
+        if not cut:
+            break
+        n = cut
+    return n
 
 
 def name_tier(n: str, name_l: str) -> int:

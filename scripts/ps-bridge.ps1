@@ -1729,12 +1729,14 @@ function Find-DeliverControl {
         if ($cands.Count -eq 1) { return @{ handle = $cands[0] } }
         return @{ reason = $(if ($cands.Count -eq 0) { 'no-control' } else { 'ambiguous' }) }
     }
-    $w = $name.Trim().ToLowerInvariant()
+    # As the by-name route compares names: a trailing colon or ellipsis is not part of the name.
+    $tail = '(?<=[^\s:.\u2026])(\s*(:|\u2026|\.\.\.))+\s*$'
+    $w = ($name.Trim() -replace $tail, '').ToLowerInvariant()
     # Only a control named exactly that: one whose name only contains the name asked for is not a match (the by-name
     # route after this one lists it, and nothing is sent to it).
     foreach ($h in $cands) {
-        $names = @(([ClawdMsg]::Text($h) -replace '&', '').Trim().ToLowerInvariant())
-        try { $names += [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$h).Current.Name.Trim().ToLowerInvariant() } catch {}
+        $names = @(((([ClawdMsg]::Text($h) -replace '&', '').Trim()) -replace $tail, '').ToLowerInvariant())
+        try { $names += ([System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$h).Current.Name.Trim() -replace $tail, '').ToLowerInvariant() } catch {}
         if ($names -contains $w) { return @{ handle = $h } }
     }
     return @{ reason = 'no-control' }
@@ -2233,12 +2235,12 @@ function Cmd-InvokeElement {
         } catch { $candidates = $null }
         if ($null -eq $candidates) { $candidates = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $ctCond) }
         # Names are compared without a shortcut suffix ("Save\tCtrl+S"), an
-        # access-key "&" ("&Help") or a label's trailing colon ("File name:").
-        $nameLower = ($name -replace '&', '').Trim().TrimEnd(':').Trim().ToLower()
+        # access-key "&" ("&Help"), a label's trailing colon ("File name:") or a trailing ellipsis ("Save As...", U+2026 too).
+        $nameLower = ((($name -replace '&', '').Trim()) -replace '(?<=[^\s:.\u2026])(\s*(:|\u2026|\.\.\.))+\s*$', '').ToLower()
         $names = New-Object 'System.Collections.Generic.List[string]'
         foreach ($el in $candidates) {
             $n = ''
-            try { $n = (((($(if ($nameCached) { $el.Cached.Name } else { $el.Current.Name })) -replace '\t.*$', '') -replace '&', '').Trim().TrimEnd(':').Trim()).ToLower() } catch {}
+            try { $n = (((($(if ($nameCached) { $el.Cached.Name } else { $el.Current.Name })) -replace '\t.*$', '') -replace '&', '').Trim() -replace '(?<=[^\s:.\u2026])(\s*(:|\u2026|\.\.\.))+\s*$', '').ToLower() } catch {}
             $names.Add($n)
         }
         # Pass 1: exact. Pass 2: the element's name starts with the query. Pass 3: it contains the query. Pass 4:

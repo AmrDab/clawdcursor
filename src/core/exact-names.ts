@@ -6,7 +6,7 @@
  * name is never a success, so every place that resolves a name to act on takes an equal name only: the bridges
  * (ps-bridge.ps1, ax-helper.swift, invoke-element.jxa, atspi-bridge.py), the browser driver's click by text and type by
  * label, smart_click and smart_type (accessibility, OCR, the page). Equal means: case, spacing, a Windows access-key "&",
- * a label's trailing colon and a shortcut suffix aside. Any other match, a prefix included, is not acted on: it comes back
+ * a label's trailing colon, a trailing ellipsis ("Save As…", "Save As...") and a shortcut suffix aside. Any other match, a prefix included, is not acted on: it comes back
  * as the structured miss (core/miss-text.ts: reason "ambiguous" with `inexact` and the candidates), result code AMBIGUOUS,
  * and the caller sends the full name. A single call and a step of a batch are the same.
  *
@@ -16,7 +16,7 @@
  */
 
 /** A name as it is compared: as the Windows bridge compares names (ps-bridge.ps1, pass 1). */
-const norm = (s: unknown): string => String(s ?? '').replace(/\t.*$/, '').replace(/&/g, '').replace(/\s+/g, ' ').trim().replace(/:$/, '').trim().toLowerCase();
+const norm = (s: unknown): string => String(s ?? '').replace(/\t.*$/, '').replace(/&/g, '').replace(/\s+/g, ' ').trim().replace(/(?<=[^\s:.…])(?:\s*(?::|…|\.\.\.))+$/, '').toLowerCase();
 
 /** Is `a` the name `b`? Never for an empty name. */
 export const sameName = (a: unknown, b: unknown): boolean => norm(a) !== '' && norm(a) === norm(b);

@@ -957,7 +957,7 @@ export function getSmartTools(): ToolDefinition[] {
             try {
               if (await ctx.cdp.isConnected()) {
                 const found = await ctx.cdp.evaluate(`((label) => {
-                  const lc = (s) => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                  const lc = (s) => (s || '').replace(/\\s+/g, ' ').trim().replace(/(?<=[^\\s:.…])(?:\\s*(?::|…|\\.\\.\\.))+$/, '').toLowerCase();
                   for (const el of document.querySelectorAll('input, textarea, [contenteditable]')) {
                     const names = [el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.getAttribute('name')];
                     if (names.some(a => lc(a) === lc(label))) { el.focus(); return true; }

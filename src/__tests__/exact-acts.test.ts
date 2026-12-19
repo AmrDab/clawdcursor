@@ -223,6 +223,18 @@ describe('smart_click', () => {
     expect(r2.stopReason).toContain('no element is named exactly that; closest "Blue-gray"');
   });
 
+  it('a trailing ellipsis aside: by name "Save As" presses "Save As…"; by OCR "Save As…" clicks the text "Save As"', async () => {
+    const named = fakeScreen(['Save As…']);
+    (named.platform.invokeElement as ReturnType<typeof vi.fn>).mockImplementation(async (q: { name?: string }) =>
+      sameName(q.name, 'Save As…') ? { success: true, data: { target: { name: 'Save As…', controlType: 'MenuItem', match: 'exact' } } } : { success: false, data: { reason: 'not_found' } });
+    expect((await smartClick().handler({ target: 'Save As', timeout: 1500 }, named.ctx)).isError).toBeFalsy();
+
+    ocrWords = [{ text: 'Save', x: 100, y: 100, width: 40, height: 16, line: 0 }, { text: 'As', x: 146, y: 100, width: 18, height: 16, line: 0 }];
+    const seen = fakeScreen([]);
+    expect((await smartClick().handler({ target: 'Save As…', timeout: 1500 }, seen.ctx)).isError).toBeFalsy();
+    expect(seen.mouseClick).toHaveBeenCalledTimes(1);
+  });
+
   it('visible text that only partly matches the target is not clicked; the whole label is', async () => {
     ocrWords = [{ text: 'Download', x: 100, y: 100, width: 80, height: 16, line: 0 }];
     const partial = fakeScreen([]);
@@ -248,6 +260,12 @@ describe('the rule in one place', () => {
     expect(sameName('File name:', '  file   NAME ')).toBe(true);
     expect(sameName('&Save', 'Save')).toBe(true);
     expect(sameName('Save\tCtrl+S', 'save')).toBe(true);
+    // A trailing ellipsis is not part of a name, either way round: U+2026 and three dots.
+    expect(sameName('Save As…', 'save as')).toBe(true);
+    expect(sameName('Save As', 'Save As...')).toBe(true);
+    expect(sameName('Options…:', 'options')).toBe(true);
+    expect(sameName('…', '...')).toBe(false);                 // the ellipsis is the whole name: nothing is cut
+    expect(sameName('Save As…', 'Save')).toBe(false);
     expect(sameName('Blue-gray', 'Blue')).toBe(false);
     expect(sameName('Save as', 'Save')).toBe(false);
     expect(sameName('', '')).toBe(false);
@@ -322,6 +340,11 @@ describe('the adapters ask their bridge the same way for a single call and a bat
     expect(runInvoke(same, ['-ProcessId', '4242', '-Name', 'blue-GRAY', '-Action', 'click']).success).toBe(true);
     expect(same.gray.clicked).toBe(true);
 
+    // Nor is a trailing ellipsis.
+    const dots = fixture();
+    expect(runInvoke(dots, ['-ProcessId', '4242', '-Name', 'Save As…', '-Action', 'click']).success).toBe(true);
+    expect(dots.label.clicked).toBe(true);
+
     // A label's trailing colon is not part of its name.
     const colon = fixture();
     expect(runInvoke(colon, ['-ProcessId', '4242', '-Name', 'Save As', '-Action', 'click']).success).toBe(true);
@@ -366,6 +389,15 @@ describe('browser click by text', () => {
     expect(r.success).toBe(false);
     expect(r.error).toMatch(/no element has exactly the text "Save", nothing was clicked/);
     expect(r.near).toEqual([{ name: 'Save draft', controlType: 'button' }]);
+  });
+
+  it('a trailing ellipsis is not part of the text: "Save As" clicks "Save As…", and "Save As..." clicks "Save As"', async () => {
+    const one = driverWith(['Save', 'Save As…']);
+    expect((await one.d.clickByText('save as')).success).toBe(true);
+    expect(one.clicked).toEqual(['Save As…']);
+    const two = driverWith(['Save As', 'Save As draft']);
+    expect((await two.d.clickByText('Save As...')).success).toBe(true);
+    expect(two.clicked).toEqual(['Save As']);
   });
 
   it('the exact text, case aside, is clicked', async () => {

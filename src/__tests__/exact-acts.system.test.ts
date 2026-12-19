@@ -41,6 +41,8 @@ describe.runIf(process.platform === 'win32')('ps-bridge invoke-element: an act n
     sameCase: `Try-Invoke @((Swatch 'Blue-gray' 'gray')) @{ name = '  blue-GRAY '; action = 'click' }`,
     accessKey: `Try-Invoke @((Swatch '&Blue' 'blue')) @{ name = 'blue'; action = 'click' }`,
     shortcut: `Try-Invoke @((Swatch ('Save' + [char]9 + 'Ctrl+S') 'save'), (Swatch 'Save as' 'saveas')) @{ name = 'save'; action = 'click' }`,
+    ellipsis: `Try-Invoke @((Swatch ('Save As' + [char]0x2026) 'saveas'), (Swatch 'Save' 'save')) @{ name = 'save as'; action = 'click' }`,
+    dots: `Try-Invoke @((Swatch 'Save As' 'saveas'), (Swatch 'Save As draft' 'draft')) @{ name = 'Save As...'; action = 'click' }`,
     bestPass: `Try-Invoke @((Swatch 'Light Blue' 'light'), (Swatch 'Blue-gray' 'gray')) @{ name = 'Blue'; action = 'click' }`,
     nothing: `Try-Invoke @((Swatch 'Red' 'red')) @{ name = 'Blue'; action = 'click' }`,
     setPartial: `Try-Set 'File name:' @{ name = 'File'; action = 'set-value'; value = 'a.txt' }`,
@@ -67,6 +69,8 @@ describe.runIf(process.platform === 'win32')('ps-bridge invoke-element: an act n
     expect(r.sameCase.pressed).toEqual(['gray']);
     expect(r.accessKey.pressed).toEqual(['blue']);
     expect(r.shortcut.pressed).toEqual(['save']);          // "Save\tCtrl+S" is "Save"; "Save as" is not
+    expect(r.ellipsis.pressed).toEqual(['saveas']);        // "Save As…" is "Save As"
+    expect(r.dots.pressed).toEqual(['saveas']);            // and "Save As..." asked for presses "Save As"
   });
 
   it.each(ACTS)('%s by a name the element only starts with does nothing', (action) => {

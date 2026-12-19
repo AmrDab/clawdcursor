@@ -134,7 +134,7 @@ All notable changes to Clawd Cursor will be documented in this file.
 ### Fixed
 - **An act by name lands only on an exact name match.** `invoke`, `focus`, `set_value`, `toggle`, `select`, `expand`,
   `collapse`, `smart_click`, `smart_type` and browser `click` / `type` by text or label act only on an element whose name
-  is the one asked for; case, spacing, an access-key `&`, a trailing colon and a shortcut suffix aside. A name that only
+  is the one asked for; case, spacing, an access-key `&`, a trailing colon, a trailing ellipsis ("Save As…") and a shortcut suffix aside. A name that only
   starts with or contains it ("Blue" for "Blue-gray", "Save" inside "Save as") is no longer acted on: the call does
   nothing, returns `AMBIGUOUS` and lists the exact names to send instead. A single call and a `batch` step behave the
   same; a batch halts before that step and names the closest elements. Reads (`find`, `state`, `get_value`, `read_tree`,

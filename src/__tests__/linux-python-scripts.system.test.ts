@@ -196,6 +196,8 @@ describe.skipIf(PY === null)('scripts/linux python helpers', () => {
     }
     // A label's trailing colon and doubled spaces are not part of the name.
     expect(out.exact_colon).toEqual([true, ['press']]);
+    // Nor is a trailing ellipsis, either way round; a name that is only an ellipsis is kept.
+    expect(out.exact_ellipsis).toEqual([true, true, '…']);
     expect(out.exact_flag_gone).toBe(true);
   });
 

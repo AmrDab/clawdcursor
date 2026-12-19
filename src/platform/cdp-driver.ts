@@ -928,7 +928,8 @@ export class CDPDriver {
    */
   private async controlByText(f: Frame, text: string): Promise<{ el?: ElementHandle; near?: NearMatch[] } | null> {
     const h = await f.evaluateHandle((searchText: string) => {
-      const norm = (t: string) => t.replace(/\s+/g, ' ').trim().toLowerCase();
+      // A trailing ellipsis is not part of the text ("Save As…" is "Save As"), as for every by-name act (core/exact-names.ts).
+      const norm = (t: string) => t.replace(/\s+/g, ' ').trim().replace(/(?<=[^\s.…])\s*(?:…|\.\.\.)$/, '').toLowerCase();
       const want = norm(searchText);
       const seen = new Set<Element>();
       const tiers: HTMLElement[][] = [[], [], []];   // exact, prefix, substring
@@ -964,7 +965,7 @@ export class CDPDriver {
    * only. Exact names first; of the partial ones only text that differs in case or spacing is that text, the rest is `near`.
    */
   private async locatorByText(f: Frame, text: string): Promise<{ loc?: Locator; near?: NearMatch[] } | null> {
-    const norm = (t: string) => t.replace(/\s+/g, ' ').trim().toLowerCase();
+    const norm = (t: string) => t.replace(/\s+/g, ' ').trim().replace(/(?<=[^\s.…])\s*(?:…|\.\.\.)$/, '').toLowerCase();
     const near: NearMatch[] = [];
     for (const exact of [true, false]) {
       for (const locator of [
@@ -1046,14 +1047,14 @@ export class CDPDriver {
   }
 
   /**
-   * Type into the field whose label, aria-label, placeholder or name attribute IS `label` (case, spacing and a trailing colon aside). A
+   * Type into the field whose label, aria-label, placeholder or name attribute IS `label` (case, spacing and a trailing colon or ellipsis aside). A
    * field whose label only holds it is never typed into (core/exact-names.ts): those come back in `near`.
    */
   async typeByLabel(label: string, text: string, inFrame?: string): Promise<CDPInteractionResult> {
     this.requirePage();
     try {
       // Per frame, main first. Playwright's getByLabel() handles <label>, aria-label and aria-labelledby.
-      const whole = new RegExp(`^\\s*${label.trim().replace(/:$/, '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')}\\s*:?\\s*$`, 'i');
+      const whole = new RegExp(`^\\s*${label.trim().replace(/(?<=[^\s:.…])(?:\s*(?::|…|\.\.\.))+$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')}\\s*(?::|…|\\.\\.\\.)?\\s*$`, 'i');
       const near: NearMatch[] = [];
       const hit = await this.inFrames(async (f): Promise<Locator | null> => {
         // Its name attribute too (a search box with no label, name="q"): equal, case aside, where a label only had to hold it.

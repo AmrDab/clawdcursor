@@ -505,10 +505,18 @@ func wordPrefix(_ s: String, _ w: String) -> Bool {
     return !next.isLetter && !next.isNumber
 }
 
-/// A name as it is compared for an exact match: without padding or a label's trailing colon ("Save As:" is "Save As").
+/// A name as it is compared for an exact match: without padding, a label's trailing colon or a trailing ellipsis
+/// ("Save As:", "Save As…" and "Save As..." are "Save As").
 func nameKey(_ s: String) -> String {
     var t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-    if t.hasSuffix(":") { t = String(t.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines) }
+    var cut = true
+    while cut {
+        cut = false
+        for tail in [":", "\u{2026}", "..."] where t.hasSuffix(tail) && t.count > tail.count {
+            t = String(t.dropLast(tail.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            cut = true
+        }
+    }
     return t
 }
 
@@ -580,9 +588,10 @@ func search(_ root: AXUIElement, _ aim: Aim, maxDepth: Int, limit: Int, stopAtEx
             var prefix = false
             if let w = wantName {
                 let tl = title.lowercased(), dl = desc.lowercased(), il = ident.lowercased(), ll = label.lowercased(), hl = help.lowercased()
-                matches = matches && (tl.contains(w) || dl.contains(w) || il.contains(w) || ll.contains(w) || hl.contains(w))
                 let wk = nameKey(w)
                 exact = !wk.isEmpty && [tl, dl, il, ll, hl].contains { nameKey($0) == wk }
+                // Exact also when only a trailing colon or ellipsis differs ("Save As" asked as "Save As..."): then neither holds the other.
+                matches = matches && (exact || tl.contains(w) || dl.contains(w) || il.contains(w) || ll.contains(w) || hl.contains(w))
                 prefix = [tl, dl, il, ll, hl].contains { wordPrefix($0, w) }
             }
             if let id = aim.id {
