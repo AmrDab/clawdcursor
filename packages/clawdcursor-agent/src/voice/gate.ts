@@ -5,7 +5,7 @@
  *
  * Held push-to-talk is not gated: the person pressed the key, so it was for realtime.
  */
-import { hasNever, matchInstant, matchMedia, type InstantCommand } from './instant';
+import { afterReaction, hasNever, matchInstant, matchMedia, type InstantCommand } from './instant';
 import type { CardInfo, CardAnswer } from './link';
 
 const norm = (t: string): string => t.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, ' ').replace(/\s+/g, ' ').trim();
@@ -40,8 +40,16 @@ function joinedCall(w: string): boolean {
  *     go"), and "rio" is only accepted as the first of the two words, after "hey". Not taken: "hey there", "hey Ryan",
  *     "hey Rita" (a name), "it's time", "in real life".
  * The cost of a wrong match: realtime says Listening and waits 45 s, and the next thing said goes through the usual checks.
+ * A short reaction in front of the phrase ("Perfect. Hey realtime, ...") does not hide it (instant.ts afterReaction).
  */
 export function matchWake(text: string): { woke: boolean; rest: string; called: boolean } {
+  const m = wakeAt(text);
+  if (m.woke) return m;
+  const said = afterReaction(text, WAKE_CALLS);
+  const after = said === text ? m : wakeAt(said);
+  return after.woke ? after : m;
+}
+function wakeAt(text: string): { woke: boolean; rest: string; called: boolean } {
   const toks = text.replace(/(\p{L})-(\p{L})/gu, '$1 $2').trim().split(/\s+/).filter(Boolean)
     .map(raw => ({ w: raw.toLowerCase().replace(/[^\p{L}\p{N}']/gu, ''), stop: /[,.!?;:]$/.test(raw), raw }));
   let i = 0;
@@ -116,8 +124,16 @@ export interface GateContext {
   followUp: boolean;
 }
 
-/** Is this transcript, heard hands-free, clearly an instruction for realtime? */
+/**
+ * Is this transcript, heard hands-free, clearly an instruction for realtime? A short reaction or reply in front of it
+ * ("Perfect. Now add another one.", "Looks good, close it") is set aside and the rest is judged (instant.ts afterReaction).
+ */
 export function isInstruction(text: string, ctx: GateContext): boolean {
+  if (instructs(text, ctx)) return true;
+  const said = afterReaction(text, IMPERATIVES);
+  return said !== text && instructs(said, ctx);
+}
+function instructs(text: string, ctx: GateContext): boolean {
   const t = norm(text);
   const words = t.split(' ').filter(Boolean);
   if (!words.length) return false;
@@ -164,8 +180,14 @@ export const MIN_INTERRUPT_WORDS = 2;
  *     realtime runs a request nobody made.
  * Stopping is the costly mistake (the work and its conversation are lost), so it asks for more than queueing does.
  * `addressed`: the sentence is known to be for realtime (its start stopped the work), so a question in it needs no "you".
+ * A short reaction or reply in front ("Perfect. Now make it red.") is set aside, as in isInstruction, and the rest is judged.
  */
 export function whileRunning(text: string, addressed = false): 'interrupt' | 'queue' | 'ignore' {
+  const whole = running(text, addressed);
+  const said = afterReaction(text, IMPERATIVES);
+  return whole === 'ignore' && said !== text ? running(said, addressed) : whole;
+}
+function running(text: string, addressed: boolean): 'interrupt' | 'queue' | 'ignore' {
   if (matchMedia(text)) return 'queue';
   const t = norm(text).replace(LEAD_IN, '');
   const body = t.replace(ADD_ON, '');
@@ -195,7 +217,7 @@ const LEAD_FILLER = /^(?:(?:okay|ok|so|alright|well|great|now|hey|um+|uh+|uhm|er
  * `anyRest`: only the first clause is judged (to compare it with the one already run from the start of the sentence).
  */
 export function leadOpen(text: string, anyRest = false): { cmd: InstantCommand; rest: string } | null {
-  const t = text.trim().replace(LEAD_FILLER, '');
+  const t = afterReaction(text.trim().replace(LEAD_FILLER, '')).replace(LEAD_FILLER, '');   // "Perfect. Now open Paint and draw a horse"
   const m = LEAD_CUT.exec(t);
   if (!m) return null;
   const cmd = matchInstant(t.slice(0, m.index));
@@ -287,6 +309,6 @@ export function describeAnswer(a: CardAnswer, card: CardInfo): string {
 
 /** A request that starts media playing: after it, realtime goes dormant so what plays is not mistaken for speech. */
 export function startsMedia(text: string): boolean {
-  const t = norm(text).replace(FILLER, '');
+  const t = norm(afterReaction(text)).replace(FILLER, '');
   return /^(?:play|put on|queue up|start playing|listen to|resume playing|resume the (?:music|song|video))\b/.test(t) && !/^play (?:pause|\/)/.test(t);
 }

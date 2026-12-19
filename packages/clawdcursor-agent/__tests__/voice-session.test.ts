@@ -1020,6 +1020,26 @@ describe('hands-free: what it acts on', () => {
     expect(h.link.pills.at(-1)).toBe('dormant');
     expect(h.lines.some(l => /Dormant \(that was not for me\)/.test(l))).toBe(true);
   });
+  it('an instruction behind a short reaction ("Perfect. Now ...") is sent whole, not dropped as talk', async () => {
+    for (const heard of ['Perfect. Now add another one just like it to its left.', 'Looks good. Close it and open up my email.']) {
+      const h = hands({ transcripts: ['open the invoice folder', heard, 'Looks good!'] });
+      h.session.start();
+      await h.tap(); h.mics[0].onChunk!(quiet(0.1));
+      await h.say();
+      h.agent.settle({ ok: true, text: 'Opened it.' });
+      await tick(); await tick();
+      h.advance(30_000);                               // past the follow-up window, before the idle time
+      await h.say();
+      expect(h.agent.sent).toEqual(['open the invoice folder', heard]);
+      expect(h.lines.some(l => /Dormant \(that was not for me\)/.test(l))).toBe(false);
+      h.agent.settle({ ok: true, text: 'Done.' });
+      await tick(); await tick();
+      h.advance(30_000);
+      await h.say();                                   // a reaction on its own is still not a request
+      expect(h.agent.sent).toEqual(['open the invoice folder', heard]);
+      expect(h.lines.some(l => /Dormant \(that was not for me\)/.test(l))).toBe(true);
+    }
+  });
   it('a lone "And" or "Um" in the follow-up window is not sent, and listening goes on', async () => {
     const h = hands({ transcripts: ['Um can you uh open the invoice folder?', 'And', 'Um'] });
     h.session.start();

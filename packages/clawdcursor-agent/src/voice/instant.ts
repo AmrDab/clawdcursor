@@ -64,6 +64,40 @@ function words(text: string): string[] | null {
   return w.length ? w : null;
 }
 
+/** Words that say the last thing went well. */
+const GOOD = '(?:good|great|perfect|nice|cool|awesome|beautiful|excellent|amazing|lovely|wonderful|brilliant|fantastic|fine|neat|sweet)';
+/** A reaction: it says how the last thing went, or gives thanks for it, and asks for nothing ("perfect", "looks good", "that's great", "love it", "thank you"). */
+const REACTION = new RegExp(`^(?:(?:oh|ah) )?(?:(?:(?:(?:that|it|this) (?:is|was|looks|sounds|works)|that's|it's|looks|sounds|works) )?(?:(?:really|very|so|pretty|all) )?${GOOD}(?: (?:job|work|one))?|(?:that|it|this) works|(?:i )?(?:love|like) (?:it|that|this)|thanks(?: a lot| so much)?|thank you(?: (?:so|very) much)?|wow|well done)$`);
+/** A reply in front of a request ("yes, ...", "no. ..."). Set aside only with a comma or full stop after it: "no" and "right" also start a phrase ("no problem", "right click"). */
+const REPLY = /^(?:yes|yeah|yep|yup|no|nope|okay|ok|sure|right|alright|all right)$/;
+const MAX_REACTION_WORDS = 5;
+
+/**
+ * What was said without the short reactions and replies in front of it ("Perfect. Now add another one." gives "Now add
+ * another one."): people answer what they see before they ask for the next thing, and the reaction must not hide the request.
+ * Judged clause by clause: a reaction or reply that ends on a comma or full stop is set aside. A reaction with no punctuation
+ * after it ("looks good close it") is set aside only when two words or more follow ("nice try" and "good call" are remarks),
+ * and, when `starts` is given, only when the first of them is in it. The text comes back unchanged when it does not start
+ * with one, and when nothing follows: a reaction by itself is not a request, and is judged as it always was.
+ */
+export function afterReaction(text: string, starts?: Set<string>): string {
+  const raw = [...text.matchAll(/\S+/g)];
+  const toks = raw.map(m => ({ w: m[0].toLowerCase().replace(/’/g, "'").replace(/[^\p{L}\p{N}']/gu, ''), stop: /[,.!?;:…]$/.test(m[0]) }));
+  let i = 0;
+  for (;;) {
+    let n = Math.min(MAX_REACTION_WORDS, toks.length - i);
+    for (; n > 0; n--) {
+      const part = toks.slice(i, i + n);
+      if (part.slice(0, -1).some(t => t.stop)) continue;
+      const s = part.map(t => t.w).join(' ');
+      if (part[n - 1].stop ? REACTION.test(s) || REPLY.test(s) : REACTION.test(s) && toks.length - i - n >= 2 && (!starts || starts.has(toks[i + n].w))) break;
+    }
+    if (!n) break;
+    i += n;
+  }
+  return i > 0 && i < raw.length ? text.slice(raw[i].index) : text;
+}
+
 /** The request without "please", "can you" and the like at its two ends, in the speaker's own case. */
 function core(text: string): string {
   let t = text.trim().replace(/[.!?\s]+$/, '');
@@ -75,6 +109,7 @@ function core(text: string): string {
     t = t.replace(/^(?:(?:hey|hi|okay|ok)[\s,.]+real[\s-]?time|(?:in\s+)?real[\s-]?time(?=\s*[,.])|okay|ok|so|alright|all right|great|now|well|hey|hi)\b[\s,.!?-]*/i, '');
     t = t.replace(/^(?:hey\s+)?(?:please|kindly|(?:can|could|would|will)\s+you(?:\s+please)?|i\s+(?:want|need|would\s+like)\s+you\s+to)\s*,?\s+/i, '');
     t = t.replace(/\s*,?\s+(?:please|for me|thanks|thank you)$/i, '');
+    t = afterReaction(t);   // "Perfect. Open Notepad."
     if (t === before) break;
   }
   return t.trim();

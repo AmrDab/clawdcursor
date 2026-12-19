@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { matchInstant, matchMedia } from '../src/voice/instant';
+import { afterReaction, matchInstant, matchMedia } from '../src/voice/instant';
 import { isInstruction, isLoneWord, leadOpen, matchCard, matchWake, seemsIncomplete, startsMedia, stripWake, whileRunning } from '../src/voice/gate';
 import { Thread } from '../src/voice/thread';
 import type { CardInfo } from '../src/voice/link';
+import { isStopWord } from '../src/voice/session';
 
 describe('stripWake', () => {
   it('takes "hey realtime" off the front, however it was transcribed', () => {
@@ -312,5 +313,101 @@ describe('a question put to realtime, right after its reply', () => {
       expect(t.split(' ').length, t).toBeGreaterThan(25);
       expect(isInstruction(t, { followUp: true }), t).toBe(false);
     }
+  });
+});
+
+describe('a short reaction or reply in front of an instruction does not hide it', () => {
+  // [heard, what is judged once the reaction is set aside]
+  const led: [string, string][] = [
+    ['Perfect. Now add another one just like it to its left.', 'Now add another one just like it to its left.'],   // heard hands-free, dropped as "not for me"
+    ['Looks good. Close it and open up my email.', 'Close it and open up my email.'],                             // the same
+    ['perfect now add another one just like it to its left', 'now add another one just like it to its left'],
+    ['looks good close it and open up my email', 'close it and open up my email'],
+    ['Perfect! Open Notepad.', 'Open Notepad.'],
+    ['Nice, make it red.', 'make it red.'],
+    ['Cool. Close the window.', 'Close the window.'],
+    ['Awesome, save it.', 'save it.'],
+    ['Good. Now make it bigger.', 'Now make it bigger.'],
+    ["That's great. Send it to Dana.", 'Send it to Dana.'],
+    ['That works, close it.', 'close it.'],
+    ['Thanks. Close the window.', 'Close the window.'],
+    ['Thank you! Open my email.', 'Open my email.'],
+    ['Love it. Save it as a PNG.', 'Save it as a PNG.'],
+    ['Beautiful, print it.', 'print it.'],
+    ['Wow. Show me the next one.', 'Show me the next one.'],
+    ['Oh that looks really good, save it.', 'save it.'],
+    ['Yes. Open the downloads folder.', 'Open the downloads folder.'],
+    ['Yeah, close it.', 'close it.'],
+    ['No. Open Notepad instead.', 'Open Notepad instead.'],
+    ['Okay. Perfect. Close it.', 'Close it.'],
+    ['Thanks open my email', 'open my email'],
+    ['Perfect, what time is it?', 'what time is it?'],
+  ];
+  it.each(led)('%s', (heard, rest) => {
+    expect(afterReaction(heard, new Set(['now', 'close', 'open']))).toBe(rest);
+    expect(isInstruction(rest, { followUp: false }), rest).toBe(true);
+    expect(isInstruction(heard, { followUp: false }), 'cold').toBe(true);
+    expect(isInstruction(heard, { followUp: true }), 'as a follow-up').toBe(true);
+  });
+  it('"great", already a filler, is unchanged', () => {
+    expect(isInstruction('Great, fill it in and make it red.', { followUp: false })).toBe(true);
+  });
+  it.each(['Perfect.', 'Looks good!', 'Nice', "That's great.", 'Thanks a lot.', 'Love it!', 'Okay. Perfect.', 'Wow, thank you.'])('a reaction on its own is not a request: %s', t => {
+    expect(afterReaction(t)).toBe(t);
+    expect(isInstruction(t, { followUp: false })).toBe(false);
+    expect(isInstruction(t, { followUp: true })).toBe(false);
+    expect(whileRunning(t)).toBe('ignore');
+    expect(matchInstant(t)).toBeNull();
+    expect(matchMedia(t)).toBeNull();
+  });
+  it.each([
+    "Looks good to me, I'll call him later.", "Nice, she said she'd come tomorrow.", 'Perfect, I was just about to say that.', "That's great news, honestly.",
+    'Thanks, I really needed that today.', 'Yeah, the weather has been nice.', 'Good morning everyone.', 'Cool, cool, so anyway she left.', 'Perfect. Can I go now?',
+    'Good call.', 'Nice try.', 'Nice play!', 'I love it when you call', 'no problem', 'Wow what a day', 'John, call me later',
+  ])('room talk stays out: %s', t => {
+    expect(isInstruction(t, { followUp: false })).toBe(false);
+    expect(whileRunning(t)).toBe('ignore');
+    expect(matchInstant(t)).toBeNull();
+    expect(matchMedia(t)).toBeNull();
+  });
+  it('"no" without a comma or full stop is not set aside: it also starts a phrase', () => {
+    for (const t of ['no call today', 'no show tonight', 'right turn ahead']) expect(isInstruction(t, { followUp: false }), t).toBe(false);
+  });
+  it('a reply that passed as a follow-up still does, whatever comes after it', () => {
+    for (const t of ['No, leave it as it is', 'Yes, the blue one', 'no, the other one']) expect(isInstruction(t, { followUp: true }), t).toBe(true);
+  });
+  it('the instant and media commands are reached behind a reaction', () => {
+    expect(JSON.stringify(matchInstant('Perfect. Open Notepad.')?.call)).toBe(JSON.stringify(matchInstant('open notepad')?.call));
+    expect(JSON.stringify(matchInstant('Looks good, close the window')?.call)).toBe(JSON.stringify(matchInstant('close the window')?.call));
+    expect(JSON.stringify(matchInstant('Okay. Nice. Now open Chrome.')?.call)).toBe(JSON.stringify(matchInstant('open chrome')?.call));
+    expect(matchInstant('Thanks. Type Hello World')?.call.args.text).toBe('Hello World');
+    expect(matchMedia('Nice. Pause.')?.call.args.combo).toBe('playpause');
+    expect(matchInstant('Perfect. Open Notepad and send it')).toBeNull();   // the refusals hold
+    expect(matchInstant('Perfect, delete the file')).toBeNull();
+  });
+  it('whileRunning judges what follows the reaction', () => {
+    expect(whileRunning('Perfect. Open Notepad.')).toBe('interrupt');
+    expect(whileRunning('Yes, open the downloads folder instead')).toBe('interrupt');
+    expect(whileRunning('Perfect. Now add another one just like it to its left.')).toBe('queue');
+    expect(whileRunning('Looks good. Close it and open up my email.')).toBe('queue');
+    expect(whileRunning('Nice, and then save it')).toBe('queue');
+    expect(whileRunning('Thanks. Can you pass me the remote')).toBe('queue');
+    expect(whileRunning('Perfect. Is it done?')).toBe('ignore');
+  });
+  it('leadOpen: the app is still opened ahead of the rest', () => {
+    const l = leadOpen('Perfect. Now open Paint and draw a horse');
+    expect([l?.cmd.call.args.name, l?.rest]).toEqual(['paint', 'draw a horse']);
+    expect(leadOpen('Looks good, open notepad then type hello world')?.rest).toBe('type hello world');
+    expect(leadOpen('Perfect. Close notepad and open paint')).toBeNull();
+  });
+  it('startsMedia, the wake phrase and the stop words are seen behind it too', () => {
+    expect(startsMedia('Nice. Play some jazz on youtube')).toBe(true);
+    expect(matchWake('Perfect. Hey realtime, make it red')).toEqual({ woke: true, rest: 'make it red', called: true });
+    expect(matchWake('Looks good. Real time.')).toEqual({ woke: true, rest: '', called: false });
+    expect(matchWake('Okay, realtime open paint')).toEqual({ woke: true, rest: 'open paint', called: true });   // "okay" still calls
+    for (const t of ['Perfect. Real time data is late', 'Nice, in real life', 'good real time', 'Perfect. Hey Ryan']) expect(matchWake(t).woke, t).toBe(false);
+    expect(isStopWord(afterReaction('Perfect. Stop.'))).toBe(true);
+    expect(isStopWord(afterReaction('Okay, hold on.'), true)).toBe(true);
+    expect(isStopWord(afterReaction('Perfect. Stop the music'), true)).toBe(false);
   });
 });
