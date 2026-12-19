@@ -35,7 +35,6 @@ import { macAxBinary } from './mac-swift-binary';
 import type { InvokeAction, UiElement, WindowInfo } from './types';
 import { isOwnUiPid } from './pointer-guard';
 import { structuredMissFields, targetOf } from '../core/miss-text';
-import { exactFor, noteInexactMiss } from '../core/exact-names';
 
 const execFileAsync = promisify(execFile);
 
@@ -998,12 +997,9 @@ export function createMacAx(deps: MacAxDeps): MacAx {
         };
       }
       const text = viaStdin({ name, id: automationId, value: q.value, within: given(q.within) });
-      // A step of a batch acts only on an element named exactly that (core/exact-names.ts).
-      const exact = !!name && exactFor(q.action);
       const reply = await viaHelper(
         ['invoke', ...(q.processId ? ['--pid', String(q.processId)] : []),
           '--action', q.action,
-          ...(exact ? ['--exact', '1'] : []),
           // scroll-to-visible: where the element was last seen, to pick the nearest of several of the same name.
           ...(q.bounds ? ['--bounds', [q.bounds.x, q.bounds.y, q.bounds.width, q.bounds.height].map(Math.round).join(',')] : []),
           ...(q.allowKey ? ['--allow-key', q.allowKey] : []),
@@ -1013,11 +1009,7 @@ export function createMacAx(deps: MacAxDeps): MacAx {
         what,
         { input: text.input, act: true },
       );
-      if (reply) {
-        const res = toInvokeResult(reply);
-        noteInexactMiss(name, res.data);
-        return res;
-      }
+      if (reply) return toInvokeResult(reply);
       // AXScrollToVisible exists only in the helper: invoke-element.jxa has no such action.
       if (q.action === 'scroll-to-visible') {
         return { success: false, error: `scrolling an element into view needs the accessibility helper, which is not available${hint() || ' yet (building in the background, or swiftc is unavailable)'}` };
@@ -1045,14 +1037,12 @@ export function createMacAx(deps: MacAxDeps): MacAx {
         'invoke-element.jxa',
         [...(q.processId !== undefined ? ['-ProcessId', String(q.processId)] : []),
           ...(q.controlType ? ['-ControlType', q.controlType] : []),
-          '-Action', q.action, ...(exact ? ['-Exact'] : [])],
+          '-Action', q.action],
         JXA_INVOKE_TIMEOUT_MS,
         what,
         { errorJsonIsData: true, text: { name, value: q.value } },
       );
-      const res = toInvokeResult(out);
-      noteInexactMiss(name, res.data);
-      return res;
+      return toInvokeResult(out);
     },
 
     async postKey(key: { code: number; mods: string[]; phase: 'tap' | 'down' | 'up'; usLayout?: boolean }): Promise<boolean> {

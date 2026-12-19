@@ -65,6 +65,23 @@ function smartClickFor(text: string, template: string): string | undefined {
   return safe ? template.replace('NAME', JSON.stringify(safe)) : undefined;
 }
 
+/**
+ * The names a refused partial match lists (missText's inexact miss: nothing is named exactly as asked), null for any other
+ * text. They are screen text, read from the untrusted block the miss wrote them into: a caller quotes them.
+ */
+export function partialMatchNames(text: string): string[] | null {
+  if (!/no element is named exactly that: .{0,60}nothing was done/i.test(ownWords(text).slice(0, HEAD))) return null;
+  const block = /<untrusted-screen-content>\n([\s\S]*?)<\/untrusted-screen-content>/.exec(text)?.[1] ?? '';
+  const names = [...block.matchAll(/^\[[^\]\n]*\] ("(?:[^"\\\n]|\\.)*")/gm)].map(m => { try { return String(JSON.parse(m[1])); } catch { return ''; } });
+  return [...new Set(names.filter(Boolean))];
+}
+
+/** The next call after a refused partial match: the same call, with one of the exact names it listed (at most three). */
+function exactNameNext(text: string): string | undefined {
+  const names = (partialMatchNames(text) ?? []).slice(0, 3).map(n => JSON.stringify(quoteScreenText(n).slice(1, -1)));
+  return names.length ? `the same call again with the exact name ${names.join(' or ')}` : undefined;
+}
+
 /** First match wins: refusals before failures, specific before generic. */
 const RULES: Rule[] = [
   // The test fence (core/fence.ts): the target is outside the processes this run is limited to.
@@ -192,9 +209,10 @@ const RULES: Rule[] = [
     hint: 'found, but not visible on screen — scroll it into view or open its container', next: REREAD },
   // Found more than once: which one is the caller's to say. The list is in the result.
   { code: 'AMBIGUOUS', outcome: 'failed', test: /elements on screen match that name, nothing was done|no element is named exactly that: .{0,60}nothing was done/i,
-    hint: 'several elements have that name, or none has it exactly; name the one you mean in full, or pass within (its window or dialog) or controlType',
-    // By name, not by pixel (live 2026-11-17: a pixel next here sent the agent to screenshots for a whole CAD run).
-    next: { mcp: 'accessibility {"action":"invoke","name":"<its full name as listed>","controlType":"<its type as listed>"}' } },
+    hint: 'several elements have that name, or none has it exactly (a name that only starts with or contains it is never acted on); name the one you mean in full, or pass within (its window or dialog) or controlType',
+    // By name, not by pixel (live 2026-11-17: a pixel next here sent the agent to screenshots for a whole CAD run). A refused
+    // partial match names the exact candidates.
+    next: { mcp: t => exactNameNext(t) ?? 'accessibility {"action":"invoke","name":"<its full name as listed>","controlType":"<its type as listed>"}' } },
   { code: 'ACTION_FAILED', outcome: 'failed', test: /missed — the action failed/i,
     hint: 'found, but the action failed', next: REREAD },
   // A window that is not there: list the windows, then focus one.

@@ -44,7 +44,7 @@ import { preferControl, notSelectableReason, failReason, sameElement, inside } f
 import { viaLadder } from '../../platform/ladder';
 import { effectLine, windowChange, type WindowRead } from '../../core/effect';
 import { missText, structuredMissFields, untrusted, targetOf, targetText } from '../../core/miss-text';
-import { exactNamesOnly, sameName } from '../../core/exact-names';
+import { sameName } from '../../core/exact-names';
 import { sleep } from '../../sleep';
 import { withGuideHint } from '../../core/guides/hint';
 
@@ -457,8 +457,8 @@ export function buildUnifiedTools(): UnifiedTool[] {
             { before, type: () => typeIntoField(ctx, value, name, controlType, processId) },
             focusBefore ? { name: focusBefore.name, value: focusBefore.value, secure: focusBefore.secure } : null);
         }
-        // No field is named exactly that (a step of a batch, core/exact-names.ts): the list is the answer, and the keyboard
-        // fallback below must not type into one of the partial matches.
+        // No field is named exactly that, or several are (core/exact-names.ts): the list is the answer, and the keyboard
+        // fallback below must not type into one of them.
         if (res.data?.reason === 'ambiguous') {
           return { success: false, text: `Set ${quoteScreenText(name)} failed: ${missText(res.data)}.`, targetLabel: name };
         }
@@ -1528,6 +1528,8 @@ export function buildUnifiedTools(): UnifiedTool[] {
         if (!text && !selector) return { success: false, isError: true, text: 'cdp_click: provide text or selector.' };
         const frame = frameArg(args);
         const r = text ? await ctx.cdp.clickByText(text, Infinity, frame) : await ctx.cdp.click(selector, frame);
+        // Nothing on the page has exactly that text: the partial matches are listed, none was clicked (core/exact-names.ts).
+        if (r.near?.length) return { success: false, text: `cdp_click ${quoteScreenText(text)}: ${missText({ reason: 'ambiguous', inexact: true, candidates: r.near })}` };
         return r.success ? { success: true, text: `cdp_click: clicked ${text ? `"${text}"` : selector} (${r.method})${r.clicked ? `: hit ${quoteScreenText(r.clicked)}` : ''}${r.frame ? ` in iframe ${quoteScreenText(r.frame)}` : ''}` } : { success: false, text: `cdp_click failed: ${r.error}. Call cdp_page_context to see the actual elements, then retry.` };
       },
     },
@@ -1557,6 +1559,8 @@ export function buildUnifiedTools(): UnifiedTool[] {
         if (!selector && !label) return { success: false, isError: true, text: 'cdp_type: provide selector or label.' };
         const frame = frameArg(args);
         const r = label ? await ctx.cdp.typeByLabel(label, text, frame) : await ctx.cdp.typeInField(selector, text, frame);
+        // No field is labelled exactly that: the partial matches are listed, nothing was typed (core/exact-names.ts).
+        if (r.near?.length) return { success: false, text: `cdp_type ${quoteScreenText(label)}: ${missText({ reason: 'ambiguous', inexact: true, candidates: r.near })}` };
         if (!r.success) return { success: false, text: `cdp_type failed: ${r.error}` };
         // The fill replaced the field's text: read it back, as every set is (#399).
         const where = ` (browser)${r.frame ? ` in iframe ${quoteScreenText(r.frame)}` : ''}`;
@@ -1846,8 +1850,8 @@ async function editableTarget(
 ): Promise<{ x: number; y: number; el: UiElement } | null> {
   const found = await ctx.platform.findElements({ name, controlType, processId }).catch(() => []);
   const onScreen = found.filter(el => el.bounds && el.bounds.width > 0 && el.bounds.height > 0 && !el.offscreen)
-    // find also matches a name that only contains the one asked for: a step of a batch types into none of those.
-    .filter(el => !exactNamesOnly() || !name.trim() || sameName(el.name, name));
+    // find also matches a name that only contains the one asked for: nothing is typed into one of those (core/exact-names.ts).
+    .filter(el => !name.trim() || sameName(el.name, name));
   // Types are normalized per platform: a label is "Text" everywhere (UIA Text,
   // AT-SPI label) and an editable text view is "Edit" (AT-SPI "text"/"entry").
   const editable = onScreen.filter(el => EDITABLE_ROLE.test(String(el.controlType ?? '')) && !/^text$/i.test(String(el.controlType ?? '')));

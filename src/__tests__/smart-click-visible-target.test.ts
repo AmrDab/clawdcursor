@@ -146,7 +146,7 @@ describe('the reply names the element acted on, and a partial match is listed, n
 
   it('missText: an inexact list asks for the full name, names each one\'s container, and is AMBIGUOUS', () => {
     const text = missText(structuredMissFields(INEXACT));
-    expect(text).toMatch(/^no element is named exactly that: 1 element on screen only contains it, nothing was done; to press one, call again with its full name/);
+    expect(text).toMatch(/^no element is named exactly that: 1 element on screen only contains it, nothing was done; to act on one, call again with its full name/);
     expect(text).toContain('[Hyperlink] "What\'s New" in [Document] "Start page" @10,20 30x40');
     expect(classifyResult(`a11y invoke "New" missed — ${text}.`, true, true, 'mcp')?.code).toBe('AMBIGUOUS');
   });
@@ -162,14 +162,19 @@ describe('the reply names the element acted on, and a partial match is listed, n
     expect(min).not.toMatch(/click its position/);
   });
 
-  it('smart_click: "Clicked [Button] "Request tasks" (its name starts with "Request")", from the bridge\'s target', async () => {
+  // Was: `Clicked [Button] "Request tasks" (its name starts with "Request")`. A name that only starts with the one asked
+  // for is no longer pressed (core/exact-names.ts): the bridge lists it, and smart_click passes the list on.
+  it('smart_click: "Request" does not press "Request tasks": the bridge lists it and the reply is the AMBIGUOUS miss', async () => {
     const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
     Object.defineProperty(process, 'platform', { ...realPlatform, value: 'win32' });
     try {
-      const { ctx, mouseClick } = ctxFor(async () => ({ success: true, action: 'click', method: 'InvokePattern',
-        target: { name: 'Request tasks', controlType: 'ControlType.Button', match: 'prefix' } }));
+      const { ctx, mouseClick, a11y } = ctxFor(async () => ({ ...INEXACT, candidates: [{ name: 'Request tasks', controlType: 'ControlType.Button' }] }));
       const r = await smartClick.handler({ target: 'Request', timeout: 1500 }, ctx);
-      expect(r.text).toMatch(/^Clicked \[Button\] "Request tasks" \(its name starts with "Request"\) via UI Automation/);
+      expect(r.isError).toBe(true);
+      expect(r.text).toMatch(/^smart_click "Request": no element is named exactly that: 1 element on screen only contains it, nothing was done/);
+      expect(r.text).toContain('[Button] "Request tasks"');
+      expect(classifyResult(r.text, true, true, 'mcp')).toMatchObject({ code: 'AMBIGUOUS', next: 'the same call again with the exact name "Request tasks"' });
+      expect(a11y.invokeElement).toHaveBeenCalledTimes(1);
       expect(mouseClick).not.toHaveBeenCalled();
     } finally { Object.defineProperty(process, 'platform', realPlatform); }
   });
@@ -188,7 +193,8 @@ describe('the reply names the element acted on, and a partial match is listed, n
     } finally { Object.defineProperty(process, 'platform', realPlatform); }
   });
 
-  it('smart_click: exactly one partial match is pressed by its full name, and the reply names it', async () => {
+  // Was: the one partial match was pressed by its full name. One or several, a partial match is never pressed.
+  it('smart_click: exactly one partial match is listed, not pressed', async () => {
     const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
     Object.defineProperty(process, 'platform', { ...realPlatform, value: 'win32' });
     try {
@@ -197,9 +203,10 @@ describe('the reply names the element acted on, and a partial match is listed, n
         ? { success: true, action: 'click', target: { name: "What's New", controlType: 'ControlType.Hyperlink', match: 'exact' } }
         : INEXACT) as unknown as () => Promise<unknown>);
       const r = await smartClick.handler({ target: 'New', timeout: 1500 }, ctx);
-      expect(a11y.invokeElement).toHaveBeenLastCalledWith(expect.objectContaining({ name: "What's New", action: 'click' }));
-      expect(r.isError).toBeFalsy();
-      expect(r.text).toMatch(/^Clicked \[Hyperlink\] "What's New" \(its name contains "New"\) via UI Automation/);
+      expect(a11y.invokeElement).toHaveBeenCalledTimes(1);   // no second call by the full name
+      expect(r.isError).toBe(true);
+      expect(r.text).toContain('[Hyperlink] "What\'s New"');
+      expect(classifyResult(r.text, true, true, 'mcp')?.next).toBe('the same call again with the exact name "What\'s New"');
       expect(mouseClick).not.toHaveBeenCalled();
     } finally { Object.defineProperty(process, 'platform', realPlatform); }
   });

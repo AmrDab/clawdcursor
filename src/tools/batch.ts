@@ -16,8 +16,8 @@
  *   - Between steps the executor RE-PERCEIVES to check each step's `expect`
  *     guard; on any guard miss / refusal / step error it HALTS and returns
  *     a structured trace so the caller re-plans from real state.
- *   - A step that acts on an element BY NAME acts only on an exact match (core/exact-names.ts). A single call may take
- *     "Blue-gray" for "Blue" because its result says so before the next call; here the next steps would already have run.
+ *   - A step that acts on an element BY NAME acts only on an exact match, as a single call does (core/exact-names.ts):
+ *     a partial match halts the batch before that step, and the halt line names the closest elements.
  *
  * This is the "batched planning" middle path: most of Code Mode's efficiency,
  * none of the sandbox's hard problems (see the architecture review).
@@ -33,8 +33,7 @@ import { clipScreenText, quoteScreenText } from '../core/untrusted-screen-conten
 import { actedIn, actRecord } from '../core/control';
 import { effectLine } from '../core/effect';
 import { compactCall } from './compact-routes';
-import { classifyResult, renderResultLine, isActingAction } from '../core/result-codes';
-import { withExactNames, type InexactMiss } from '../core/exact-names';
+import { classifyResult, renderResultLine, isActingAction, partialMatchNames } from '../core/result-codes';
 
 /** Resolve a step's tool by name from EITHER surface — a granular tool
  *  (`mouse_click`, `open_app`, …) or a compound tool (`computer`, `window`, …)
@@ -194,14 +193,12 @@ export async function executeBatch(
     }
 
     let res: ToolResult;
-    // The partial match this step refused to act on, if any (structured, from the bridge's reply: never read from text).
-    let inexact: InexactMiss | undefined;
     const before = actedIn();
     const route = compactCall(tool.name, stepAction);
     // A read comes back whole; only an act's text is cut to a short summary.
     const acts = isActingAction(route.tool, route.action);
     try {
-      ({ result: res, miss: inexact } = await withExactNames(() => tool.handler(args, ctx)));
+      res = await tool.handler(args, ctx);
     } catch (e) {
       res = { text: `threw: ${e instanceof Error ? e.message : String(e)}`, isError: true };
     }
@@ -210,9 +207,11 @@ export async function executeBatch(
     if (res.isError) {
       forgetScreenIfActed(call);   // the halt skips afterCall
       outcomes.push({ i, label, status: 'error', text: withResultLine(res.text || '', true, acts), pressedKeys: res.pressedKeys, ...target });
-      if (inexact) {
-        const closest = inexact.closest.length ? `; closest ${inexact.closest.map(quoteScreenText).join(', ')}` : '';
-        return halt(i, `step ${i + 1} (${label}): no element named exactly ${quoteScreenText(inexact.asked)}${closest}. Nothing from step ${i + 1} on ran: re-send with the exact name.`);
+      // A partial match the step refused to act on (core/exact-names.ts): the halt line names what is there.
+      const near = partialMatchNames(res.text || '');
+      if (near) {
+        const closest = near.length ? `; closest ${near.slice(0, 3).map(quoteScreenText).join(', ')}` : '';
+        return halt(i, `step ${i + 1} (${label}): no element is named exactly that${closest}. Nothing from step ${i + 1} on ran: re-send with the exact name.`);
       }
       return halt(i, `step ${i + 1} (${label}) errored`);
     }

@@ -172,15 +172,16 @@ describe.skipIf(PY === null)('scripts/linux python helpers', () => {
   });
 
   // #386: one rule for which element a name means, as on Windows and macOS.
-  it('a substring match is listed, never pressed; a prefix one is pressed and named in the reply (#376)', () => {
+  // Was: a prefix match ("Request" for "Request tasks") was pressed and named in the reply. It is listed now, like a substring.
+  it('a substring match and a prefix match are listed, never pressed (#376, core/exact-names.ts)', () => {
     expect(out.rule_substring).toMatchObject({ success: false, reason: 'ambiguous', inexact: true, candidates: [{ name: "What's New", controlType: 'link' }] });
-    expect(out.rule_prefix).toMatchObject({ success: true, target: { name: 'Request tasks', controlType: 'push button', match: 'prefix' } });
+    expect(out.rule_prefix).toMatchObject({ success: false, reason: 'ambiguous', inexact: true, candidates: [{ name: 'Request tasks', controlType: 'push button' }] });
     // A value read is no press: it still reads the field whose label contains the name.
     expect(out.rule_value_substring).toMatchObject({ success: true, value: 'x' });
   });
 
-  // A step of a batch: the caller cannot look at the result before its next step runs (core/exact-names.ts).
-  it('--exact: a prefix or substring match is listed and nothing is done; the exact name (case aside) is acted on; a read ignores it', () => {
+  // The same for a single call and a step of a batch: the bridge takes no flag for it (core/exact-names.ts).
+  it('an act: a prefix or substring match is listed and nothing is done; the exact name (case aside) is acted on; a read stays fuzzy', () => {
     expect(out.exact_prefix).toMatchObject({ success: false, reason: 'ambiguous', inexact: true, candidates: [{ name: 'Request tasks', controlType: 'push button' }] });
     expect(out.exact_prefix_pressed).toEqual([]);
     expect(out.exact_same).toMatchObject({ success: true, target: { name: 'Request tasks', match: 'exact' } });
@@ -189,6 +190,15 @@ describe.skipIf(PY === null)('scripts/linux python helpers', () => {
     expect(out.exact_best_tier.candidates.map((c: { name: string }) => c.name)).toEqual(['Request tasks']);
     expect(out.exact_set_value).toMatchObject({ success: false, reason: 'ambiguous', inexact: true, candidates: [{ name: 'Your name' }] });
     expect(out.exact_get_value).toMatchObject({ success: true, value: 'x' });
+    for (const verb of ['focus', 'toggle', 'select', 'expand', 'collapse']) {
+      expect(out[`exact_${verb}`][0], verb).toMatchObject({ success: false, reason: 'ambiguous', inexact: true, candidates: [{ name: 'Request tasks' }] });
+      expect(out[`exact_${verb}`][1], verb).toEqual([]);
+    }
+    // A label's trailing colon and doubled spaces are not part of the name.
+    expect(out.exact_colon).toEqual([true, ['press']]);
+    // Nor is a trailing ellipsis, either way round; a name that is only an ellipsis is kept.
+    expect(out.exact_ellipsis).toEqual([true, true, '…']);
+    expect(out.exact_flag_gone).toBe(true);
   });
 
   it('the page\'s modal dialog beats the page behind it; a control beats its label', () => {

@@ -1716,7 +1716,7 @@ function Cmd-GetIdle {
 # Refused: the user's foreground window, a password edit, a Chromium window. An elevated target (UIPI) answers access
 # denied: reported as `uipi`, never retried.
 function Find-DeliverControl {
-    param([long]$root, [string]$kind, [string]$name, [bool]$exactOnly = $false)
+    param([long]$root, [string]$kind, [string]$name)
     $want = if ($kind -eq 'click') { 'BUTTON' } else { 'EDIT' }
     $cands = @()
     foreach ($h in [ClawdMsg]::Children($root)) {
@@ -1729,18 +1729,17 @@ function Find-DeliverControl {
         if ($cands.Count -eq 1) { return @{ handle = $cands[0] } }
         return @{ reason = $(if ($cands.Count -eq 0) { 'no-control' } else { 'ambiguous' }) }
     }
-    $w = $name.Trim().ToLowerInvariant()
-    $exact = $null; $part = $null
+    # As the by-name route compares names: a trailing colon or ellipsis is not part of the name.
+    $tail = '(?<=[^\s:.\u2026])(\s*(:|\u2026|\.\.\.))+\s*$'
+    $w = ($name.Trim() -replace $tail, '').ToLowerInvariant()
+    # Only a control named exactly that: one whose name only contains the name asked for is not a match (the by-name
+    # route after this one lists it, and nothing is sent to it).
     foreach ($h in $cands) {
-        $names = @(([ClawdMsg]::Text($h) -replace '&', '').Trim().ToLowerInvariant())
-        try { $names += [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$h).Current.Name.Trim().ToLowerInvariant() } catch {}
-        if ($null -eq $exact -and ($names -contains $w)) { $exact = $h }
-        if ($null -eq $part -and (@($names | Where-Object { $_ -and $_.Contains($w) }).Count -gt 0)) { $part = $h }
+        $names = @(((([ClawdMsg]::Text($h) -replace '&', '').Trim()) -replace $tail, '').ToLowerInvariant())
+        try { $names += ([System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$h).Current.Name.Trim() -replace $tail, '').ToLowerInvariant() } catch {}
+        if ($names -contains $w) { return @{ handle = $h } }
     }
-    # -exactOnly (a step of a batch): a control whose name only contains the one asked for is not a match.
-    $pick = if ($null -ne $exact) { $exact } elseif (-not $exactOnly) { $part }
-    if ($null -eq $pick) { return @{ reason = 'no-control' } }
-    return @{ handle = $pick }
+    return @{ reason = 'no-control' }
 }
 
 function Cmd-DeliverToWindow {
@@ -1766,7 +1765,7 @@ function Cmd-DeliverToWindow {
     $found = $null; $miss = 'no-control'
     foreach ($root in $back) {
         if ([ClawdMsg]::Cls($root) -like 'Chrome_WidgetWin*') { $miss = 'use-cdp'; continue }
-        $f = Find-DeliverControl $root $kind ([string]$cmd.name) ([bool]$cmd.exact)
+        $f = Find-DeliverControl $root $kind ([string]$cmd.name)
         if ($f.handle) { $found = $f.handle; break }
         if ($f.reason -eq 'ambiguous' -or $miss -ne 'use-cdp') { $miss = $f.reason }
     }
@@ -2168,7 +2167,7 @@ function Select-Item($element) {
     return $selected
 }
 
-# -- Command: invoke-element (fuzzy name match) --------------------------------
+# -- Command: invoke-element (by name: an act on an exact match only, a value read on the best match) --
 function Cmd-InvokeElement {
     param($cmd)
     $name        = if ($cmd.name)        { $cmd.name }           else { "" }
@@ -2178,10 +2177,10 @@ function Cmd-InvokeElement {
     $action      = $cmd.action
     $value       = if ($cmd.value)       { $cmd.value }          else { "" }
     $within      = if ($cmd.within)      { ([string]$cmd.within).Trim().ToLower() } else { "" }
-    # exact (a step of a batch, where the caller cannot look at the result before the next step runs): only an element
-    # named exactly that (pass 1) is acted on. With none, the partial matches (passes 2-4) come back as an ambiguous miss
-    # with `inexact`, the best pass first, and nothing is done.
-    $exactOnly   = [bool]$cmd.exact
+    # An act lands only on an element named exactly that (pass 1): "Blue" pressed "Blue-gray" and said it had worked. With
+    # none, the partial matches (passes 2-4) come back as an ambiguous miss with `inexact`, the best pass first, and nothing
+    # is done. A value read acts on nothing and keeps the best match; its reply names the element it read.
+    $exactOnly   = ($action -ne 'get-value')
     $near        = New-Object System.Collections.ArrayList
     # One row of an ambiguous list. Structured, like every miss: the names are screen text and go in fields, never in a
     # sentence. A place only when it is on a monitor (a minimized window's -32000 is no place to click, #364), and the
@@ -2236,12 +2235,12 @@ function Cmd-InvokeElement {
         } catch { $candidates = $null }
         if ($null -eq $candidates) { $candidates = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $ctCond) }
         # Names are compared without a shortcut suffix ("Save\tCtrl+S"), an
-        # access-key "&" ("&Help") or a label's trailing colon ("File name:").
-        $nameLower = ($name -replace '&', '').Trim().TrimEnd(':').Trim().ToLower()
+        # access-key "&" ("&Help"), a label's trailing colon ("File name:") or a trailing ellipsis ("Save As...", U+2026 too).
+        $nameLower = ((($name -replace '&', '').Trim()) -replace '(?<=[^\s:.\u2026])(\s*(:|\u2026|\.\.\.))+\s*$', '').ToLower()
         $names = New-Object 'System.Collections.Generic.List[string]'
         foreach ($el in $candidates) {
             $n = ''
-            try { $n = (((($(if ($nameCached) { $el.Cached.Name } else { $el.Current.Name })) -replace '\t.*$', '') -replace '&', '').Trim().TrimEnd(':').Trim()).ToLower() } catch {}
+            try { $n = (((($(if ($nameCached) { $el.Cached.Name } else { $el.Current.Name })) -replace '\t.*$', '') -replace '&', '').Trim() -replace '(?<=[^\s:.\u2026])(\s*(:|\u2026|\.\.\.))+\s*$', '').ToLower() } catch {}
             $names.Add($n)
         }
         # Pass 1: exact. Pass 2: the element's name starts with the query. Pass 3: it contains the query. Pass 4:

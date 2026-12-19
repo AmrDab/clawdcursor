@@ -85,6 +85,15 @@ describe('matchCard', () => {
     expect(matchCard('y please', c(), false, true)).toEqual({ resume: true });
     expect(matchCard('yo', c(), false, true)).toBeNull();
   });
+
+  it('an option that only shares words with what was said is not the answer; the one that is what was said is', () => {
+    // Was: the option sharing the most words won ("Keep the old file" for "delete the old file").
+    expect(matchCard('delete the old file', card(['Keep the old file', 'Delete all']))).toBeNull();
+    expect(matchCard('blue', card(['Blue', 'Blue gray']))).toEqual({ choice: 0 });
+    expect(matchCard('blue gray', card(['Blue', 'Blue gray']))).toEqual({ choice: 1 });
+    expect(matchCard('gray', card(['Blue', 'Blue gray']))).toEqual({ choice: 1 });
+    expect(matchCard('keep', card(['Keep the old file', 'Delete all']))).toEqual({ choice: 0 });
+  });
   const card = (choices?: string[], input = false): CardInfo => ({ id: 1, message: 'q', ...(choices ? { choices } : {}), ...(input ? { input } : {}) });
   it('"yes" approves any card, an irreversible one too', () => {
     expect(matchCard('yes', card())).toEqual({ resume: true });

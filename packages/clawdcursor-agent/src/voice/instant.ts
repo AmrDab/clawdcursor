@@ -124,9 +124,13 @@ function appName(raw: string): string | null {
   return w.join(' ');
 }
 
+/**
+ * The app's windows, by process: never by title, where "close slack" would close a browser window whose page title
+ * merely holds the word. An app not in the table goes by its name as the process; when no process has it the call
+ * fails and the request goes to the agent.
+ */
 function windowArgs(action: string, app: string): Record<string, unknown> {
-  const p = PROCESS[app];
-  return p ? { action, processName: p } : { action, title: app };
+  return { action, processName: PROCESS[app] ?? app };
 }
 
 function site(raw: string): string | null {
