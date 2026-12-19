@@ -1,0 +1,9 @@
+# realtime.clawdcursor.com: one static page on how to start clawdcursor realtime. Not part of the npm package.
+# Deploy from this folder: npx wrangler deploy (clawdcursor.com is on Cloudflare, so wrangler sets up the custom domain).
+name = "clawdcursor-realtime"
+compatibility_date = "2025-09-01"
+workers_dev = false
+routes = [{ pattern = "realtime.clawdcursor.com", custom_domain = true }]
+
+[assets]
+directory = "./public"
