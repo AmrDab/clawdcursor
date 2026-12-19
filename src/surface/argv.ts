@@ -35,3 +35,11 @@ export function userArgs(argv: string[], scriptPath: string, isElectron = Boolea
   if (i >= 0) return argv.slice(i + 1);
   return isElectron ? argv.slice(1) : argv.slice(2);
 }
+
+/**
+ * `clawdcursor` with no arguments, typed in a terminal, starts realtime. Anything that starts it without a terminal (an MCP
+ * host, a script, a pipe) keeps the help text it always got: every known host passes `mcp` itself.
+ */
+export function withDefaultCommand(args: string[], interactive: boolean): string[] {
+  return args.length === 0 && interactive ? ['realtime'] : args;
+}

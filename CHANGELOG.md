@@ -2,6 +2,165 @@
 
 All notable changes to Clawd Cursor will be documented in this file.
 
+## [2.6.0] - 2026-12-19
+
+### Added
+- **Realtime: talk to your computer.** Run `clawdcursor realtime` in a terminal (plain `clawdcursor` too), tap or hold the
+  hotkey, or say "hey realtime", and say what you want done. Your own Claude Code or Codex carries it out on the desktop
+  through clawdcursor, on your agent's plan: no cloud speech service and no extra API key. Windows (x64, ARM64), macOS
+  on Apple silicon and Linux (x64, ARM64, X11); macOS on Intel is not supported. How to start:
+  https://realtime.clawdcursor.com, full guide: docs/realtime.md.
+- **Two commands from install to talking:** `npm i -g clawdcursor`, then `clawdcursor realtime`. The first start in a terminal
+  asks the one-time desktop-control consent itself (the same question as `clawdcursor consent`), then installs the
+  add-on and the speech model on its own, announced (`Setting up realtime (Ctrl+C cancels).`). A machine realtime does
+  not support (such as macOS on Intel) is told so before anything is downloaded.
+- **Speech stays on your computer.** Speech is turned into text on-device with NVIDIA Parakeet (sherpa-onnx on ONNX
+  Runtime). The first start installs three small npm packages and the speech model, a download of about 488 MB (about
+  640 MB unpacked), printing each step and its size. Nothing is installed globally; delete `~/.clawdcursor/voice` to
+  remove it. Without a terminal it downloads nothing and prints the command to run (`--yes` installs there too).
+- **Hands-free, with a wake word.** One tap and it listens hands-free; after about 45 s with nothing said to it, or
+  speech that was not for it, it goes dormant until "hey realtime" or the hotkey. The wake word is heard by the speech
+  model itself (the first 2 s of what is said while dormant), so there is no second model; on a computer too slow for
+  it (2 s of speech decoded in over 0.7 s) it is off and you tap instead. Tapping the hotkey to go dormant drops the
+  hands-free requests still queued (the running one continues; typed and held-key requests stay). Hands-free acts only on speech clearly meant for it, decided on your computer.
+- **A hands-free sentence that stops mid-way waits for the rest.** Speech ending on "the", "of", "and", "to" or a comma
+  waits up to 3 s and is joined with what follows, whatever its length, before it is judged or sent.
+- **Talk over it to stop it.** While a request runs, "hey realtime" stops it (what follows the phrase is the new request),
+  and hands-free so do "stop", "cancel", "wait" and "hold on", heard at your first 0.3 s pause or 1.5 s in. A new
+  instruction that stands on its own stops it and runs instead; "and then ..." and "make it bigger" are queued; talk in
+  the room is ignored and neither stops the work nor waits in the queue.
+- **A reaction in front of an instruction does not hide it.** Hands-free, "Perfect. Now add another one." and "Looks
+  good, close it" are taken as the instruction that follows the reaction; a reaction by itself is still not a request.
+- **A question overheard while it works is not run afterwards.** While a request runs, a hands-free question is queued only
+  when it is put to realtime: it says "you" or "your" ("are you done?"), or it adds to the task ("and then is it saved?").
+  Any other question ("is it done?") is ignored as talk in the room; ask it after Done.
+- **A stop says what it heard, and never sends realtime dormant.** Each stop prints its cause (`Stopped (heard "wait").`,
+  `Stopped (heard "hey realtime").`, `Stopped (typed "stop").`, `Stopped (the pill).`). A sentence whose start stopped
+  the work was said to realtime: it stays listening, sends the rest on only if it is an instruction, and takes what you
+  say next as for it.
+- **After a stop, the next request knows what was going on.** A stop ends the agent's conversation, so the request
+  after a run that was stopped, ran out of time or failed starts with one short note: your own words for that request,
+  how it ended and after how long, and the names of the tools it had called (never screen text, never the agent's
+  reply). A run that ends normally clears it.
+- **Questions to realtime after its answer are heard.** The 20 s follow-up window is counted from when you began to
+  speak, so a long sentence does not fall outside it, and in it a question put to realtime itself ("what do you mean
+  ...", "why did you ...", "what took you so long", "can you hear me") counts at any length.
+- **Realtime changes what is there.** The agent is told to change work you can see in place (fill, recolour, move,
+  resize, edit) and never to delete or redo it unless you asked.
+- **Claude Code runs on your plan even with an API key in the environment.** When `ANTHROPIC_API_KEY` or
+  `ANTHROPIC_AUTH_TOKEN` is set and Claude Code is signed in to a Claude plan, realtime, its review call and
+  `clawdcursor task` start Claude Code without them, and realtime says at the start which one it runs on. Not signed
+  in to a plan: the environment is left alone.
+- **The app opens while you are still speaking.** In "open Paint and draw a horse", Paint opens about 1.5 s in and the
+  agent gets the rest with a note that it is open. Only open, switch to and go to a site run ahead of the sentence.
+- **The speech model is chosen for your computer.** The default is Parakeet 0.6B v3 (25 languages). On a computer that
+  decodes it too slowly and has an English system language, realtime fetches Parakeet 110M (108 MB, English only, about
+  2 to 5 times faster), tries it and uses it if it passes. A model you pick yourself is never replaced.
+- **Instant commands** run through clawdcursor with no model call, in well under a second: open, switch to, close,
+  minimize and maximize an app, scroll, back and forward, new and close tab, type text, go to a site, and media keys
+  (Windows and Linux). A request that starts by opening an app has that part run at once and the rest sent to your
+  agent; anything else with a second clause, or about sending, deleting or paying, goes to your agent whole.
+  `--no-instant` turns them off.
+- **`clawdcursor hotkey`** chooses the keys you hold to talk and saves them (`--hotkey` overrides it for one run).
+  Defaults: Ctrl+Win on Windows, Ctrl+Cmd on macOS, Ctrl+Super on Linux. A modifier-only chord types nothing into the
+  app in front.
+- **`clawdcursor doctor --setup` has a Realtime step** to choose Claude Code (its default, Sonnet 5.5, Opus 5.5 or
+  Haiku 5.5) or Codex. `--agent` and `--model` override it for one run, and the Ready line names the model when one is chosen. Plain
+  `clawdcursor doctor` in a terminal offers the same step; changing it keeps the settings saved from the pill menu.
+- **Answer a question by voice.** When clawdcursor asks a question on its pause card, a short answer ("yes", "no", "the
+  second one", an option's name) counts as the click. Longer or looser speech is not taken as an answer. If the card
+  arrives while realtime is dormant, a spoken answer counts only after the wake phrase ("hey realtime, yes") or with
+  the hotkey held; typing or clicking always works, and when you were already talking to it a plain "yes" works.
+- **A text box on a card is filled in by voice, hands-free.** When the agent asks for a typed reply ("What is your
+  age?"), say it: an answer of up to 12 words spoken at the microphone, or after "hey realtime", is sent as you said it. Talk across the
+  room fills nothing in; holding the hotkey to dictate, typing and clicking still work.
+- **The pill says Realtime while realtime runs.** The pill and the question card of a `clawdcursor realtime` run are
+  labelled "Realtime" on Windows, macOS and Linux; with any other agent they say "ClawdCursor" as before.
+- **The terminal stays an interface.** It prints the conversation; a line you type is a request (no wake word needed),
+  a typed `y` or `n` answers a question card, and a typed `exit` or `quit` ends realtime.
+- **Stopping.** `clawdcursor stop`, Ctrl+C or a typed `exit` / `quit` ends realtime. Saying or typing "stop", or Escape
+  while holding the hotkey, cancels the request in flight and realtime keeps running. Stop on the pill halts the work
+  and keeps realtime and the pill, idle; the next request gives control back. One realtime runs at a time. A stopped
+  clawdcursor server is restarted once, and a request over 10 minutes is stopped.
+- **The microphone recovers on its own.** If it is lost (unplugged, or taken by another app) realtime says "Microphone
+  lost", reopens it with a growing wait, and says "Microphone is back" once audio flows again.
+- **Realtime learns from runs that went wrong.** After a failed or slow run, or when your next request says it was
+  wrong, one tool-less call to your own agent turns the run's step names and error codes (never screen text) into one
+  sentence about what to do next time, saved to `~/.clawdcursor/realtime/lessons.md` (plain text you can edit, at most
+  50, URLs and paths removed). Relevant lessons go with later requests as notes that never authorize anything.
+- **Done lines show certainty.** Each step is scored from clawdcursor's own evidence (a value read back 95, a window
+  confirmed in front 90, a click by coordinates 40), the agent checks once before finishing, by name or on a canvas with
+  one screenshot, only when a step is under 80%, and the Done line prints the task's score.
+- **Realtime picks the route by what the task is on.** A web task that does not need your sign-ins goes through the
+  `browser` tool in clawdcursor's own browser (read and clicked through the DOM, no screenshots); a site you are signed
+  in to and desktop apps are driven by element names, labels and shortcuts; only drawing or moving things on a canvas
+  starts with a screenshot, then sends every stroke in one batch (up to 40 steps). "The note" or "this" means what is
+  in the app in front. Lessons follow the same rule: one that recommends a screenshot or clicking by coordinates is
+  neither saved nor sent, except for drawing or canvas work.
+- **The realtime pill (Windows and macOS).** A microphone with level bars while it records, the last three lines of the
+  conversation under the bar, a Listen button while it is idle or dormant, and a right-click menu to change the agent
+  and model, speech model, wake word, microphone or hotkey, open Lessons, send a report, pause, stop or quit; each
+  choice is saved and used at once. A line too long for the pill rolls up like a teleprompter, and a double-click
+  copies a line. On Linux the usual pill shows while the agent works, without these lines or the menu, and realtime's
+  messages print in the terminal.
+- **macOS: the hotkey works through a small key watcher.** It is built on first use with the Xcode command line tools
+  (`xcode-select --install`, `swiftc`) and needs Input Monitoring for the terminal. It reports modifier keys, Escape
+  and the hotkey's own keys only, never what you type. If it cannot be built or run, realtime says why and keeps
+  running without the hotkey. Realtime also needs Microphone permission for the terminal.
+- **Send report (optional, Windows and macOS).** The pill menu's Send report row asks first; only Resume sends. For
+  each of your last 20 troubled requests the report holds the request text (cut at 300 characters), a correction you
+  made, the reasons it was flagged, its lesson, and each step's name, time and error code (a failed step's text is
+  reduced to its code); also your lessons, the clawdcursor and add-on versions, system, agent and model, speech model,
+  whether the wake word is on, and your anonymous telemetry id when telemetry is on. Never sent: screenshots, screen
+  text, audio or step text. It is kept 90 days, and the copy sent is saved in `~/.clawdcursor/realtime/reports/`.
+- **`BATCH_TOO_LONG`.** A batch over the step limit is refused with its own result code.
+
+### Changed
+- **A batch may have up to 40 steps** (was 12), so a drawing can be planned in one batch. Every limit the agent is told
+  (batch steps, click-path points and time, pause wait, card limits, wait and key-repeat ranges) comes from the constant
+  the code enforces, with a test that checks the served text.
+- **A call missing a required field also names the fields that action does not take** (`missing required field(s):
+  path. It does not take: points.`), so the agent fixes the call at once.
+- **Faster desktop control on Windows.** The PowerShell bridge is warmed at server start; opening an app, listing
+  windows, finding an element by name, focusing and maximizing a window run in the warm bridge; a drag is one round
+  trip instead of one per point; a full screenshot overlaps its window reads with the capture.
+- **Opening a URL in a browser that is already open** shows the page as a tab instead of a new window.
+- **Input is bound to the window the agent opened or focused, by its handle**, not to any window of the same app.
+- **The pill is sharper and its text heavier (Windows).** It is drawn at each monitor's own DPI with smooth corners and
+  shadow, round Pause and Stop buttons, and an animated orb for working, listening and idle; its text is one weight
+  heavier. The orb animates at about 4 frames per second when idle and 30 only while active. Its geometry is ported from
+  Thinking Orbs (MIT); the notice is in `scripts/THIRD_PARTY_NOTICES.md`.
+
+### Fixed
+- **An act by name lands only on an exact name match.** `invoke`, `focus`, `set_value`, `toggle`, `select`, `expand`,
+  `collapse`, `smart_click`, `smart_type` and browser `click` / `type` by text or label act only on an element whose name
+  is the one asked for; case, spacing, an access-key `&`, a trailing colon, a trailing ellipsis ("Save As…") and a shortcut suffix aside. A name that only
+  starts with or contains it ("Blue" for "Blue-gray", "Save" inside "Save as") is no longer acted on: the call does
+  nothing, returns `AMBIGUOUS` and lists the exact names to send instead. A single call and a `batch` step behave the
+  same; a batch halts before that step and names the closest elements. Reads (`find`, `state`, `get_value`, `read_tree`,
+  `wait_for`, `expect`) and window titles still match partly. `shortcuts_run` runs only a listed intent: one letter off ("redoo") presses nothing
+  and asks "did you mean", and an app's own shortcut now beats a generic one of the same intent ("forward" in a mail app
+  forwards the message instead of pressing the browser's forward key). In realtime, a spoken card answer is taken only when it names one option, and "close" /
+  "switch to" / "minimize" an app goes by the app's process, not by a window title that holds the word.
+- **The pill works on Windows with a non-UTF-8 code page** (for example Chinese, Korean or Japanese Windows).
+- **A refusal is never reported as `UNKNOWN`:** every refusal a tool writes maps to its own result code.
+- **Drags draw on every Windows canvas.** Each pointer move is now a real mouse event, queued in order with the press and
+  the release, so a drag is no longer lost on a canvas that reads pointer input. `drag_path` and `mouse_down` rest on the
+  point and hold the button before moving, a two-point path is moved as a line, and `mouse_down` / `mouse_up` take `x`,
+  `y` and `space` as `click` does.
+- **The agent's browser is used only when clawdcursor can prove it is its own.** It now starts on a free port that the
+  browser picks, and is attached to, reused or closed only when the browser running on the agent's profile confirms it;
+  no fixed port (formerly 9333) is treated as the agent's browser. `CLAWD_AGENT_CDP_PORT`, when set, still names it.
+
+### Security
+- **Realtime cannot answer its own questions.** Only a card clawdcursor itself opened can be answered by voice. The link
+  between realtime and its clawdcursor server is localhost-only with a per-run token and passes only the standard tool
+  methods. The agent runs with clawdcursor as its only tool, in an empty temporary folder.
+- Speech model downloads are checked against their published size and SHA-256, and the speech packages are installed
+  from a shipped lockfile with install scripts off.
+- Trace files (`CLAWD_AGENT_TRACE`, `CLAWD_WAKE_TRACE`) are opt-in and local only, and no audio is saved unless you pass
+  `--save-audio`.
+
 ## [2.5.0] - 2026-12-15
 
 ### Security
@@ -210,8 +369,7 @@ All notable changes to Clawd Cursor will be documented in this file.
 - **The on-screen indicator shows what the agent is doing, on Windows and macOS** (#453). Background work: an amber
   outline round the agent's own windows only, and a small pixel-arrow ghost where it acts (never like the user's
   cursor). Input to the foreground: the full-screen amber edge glow. A step for the user (`pause_for_user`): the
-  full-screen blue pulsing glow and the card, never an outline. Verified live on macOS (7/7 checks, the owner
-  confirming each state).
+  full-screen blue pulsing glow and the card, never an outline. Verified live on macOS (7/7 checks, one per state).
 - **A Pause button on the pill** (Windows, macOS; #453). Every act of the agent's waits, background ones included,
   until Resume on the pill; Resume continues without a chat step. A Pause in one clawdcursor process holds the others
   too, as Stop does. The pill's orb shows it: it stops, in grey, while it is the user's turn, and the card that waits for

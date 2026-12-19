@@ -291,6 +291,17 @@ describe('the outline around the window the agent works in', () => {
     expect(outlines[0].written).toEqual(['TARGET 1440 100', 'TARGET 1970 300']);
   });
 
+  it.runIf(process.platform === 'win32')('realtime: the frame goes when the request is done (the pill stays), and comes back with the next act', () => {
+    controlBanner.pin();
+    controlBanner.realtimeMic('working');
+    controlBanner.setWorkingWindow({ processId: 100, handle: 0x5a0 });
+    controlBanner.realtimeMic('transcribing');                       // the person speaks again: the work is not over
+    controlBanner.realtimeMic('dormant');                            // done
+    controlBanner.setWorkingWindow({ processId: 100, handle: 0x5a0 });
+    expect(outlines[0].written).toEqual(['TARGET 1440 100', 'TARGET', 'TARGET 1440 100']);
+    expect(outlines.filter(o => !o.killed)).toHaveLength(1);         // the outline process and the pill are still up
+  });
+
   it('is told when there is no window any more, so it hides', () => {
     controlBanner.pin();
     controlBanner.setWorkingWindow({ processId: 100, handle: 0x5a0 });
@@ -384,7 +395,13 @@ describe('no overlay outlives its parent', () => {
     for (const ps of [read('banner.ps1'), read('window-outline.ps1')]) {
       expect(ps).toMatch(/while \(\(line = (?:stdin|Console\.In)\.ReadLine\(\)\) != null\) \{[\s\S]*?\n {16}\}\n {16}Environment\.Exit\(0\);/);
     }
-    expect(read('mac', 'overlay.swift')).toMatch(/if data\.isEmpty \{[^}]*NSApp\.terminate\(nil\)/);
+    // macOS: a blocking read on its own thread (a readabilityHandler missed the EOF in a Mac run), exit even if terminate
+    // is held up, and leave when orphaned while something else holds the pipe.
+    const swift = read('mac', 'overlay.swift');
+    expect(swift).not.toMatch(/standardInput\.readabilityHandler/);
+    expect(swift).toMatch(/let n = read\(0, &buffer, buffer\.count\)\n\s+if n == 0 \{ break \}/);
+    expect(swift).toMatch(/DispatchQueue\.main\.async \{ NSApp\.terminate\(nil\) \}\n\s+sleep\(3\)\n\s+exit\(0\)/);
+    expect(swift).toMatch(/getppid\(\) == 1 \{ NSApp\.terminate\(nil\) \}/);
     expect(read('linux', 'overlay.py').match(/if not chunk:\n\s+Gtk\.main_quit\(\)/g)).toHaveLength(2);
   });
 });
@@ -548,9 +565,23 @@ describe('the indicator has two modes', () => {
     const ps = readFileSync(join(__dirname, '..', '..', 'scripts', 'banner.ps1'), 'utf8');
     expect(ps).toContain('new System.Text.UTF8Encoding(false)');   // "·" and "—" came out as box-drawing characters
     expect(ps).toContain("MeasureText('running in background', $activity.Font)");
-    expect(ps).toContain('$x += $track.Width + 6');                 // never the text's width
+    expect(ps).toContain('$colW = [Math]::Max($colW, $track.Width)');   // never the text's width
     expect(ps).toContain('if ($x -le -$script:loop) { $x += $script:loop }');
-    expect(ps).toContain('$form.add_ActivityChanged([Action[string]]{ param($t) Set-Activity $t; Update-Layout })');
+    expect(ps).toContain('$form.add_ActivityChanged([Action[string]]{');
+    expect(ps).toContain("if ($null -eq $script:mic -or $script:mic -eq 'working') { Set-Activity $t; Update-Layout }");   // realtime: only while it works
+  });
+
+  it('the Windows pill handles realtime: MIC states, LEVEL bars, LINES thread; and stays the old pill until a MIC line', () => {
+    const ps = readFileSync(join(__dirname, '..', '..', 'scripts', 'banner.ps1'), 'utf8');
+    for (const m of ['line.StartsWith("MIC ")', 'line.StartsWith("LEVEL ")', 'line.StartsWith("LINES ")']) expect(ps).toContain(m);
+    expect(ps).toContain("@('idle', 'listening', 'transcribing', 'working', 'dormant')");
+    expect(ps).toContain("Set-Activity ''");                                  // blank when idle
+    expect(ps).toContain("say 'hey realtime'");
+    expect(ps).toContain('$script:mic = $null');                              // no MIC line: exactly the old pill
+    expect(ps).toContain('Select-Object -Last 3');                            // the thread shows three lines
+    expect(ps).toContain('public class Orb : Control');                       // the orb shows the mic's state
+    for (const st of ['breathing', 'listening', 'searching', 'working']) expect(ps).toContain(`$dot.State = '${st}'`);
+    expect(ps).not.toContain('MicIcon');
   });
 
   it('the card: Resume or a choice with text in the box sends the text too (Windows: Send-Click run for real; macOS: source)', () => {
@@ -722,6 +753,175 @@ describe('the pill\'s Pause and Resume', () => {
     expect(spawned[0].killed).toBe(true);             // back to the agent: the idle hide counts again
   });
 
+  it('realtime\'s lines reach the pill on Windows and macOS (both pills read them), not on Linux (its pill does not yet)', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const menu = { title: 'clawdcursor realtime', state: 'Ready', kind: 'ok', items: [{ id: 'stop', label: 'Stop' }] };
+    try {
+      for (const os of ['win32', 'darwin', 'linux']) {
+        Object.defineProperty(process, 'platform', { value: os });
+        controlBanner.__resetForTests();
+        controlBanner.pin();
+        controlBanner.realtimeMic('listening');
+        controlBanner.realtimeLevel(0.5);
+        controlBanner.realtimeLines([{ t: 'You: hello' }]);
+        const took = controlBanner.realtimeMenu(menu);
+        const lines = spawned.at(-1)!.written.filter(l => /^(MIC|LEVEL|LINES|MENU) /.test(l));
+        if (os === 'linux') { expect(lines, os).toEqual([]); expect(took).toBe(false); }
+        else {
+          expect(lines, os).toEqual(['MIC listening', 'LEVEL 0.50', 'LINES [{"t":"You: hello","d":false}]', 'MENU {"title":"clawdcursor realtime","state":"Ready","kind":"ok","items":[{"id":"stop","label":"Stop"}]}']);
+          expect(took).toBe(true);
+        }
+      }
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
+  it.runIf(process.platform === 'win32')('text bound for the pill is cut by code point: an emoji at the limit is whole or gone, never half', () => {
+    controlBanner.pin();
+    controlBanner.realtimeMic('idle');
+    controlBanner.realtimeLines([{ t: 'a'.repeat(299) + '\u{1F600}tail' }]);
+    const sent = spawned[0].written.filter(l => l.startsWith('LINES ')).at(-1)!;
+    expect(JSON.parse(sent.slice(6))[0].t).toBe('a'.repeat(299) + '\u{1F600}');
+    controlBanner.setActivity('b'.repeat(59) + '\u{1F600}tail');
+    const act = spawned[0].written.filter(l => l.startsWith('ACTIVITY ')).at(-1)!;
+    expect(act).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    expect(act).toContain('\u{1F600}');
+    expect(controlBanner.realtimeMenu({ title: 'x', state: 'c'.repeat(79) + '\u{1F600}z', kind: 'ok', items: [{ id: 'a', label: 'd'.repeat(59) + '\u{1F600}z' }] })).toBe(true);
+    const menu = spawned[0].written.filter(l => l.startsWith('MENU ')).at(-1)!;
+    expect(menu).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+
+  it.runIf(process.platform === 'win32')('the right-click menu goes to the pill as MENU, again for a pill drawn again, and CHOOSE answers only with an id of the last menu', async () => {
+    controlBanner.pin();
+    controlBanner.realtimeMic('idle');
+    const chosen: string[] = [];
+    controlBanner.onMenuChoice(id => chosen.push(id));
+    expect(controlBanner.realtimeMenu({ title: 'clawdcursor realtime', state: 'Ready', kind: 'ok', items: [{ id: 'stop', label: 'Stop' }, { id: 'quit', label: 'Quit realtime' }] })).toBe(true);
+    expect(spawned[0].written.at(-1)).toBe('MENU {"title":"clawdcursor realtime","state":"Ready","kind":"ok","items":[{"id":"stop","label":"Stop"},{"id":"quit","label":"Quit realtime"}]}');
+    const stops: number[] = [];
+    controlBanner.configure({ onStopRequested: () => stops.push(1) });
+    expect(controlBanner.realtimeMenu({ nope: 1 })).toBe(false);
+    await fromPill(spawned[0], 'CHOOSE stop');          // Stop is the pill's own Stop: done here, not sent on
+    await fromPill(spawned[0], 'CHOOSE quit');
+    await fromPill(spawned[0], 'CHOOSE pause');         // not in this menu
+    await fromPill(spawned[0], 'CHOOSE stop now');      // not an id
+    expect(stops).toEqual([1]);
+    expect(chosen).toEqual(['quit']);
+  });
+
+  // Realtime's pill is its interface: if its process ends while realtime runs (and we did not end it), it is drawn again.
+  describe.runIf(process.platform === 'win32')('realtime: a pill that exits is drawn again', () => {
+    const realtime = () => {
+      controlBanner.pin();
+      controlBanner.realtimeMic('idle');
+      controlBanner.realtimeLines([{ t: 'You: hello' }, { t: 'Hi there', d: true }]);
+    };
+
+    it('a pill that exits is spawned again and gets MIC and LINES again', () => {
+      realtime();
+      expect(spawned).toHaveLength(1);
+      spawned[0].emit('exit', 1);                      // the process ended by itself, as after a crash
+      expect(spawned).toHaveLength(2);
+      expect(spawned[1].written).toContain('MIC idle');
+      expect(spawned[1].written.some(l => l.startsWith('LINES ') && l.includes('Hi there'))).toBe(true);
+      expect(controlBanner.isVisible()).toBe(true);
+    });
+
+    it('at most 3 in 60 s: the 4th exit stays down, and the next realtimeMic draws it again', () => {
+      realtime();
+      for (let i = 0; i < 3; i++) { spawned.at(-1)!.emit('exit', 1); vi.advanceTimersByTime(1000); }
+      expect(spawned).toHaveLength(4);
+      spawned.at(-1)!.emit('exit', 1);
+      expect(spawned).toHaveLength(4);                 // given up
+      expect(controlBanner.isVisible()).toBe(false);
+      controlBanner.realtimeMic('listening');          // finds no pill, but the cap holds: 3 spawns in 60 s
+      expect(spawned).toHaveLength(4);
+      vi.advanceTimersByTime(61_000);                  // the window has passed
+      controlBanner.realtimeMic('transcribing');
+      expect(spawned).toHaveLength(5);
+      expect(spawned[4].written).toContain('MIC transcribing');
+    });
+
+    it('a pill that cannot start is not respawned on every mic change: at most 3 in 60 s', () => {
+      realtime();
+      for (let i = 0; i < 40; i++) {
+        spawned.at(-1)!.emit('exit', 1);               // exits at once
+        controlBanner.realtimeMic(i % 2 ? 'listening' : 'transcribing');
+        vi.advanceTimersByTime(500);
+      }
+      expect(spawned.length - 1).toBeLessThanOrEqual(3);
+    });
+
+    it('a pill that lived more than 10 s and then died is drawn again, with a fresh count', () => {
+      realtime();
+      for (let i = 0; i < 3; i++) { spawned.at(-1)!.emit('exit', 1); }   // three quick deaths use up the cap
+      expect(spawned).toHaveLength(4);
+      vi.advanceTimersByTime(11_000);
+      spawned.at(-1)!.emit('exit', 0);                 // the 4th pill had lived 11 s
+      expect(spawned).toHaveLength(5);
+      spawned.at(-1)!.emit('exit', 1);
+      expect(spawned).toHaveLength(6);                 // the history was forgotten: the cap starts again
+    });
+
+    it('revives are counted per minute: exits a minute apart never run out', () => {
+      realtime();
+      for (let i = 0; i < 6; i++) { spawned.at(-1)!.emit('exit', 1); vi.advanceTimersByTime(61_000); }
+      expect(spawned).toHaveLength(7);
+    });
+
+    it('no respawn after our own ends: a pause card, a hide, unpin, and setEnabled(false)', () => {
+      realtime();
+      controlBanner.showPaused({ id: 1, message: 'Sign in', since: 0 }, () => {});   // killChildren, then the card
+      expect(spawned).toHaveLength(2);                 // the card only
+      expect(spawned[1].killed).toBe(false);
+      controlBanner.showRunning();                     // the card goes, the pinned pill is drawn again by design
+      const n = spawned.length;
+      expect(spawned[1].killed).toBe(true);
+      expect(spawned).toHaveLength(n);
+      controlBanner.unpin();
+      expect(spawned).toHaveLength(n);
+      expect(controlBanner.isVisible()).toBe(false);
+      controlBanner.pin();
+      const m = spawned.length;
+      controlBanner.setEnabled(false);
+      expect(spawned).toHaveLength(m);
+      expect(controlBanner.isVisible()).toBe(false);
+    });
+
+    it('no respawn after a forced hide', () => {
+      realtime();
+      (controlBanner as unknown as { forceHide(): void }).forceHide();
+      expect(spawned).toHaveLength(1);
+      expect(controlBanner.isVisible()).toBe(false);
+    });
+
+    it('no respawn when realtime is not on, or the banner is not pinned', () => {
+      controlBanner.pin();                             // no realtimeMic: an ordinary agent pill
+      spawned[0].emit('exit', 1);
+      expect(spawned).toHaveLength(1);
+      controlBanner.__resetForTests();
+      controlBanner.__setPlatformEnabledForTests(true);
+      controlBanner.pin();
+      controlBanner.realtimeMic('idle');
+      controlBanner.unpin();
+      controlBanner.realtimeMic('listening');          // not pinned: nothing to bring back
+      expect(spawned).toHaveLength(2);
+      expect(controlBanner.isVisible()).toBe(false);
+    });
+  });
+
+  it.runIf(process.platform === 'win32')('the play button: LISTEN reaches realtime only while realtime runs', async () => {
+    controlBanner.pin();
+    let n = 0;
+    controlBanner.onListenClick(() => n++);
+    await fromPill(spawned[0], 'LISTEN');       // no realtime state yet: dropped
+    controlBanner.realtimeMic('dormant');
+    await fromPill(spawned[0], 'LISTEN');
+    await fromPill(spawned[0], 'LISTEN now');   // not the line
+    expect(n).toBe(1);
+  });
+
   it('both pills have it: Pause prints BANNER_PAUSE, HELD ON makes it Resume (BANNER_RESUME), and a click never closes the pill', () => {
     const read = (...p: string[]) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', ...p), 'utf8');
     const ps = read('banner.ps1');
@@ -744,8 +944,7 @@ describe('the pill\'s Pause and Resume', () => {
     expect(ps).toMatch(/line\.StartsWith\("ORB "\)/);
     expect(ps).toMatch(/\$form\.add_OrbChanged\(\[Action\[string\]\]\{ param\(\$s\) \$dot\.State = \$s \}\)/);
     expect(ps).toMatch(/\$dot\.State\s+= 'listening'/);
-    expect(ps).toMatch(/if \(state == "listening"\) Wave\(t\); else Orbit\(t\);/);
-    expect(ps).toMatch(/double t = state == "paused" \? frozen : Now\(\);/);
+    expect(ps).toMatch(/OrbEngine\.Frame\(mode, 20, frozen \? frozenT : Now\(\)\)/);   // the library's geometry; paused = the frame stops
     const swift = read('mac', 'overlay.swift');
     expect(swift).toMatch(/line\.hasPrefix\("ORB "\)/);
     expect(swift).toMatch(/dot\.state = "listening"/);
@@ -852,10 +1051,93 @@ describe('the full-screen glow is the foreground-mode drawer only', () => {
     expect((ps.match(/\$form\.KeepOnTop\(\)/g) ?? []).length).toBe(2);   // the running and the paused timer
     // Dragging: by hand with the mouse, on the body only; the position is kept, on screen, instead of top-centre.
     expect(ps).toContain('function Enable-Drag(');
-    expect(ps).toContain('foreach ($c in @($form, $dot, $brand, $track, $activity, $elapsed)) { Enable-Drag $c }');
+    expect(ps).toContain('foreach ($c in @($form, $dot, $status, $brand, $track, $activity, $elapsed, $hair)) { Enable-Drag $c }');
     expect(ps).toContain('foreach ($c in @($form, $dot, $title, $msg)) { Enable-Drag $c }');
     expect(ps).not.toMatch(/Enable-Drag \$(stop|yes|no|send|reply)/);
     expect(ps).toContain('if ($script:userPos) { $at = Get-OnScreen $script:userPos $f }');
+  });
+
+  it('the Windows pill menu is realtime-only: every path to it goes through Show-Menu, which returns before the first MIC line', () => {
+    const ps = read('scripts', 'banner.ps1');
+    const fn = /function Show-Menu \{([\s\S]*?)\n\}/.exec(ps)?.[1] ?? '';
+    expect(fn.indexOf('if ($null -eq $script:mic) { return }')).toBeGreaterThanOrEqual(0);
+    expect(fn.indexOf('if ($null -eq $script:mic)')).toBeLessThan(fn.indexOf('$menu.Open('));
+    // The only callers: the right-click handler and the test command; nothing else opens the menu.
+    expect((ps.match(/\$menu\.Open\(/g) ?? []).length).toBe(1);
+    expect((ps.match(/Show-Menu/g) ?? []).length).toBe(3);   // the definition, the right-click, MENUOPEN
+  });
+
+  it('the Windows pill is high definition: per-monitor-v2 DPI before any window, sizes through Px, a smooth layered backdrop under it', () => {
+    const ps = read('scripts', 'banner.ps1');
+    // DPI: set for the thread before the form exists (as edge-glow.ps1 does), re-read when the monitor changes.
+    expect(ps).toContain('SetThreadDpiAwarenessContext(new IntPtr(-4))');
+    expect(ps.indexOf('[NoActivateBannerForm]::EnableDpiAwareness()')).toBeLessThan(ps.indexOf('$form = New-Object NoActivateBannerForm'));
+    expect(ps).toContain('m.Msg == 0x02E0');   // WM_DPICHANGED
+    expect(ps).toContain('function Px(');
+    expect(ps).toContain('GraphicsUnit]::Pixel');
+    // The backdrop: layered + click-through + tool window + never activating, out of captures, 32-bit premultiplied.
+    for (const style of ['0x00080000', '0x00000020', '0x08000000', '0x00000080']) expect(ps).toContain(`p.ExStyle |= ${style}`);
+    expect(ps).toContain('public class PillBackdrop : Form');
+    expect(ps).toContain('PixelFormat.Format32bppPArgb');
+    expect(ps).toContain('UpdateLayeredWindow(hwnd, IntPtr.Zero, ref dst');
+    expect(ps).toContain('SetWindowPos(hwnd, above, 0, 0, 0, 0, 0x13)');   // directly under the pill, never activating
+    expect(ps.match(/SetWindowDisplayAffinity\(Handle, 0x11\)/g)).toHaveLength(3);   // the pill, its backdrop and the menu
+    // The pill keeps a region, inset so its jagged edge lies over the backdrop's fill.
+    expect(ps).toContain('$inset = [Math]::Max(1, [int][Math]::Ceiling(1.5 * $script:scale))');
+    // No running light around the edge; the orb animates at about 30 fps, only while it is on screen.
+    expect(ps).toContain('tick.Interval = 33;');
+    expect(ps).toContain('if (Visible) tick.Start(); else tick.Stop();');
+  });
+
+  it('the Windows pill has a right-click menu: MENU <json> in, drawn by the pill, CHOOSE <id> out; ids validated; Pause and Stop stay', () => {
+    const ps = read('scripts', 'banner.ps1');
+    expect(ps).toContain('line.StartsWith("MENU ")');
+    expect(ps).toContain("'^[a-z0-9:._-]{1,80}$'");                       // the protocol's id rule, checked again here
+    expect(ps).toContain('Limit-Text $it.label 60');
+    expect(ps).toContain('Limit-Text $it.hint 30');
+    expect(ps).toContain("'CHOOSE ' + $id");
+    expect(ps).toContain("if ($e.Button -eq 'Right') { Show-Menu }");
+    expect(ps).toContain('public class PillMenu : Form');
+    expect(ps).toContain('p.ExStyle |= 0x00000080;   // WS_EX_TOOLWINDOW');
+    expect(ps.match(/SetWindowDisplayAffinity\(Handle, 0x11\)/g)).toHaveLength(3);   // the pill, its backdrop and the menu
+    expect(ps).toContain('lastButton == MouseButtons.Left');              // a right-click never presses Pause or Stop
+    expect(ps).toContain('$hold.Add_Click(');
+    expect(ps).toContain('$stop.Add_Click($stopHandler)');
+  });
+
+  it('the Windows pill has a play button while the mic is dormant or idle, which writes LISTEN and nothing else', () => {
+    const ps = read('scripts', 'banner.ps1');
+    expect(ps).toContain("$listen.Add_Click({ [Console]::Out.WriteLine('LISTEN'); [Console]::Out.Flush() })");
+    expect(ps).toContain("$canListen = ($script:mic -eq 'dormant') -or ($script:mic -eq 'idle')");
+    expect(ps).toContain('$listen.Visible = $canListen');
+    expect(ps).toContain('$listen.Location = $hold.Location');      // the slot Pause uses
+  });
+
+  // Realtime's pill is its interface: Stop stops the work and the pill stays; a double-click copies and never stops.
+  it('the Windows pill in realtime: Stop and a double-click never close it, a double-click copies, and outside realtime both still stop', () => {
+    const ps = read('scripts', 'banner.ps1');
+    const stop = ps.slice(ps.indexOf('$stopHandler = {'), ps.indexOf('$stop.Add_Click($stopHandler)'));
+    const dbl = ps.slice(ps.indexOf('$doubleClickHandler = {'), ps.indexOf('$stop.Add_Click($stopHandler)'));
+    // Stop: in realtime it writes the line and flushes, with no Send-Line (which hides and closes the form).
+    expect(stop).toContain("if ($null -ne $script:mic) { [Console]::Out.WriteLine('BANNER_STOP'); [Console]::Out.Flush() }");
+    expect(stop).toContain("else { Send-Line 'BANNER_STOP' }");
+    // Double-click: only a pill that is not in realtime stops (the kill switch); in realtime it can only copy.
+    expect(dbl).toContain("if ($null -eq $script:mic) { Send-Line 'BANNER_STOP'; return }");
+    expect(dbl.match(/BANNER_STOP/g)).toHaveLength(1);
+    expect(dbl).not.toContain('Console');
+    expect(dbl).toContain('Copy-Text');
+    expect(ps).toContain('$form.Add_MouseDoubleClick($doubleClickHandler)');
+    expect(ps).toContain('$c.Add_MouseDoubleClick($doubleClickHandler)');
+    expect(ps).not.toMatch(/Add_MouseDoubleClick\(\$stopHandler\)/);
+    // Copy: the clipboard call that retries and never takes focus, feedback restored only if the row lives on.
+    expect(ps).toContain('[System.Windows.Forms.Clipboard]::SetDataObject($text, $true, 5, 100)');
+    expect(ps).toContain('-not $d.ctl.IsDisposed');
+    expect(ps).toContain("Couldn't copy");
+    // The thread lines and the paused card's message copy; the "You:" label is not part of the copied text.
+    expect(ps).toMatch(/\$l\.Add_MouseDoubleClick\(\{[\s\S]*?Substring\(4\)[\s\S]*?Copy-Text \$t \$s/);
+    expect(ps).toContain("$msg.Add_MouseDoubleClick({ param($s, $e) if ($e.Button -eq 'Left') { Copy-Text ([string]$s.Text) $s } })");
+    // Send-Line is the only function that closes the form, and neither new handler's realtime path calls it.
+    expect(ps.match(/\$form\.Close\(\)/g)).toHaveLength(1);
   });
 
   it('the Windows outline is click-through, never activates, and stays out of captures', () => {
@@ -984,5 +1266,94 @@ describe('glow trace (CLAWD_INDICATOR_TRACE)', () => {
     controlBanner.foreground();
     glows[0].kill();
     expect(existsSync(file)).toBe(false);
+  });
+});
+
+describe('the pill\'s thread rolls up like a teleprompter and its text is heavier', () => {
+  const ps = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'banner.ps1'), 'utf8');
+  const threadLine = ps.slice(ps.indexOf('public class ThreadLine'), ps.indexOf("'@", ps.indexOf('public class ThreadLine')));
+
+  it('a ThreadLine rolls on a timer that stops on the last row and is disposed', () => {
+    expect(threadLine).toContain('Timer timer = new Timer()');
+    expect(threadLine).toMatch(/RollPos\(\) >= rows\.Count - 1\) timer\.Stop\(\)/);
+    expect(threadLine).toMatch(/protected override void Dispose\(bool disposing\) \{\s*if \(disposing\) timer\.Dispose\(\);/);
+    expect(threadLine).toContain('Math.Max(1200, 60 * rows[i].Length)');
+  });
+
+  it('a dim line never rolls and keeps its ellipsis', () => {
+    expect(threadLine).toContain('if (Dim || Width <= 0)');
+    expect(threadLine).toContain('one ? f | TextFormatFlags.EndEllipsis : f');
+  });
+
+  it('Set-Thread keeps the row of a line whose text is unchanged', () => {
+    const fn = ps.slice(ps.indexOf('function Set-Thread'), ps.indexOf('$form.add_ActivityChanged'));
+    expect(fn).toContain('$_.Text -ceq $txt');
+    expect(fn).toContain('Select-Object -Last 3');
+    expect(fn).toMatch(/foreach \(\$r in \$old\) \{ \$form\.Controls\.Remove\(\$r\); \$r\.Dispose\(\) \}/);
+  });
+
+  it('the status line is Bold and no text is drawn in a Regular-weight family', () => {
+    expect(ps).toMatch(/\$activity\.Font = New-PxFont \$faceReg 13\.5 \(\[System\.Drawing\.FontStyle\]::Bold\)/);
+    expect(ps).toContain('$faceText  = $faceSemi');
+    expect(ps).not.toMatch(/New-PxFont \$faceReg [\d.]+\s*($|;|\})/m);
+  });
+});
+
+describe('pill test-only stdin commands', () => {
+  const ps = readFileSync(join(__dirname, '..', '..', 'scripts', 'banner.ps1'), 'utf8');
+  it('MENUOPEN, MENUPICK, TESTLISTEN and TESTPROBE are honoured only under CLAWD_BANNER_TEST', () => {
+    expect(ps).toContain('Environment.GetEnvironmentVariable("CLAWD_BANNER_TEST") == "1"');
+    expect(ps).toMatch(/else if \(TestCommands && \(line == "MENUOPEN" \|\| line == "TESTLISTEN" \|\| line == "TESTPROBE" \|\| line\.StartsWith\("MENUPICK "\)\) && MenuCommand != null\)/);
+  });
+  it('the real parent never sends them', () => {
+    const parent = readFileSync(join(__dirname, '..', 'core', 'banner.ts'), 'utf8');
+    for (const c of ['MENUOPEN', 'MENUPICK', 'TESTLISTEN', 'TESTPROBE']) expect(parent).not.toContain(c);
+  });
+});
+
+// The macOS pill speaks clawdcursor realtime's protocol as the Windows one does (banner.ps1 is the reference).
+describe('the macOS pill: clawdcursor realtime', () => {
+  const swift = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'mac', 'overlay.swift'), 'utf8');
+  it('reads MIC, LEVEL, LINES and MENU on stdin; prints CHOOSE and LISTEN', () => {
+    for (const p of ['line.hasPrefix("MIC ")', 'line.hasPrefix("LEVEL ")', 'line.hasPrefix("LINES ")', 'line.hasPrefix("MENU ")']) expect(swift).toContain(p);
+    expect(swift).toContain('emit("CHOOSE " + id)');
+    expect(swift).toMatch(/@objc func listenClicked\(_ sender: Any\?\) \{\s*emit\("LISTEN"\)\s*\}/);
+  });
+  it('each MIC state sets the same orb and text as Windows; idle is blank; dormant is dimmer', () => {
+    expect(swift).toContain('orb.state = "breathing"\n            setActivity("")');
+    expect(swift).toContain('setActivity("Listening")');
+    expect(swift).toContain('orb.state = "searching"\n            setActivity("Transcribing\\u{2026}")');
+    expect(swift).toContain('orb.strength = 0.45');
+    expect(swift).toContain('let dormantText = "Dormant \\u{00B7} say \'hey realtime\'"');
+    expect(swift).toContain('orb.glow = state == "listening"');
+  });
+  it('Stop prints BANNER_STOP and closes the pill only before realtime; a double-click copies, never stops, in realtime', () => {
+    expect(swift).toMatch(/emit\("BANNER_STOP"\)\s*\n\s*if mic == nil \{ NSApp\.terminate\(nil\) \}/);
+    const dbl = swift.slice(swift.indexOf('func doubleClicked('), swift.indexOf('// The right-click menu: the session'));
+    expect(dbl).toMatch(/if mic == nil \{\s*emit\("BANNER_STOP"\)\s*\n\s*NSApp\.terminate\(nil\)\s*\n\s*return\s*\}/);
+    expect(dbl).toContain('copyText(t, row: row)');
+    expect(dbl).toContain('copyText(actText, row: nil)');
+  });
+  it('the pill keeps one size: 340 pt wide only while there is a thread, and the play button takes the Pause slot', () => {
+    expect(swift).toContain('if rows > 0 && x < 340 {');
+    expect(swift).toContain('listen.frame = hold.frame');
+    expect(swift).toContain('let canListen = mic == "dormant" || mic == "idle"');
+  });
+  it('the menu is a native NSMenu with the Windows rules: ids validated, fix rows first, one level of children, checks, hints, disabled', () => {
+    expect(swift).toContain('[a-z0-9:._-]{1,80}');
+    expect(swift).toContain('if r.fix { fixed += group } else { rest += group }');
+    expect(swift).toContain('item.state = r.checked ? .on : .off');
+    expect(swift).toContain('item.isEnabled = !r.disabled');
+    expect(swift).toContain('p.submenu = sub');
+    expect(swift).toContain('menu.autoenablesItems = false');
+  });
+  it('the test-only commands are honoured only under CLAWD_BANNER_TEST=1', () => {
+    expect(swift).toContain('let testCommands = ProcessInfo.processInfo.environment["CLAWD_BANNER_TEST"] == "1"');
+    expect(swift).toContain('else if testCommands && (line == "MENUOPEN" || line == "TESTLISTEN" || line == "TESTPROBE" || line.hasPrefix("MENUPICK "))');
+  });
+  it('the orb has the realtime states: the globe, the ring, and the listening glow', () => {
+    expect(swift).toContain('if state == "searching" {');
+    expect(swift).toContain('if state == "breathing" {');
+    expect(swift).toContain('drawRadialGradient');
   });
 });

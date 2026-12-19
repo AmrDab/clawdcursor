@@ -288,13 +288,15 @@ describe('Smart Tools', () => {
       expect(typeof parsed.elapsedMs).toBe('number');
     });
 
-    it('matches OCR elements with partial text match', async () => {
+    it('OCR text that only partly matches is listed, not clicked (core/exact-names.ts)', async () => {
       mockInvokeElement.mockResolvedValue({ success: false });
       const ctx = createCtx();
       const result = await smartClick.handler({ target: 'Sub' }, ctx);
-      // "Sub" partially matches "Submit"
-      expect(result.text).toContain('OCR');
-      expect(result.text).toContain('Submit');
+      // "Sub" is only the start of "Submit": nothing is clicked, and the miss names the whole label
+      expect(result.isError).toBe(true);
+      expect(mockMouseClick).not.toHaveBeenCalled();
+      expect(result.text).toMatch(/^smart_click "Sub": no element is named exactly that: 1 element on screen only contains it, nothing was done/);
+      expect(result.text).toContain('[Text] "Submit"');
     });
 
     it('multi-word target prefers an adjacent n-gram match over a stray single token (BUG-B)', async () => {
@@ -556,7 +558,8 @@ describe('Smart Tools', () => {
 
     // ── B8: live macOS 2026-10-15 — "Make Plain Text" was read by OCR as
     // "Make ... Text" and smart_click ran 24 s into deadline_exceeded.
-    it('a multi-word target matches when OCR dropped one middle word', async () => {
+    // Since the exact-name rule (core/exact-names.ts) the misread label is listed, not clicked: the caller sends it as read.
+    it('a multi-word target whose middle word OCR dropped is listed as read, and clicked by that reading', async () => {
       await withOcr([
         { text: 'Make', x: 400, y: 300, width: 40, height: 16, line: 5, confidence: 0.9 },
         { text: '...', x: 446, y: 300, width: 14, height: 16, line: 5, confidence: 0.5 },
@@ -564,8 +567,12 @@ describe('Smart Tools', () => {
       ], async () => {
         mockInvokeElement.mockResolvedValue({ success: false });
         const result = await smartClick.handler({ target: 'Make Plain Text' }, createCtx());
-        expect(result.isError).toBeUndefined();
-        expect(result.text).toMatch(/^Clicked "Make Plain Text" via OCR/);
+        expect(result.isError).toBe(true);
+        expect(mockMouseClick).not.toHaveBeenCalled();
+        expect(result.text).toContain('[Text] "Make ... Text"');
+        const again = await smartClick.handler({ target: 'Make ... Text' }, createCtx());
+        expect(again.isError).toBeUndefined();
+        expect(again.text).toMatch(/^Clicked "Make \.\.\. Text" via OCR/);
       });
     });
 

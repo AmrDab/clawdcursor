@@ -8,7 +8,7 @@
 import { HOSTS, FAILED, ERROR_CLASSES, HELPERS, PS_BRIDGE_STEP, EXIT_REASONS, ARCHS, APP_KINDS, NAMES } from '../../src/core/observability/telemetry-lists';
 import { RESULT_CODES } from '../../src/core/result-code-list';
 
-interface D1Statement { bind(...values: unknown[]): D1Statement; run(): Promise<unknown> }
+interface D1Statement { bind(...values: unknown[]): D1Statement; run(): Promise<unknown>; first<T = Record<string, unknown>>(): Promise<T | null> }
 interface D1Database { prepare(sql: string): D1Statement; batch(statements: D1Statement[]): Promise<unknown> }
 /** The Workers Rate Limiting binding (wrangler.toml). Optional: without it nothing is limited. */
 interface RateLimiter { limit(o: { key: string }): Promise<{ success: boolean }> }
@@ -16,6 +16,10 @@ export interface Env { DB: D1Database; LIMITER?: RateLimiter }
 
 export const MAX_EVENTS = 50;
 export const MAX_BODY = 32 * 1024;
+export const MAX_REPORT_BODY = 64 * 1024;
+/** Reports one install may send a day; reports with no install id share one smaller-than-global daily budget. */
+export const REPORTS_PER_INSTALL_PER_DAY = 5;
+export const ANON_REPORTS_PER_DAY = 50;
 const RETENTION_MS = 90 * 24 * 3600 * 1000;
 
 type Rule = (v: unknown) => boolean;
@@ -103,10 +107,59 @@ export function validate(body: string): Event[] | null {
   return parsed.map(knownNames).filter(validEvent);
 }
 
+// ── POST /v1/report: an optional report the person chose to send from the pill (clawdcursor realtime) ──
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const short = (v: unknown): v is string => typeof v === 'string' && v.length >= 1 && v.length <= 40;
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const REPORT_KEYS = ['install_id', 'clawdcursor', 'addon', 'os', 'arch', 'agent', 'model', 'speech', 'wake', 'runs', 'lessons'];
+
+export interface Report {
+  install_id: string | null; clawdcursor: string; addon: string; os: string; arch: string; agent: string;
+  model: string | null; speech: string | null; wake: boolean; runs: Record<string, unknown>[]; lessons: string[];
+}
+
+/** The report body: a JSON object with exactly the fields the client sends, short strings, capped arrays; null when anything is off. */
+export function validateReport(body: string): Report | null {
+  if (new TextEncoder().encode(body).length > MAX_REPORT_BODY) return null;
+  let o: unknown;
+  try { o = JSON.parse(body); } catch { return null; }
+  if (!isObj(o) || Object.keys(o).some(k => !REPORT_KEYS.includes(k))) return null;
+  if (!(o.install_id === null || (typeof o.install_id === 'string' && UUID.test(o.install_id)))) return null;
+  if (![o.clawdcursor, o.addon, o.os, o.arch, o.agent].every(short)) return null;
+  if (!(o.model === null || short(o.model)) || !(o.speech === null || short(o.speech)) || typeof o.wake !== 'boolean') return null;
+  if (!Array.isArray(o.runs) || o.runs.length > 20 || !o.runs.every(r => isObj(r) && JSON.stringify(r).length <= 8000)) return null;
+  if (!Array.isArray(o.lessons) || o.lessons.length > 50 || !o.lessons.every(l => typeof l === 'string' && l.length <= 400)) return null;
+  return o as unknown as Report;
+}
+
+const json = (status: number, body: unknown): Response => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+async function handleReport(request: Request, env: Env): Promise<Response> {
+  if (env.LIMITER && !(await env.LIMITER.limit({ key: 'report' })).success) return new Response(null, { status: 429 });
+  if (Number(request.headers.get('content-length')) > MAX_REPORT_BODY) return new Response(null, { status: 413 });
+  const raw = await request.arrayBuffer();
+  if (raw.byteLength > MAX_REPORT_BODY) return new Response(null, { status: 413 });
+  const report = validateReport(new TextDecoder().decode(raw));
+  if (!report) return new Response(null, { status: 400 });
+  const now = Date.now();
+  const day = new Date(now).toISOString().slice(0, 10);
+  const counted = report.install_id
+    ? await env.DB.prepare('SELECT COUNT(*) AS n FROM reports WHERE install_id = ? AND day = ?').bind(report.install_id, day).first<{ n: number }>()
+    : await env.DB.prepare('SELECT COUNT(*) AS n FROM reports WHERE install_id IS NULL AND day = ?').bind(day).first<{ n: number }>();
+  if ((counted?.n ?? 0) >= (report.install_id ? REPORTS_PER_INSTALL_PER_DAY : ANON_REPORTS_PER_DAY)) return new Response(null, { status: 429 });
+  const id = crypto.randomUUID();
+  await env.DB.prepare('INSERT INTO reports (received_at, day, report_id, install_id, version, os, agent, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(now, day, id, report.install_id, report.clawdcursor, report.os, report.agent, JSON.stringify(report)).run();
+  return json(201, { id });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    if (new URL(request.url).pathname !== '/v1/events') return new Response(null, { status: 404 });
+    const path = new URL(request.url).pathname;
+    if (path !== '/v1/events' && path !== '/v1/report') return new Response(null, { status: 404 });
     if (request.method !== 'POST') return new Response(null, { status: 405 });
+    if (path === '/v1/report') return handleReport(request, env);
     // One shared budget for the whole endpoint, so a flood cannot use up the D1 write quota. The client's address is never read.
     if (env.LIMITER && !(await env.LIMITER.limit({ key: 'ingest' })).success) return new Response(null, { status: 429 });
     // Before reading: a body declared too big is never buffered. The check after the read catches one that is not declared.
@@ -129,6 +182,8 @@ export default {
 
   async scheduled(_event: unknown, env: Env): Promise<void> {
     // By day, which has an index: a delete on received_at would read every row.
-    await env.DB.prepare('DELETE FROM events WHERE day < ?').bind(new Date(Date.now() - RETENTION_MS).toISOString().slice(0, 10)).run();
+    const cutoff = new Date(Date.now() - RETENTION_MS).toISOString().slice(0, 10);
+    await env.DB.prepare('DELETE FROM events WHERE day < ?').bind(cutoff).run();
+    await env.DB.prepare('DELETE FROM reports WHERE day < ?').bind(cutoff).run();
   },
 };

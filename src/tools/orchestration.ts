@@ -3,6 +3,7 @@
  */
 
 import { execFile } from 'child_process';
+import { WAIT_MIN_S, WAIT_MAX_S } from '../core/stated-limits';
 import { quoteScreenText } from '../core/untrusted-screen-content';
 import { withGuideHint } from '../core/guides/hint';
 import { promisify } from 'util';
@@ -162,7 +163,7 @@ export function getOrchestrationTools(): ToolDefinition[] {
       name: 'wait',
       description: 'Wait for a specified duration. Useful after animations or page loads.',
       parameters: {
-        seconds: { type: 'number', description: 'Duration to wait (0.1 to 30)', required: true, minimum: 0.1, maximum: 30 },
+        seconds: { type: 'number', description: `Duration to wait (${WAIT_MIN_S} to ${WAIT_MAX_S})`, required: true, minimum: WAIT_MIN_S, maximum: WAIT_MAX_S },
       },
       category: 'orchestration',
       safetyTier: 0,

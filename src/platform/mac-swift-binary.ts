@@ -9,7 +9,7 @@
  * script stays the engine and the compile is not retried this session.
  *
  * The on-screen overlay (scripts/mac/overlay.swift) and the accessibility helper
- * (scripts/mac/ax-helper.swift) are cached the same way.
+ * (scripts/mac/ax-helper.swift) are cached the same way, and so is the realtime key watcher (scripts/mac/keywatch.swift).
  */
 import { execFile } from 'child_process';
 import { promisify } from 'util';
@@ -115,3 +115,6 @@ export const macOverlayBinary = swiftBinary('clawd-overlay');
 
 /** The accessibility helper (windows, UI trees, find/invoke), scripts/mac/ax-helper.swift. */
 export const macAxBinary = swiftBinary('ax-helper');
+
+/** The global key watcher for realtime's hotkey (listen-only event tap), scripts/mac/keywatch.swift. */
+export const macKeyWatchBinary = swiftBinary('keywatch');

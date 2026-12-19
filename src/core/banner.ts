@@ -96,6 +96,8 @@ type IndicatorMode = keyof typeof MODE_TEXT;
 
 /** How long the full-screen glow stays up after the last foreground input, or after a foreground burst ends. */
 const FOREGROUND_TAIL_MS = 5_000;
+/** A pill that lived this long was working: its death does not count against the respawn cap. */
+const PILL_LIVED_MS = 10_000;
 /** A host's pill that is gone this soon without a line on stdout never started: the built-in pill takes over. */
 const HOST_PILL_START_MS = 2_000;
 
@@ -169,12 +171,21 @@ export function parseChoiceLine(line: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
-const psArgs = (script: string, extra: string[] = []) =>
+export const psArgs = (script: string, extra: string[] = []) =>
   ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script, ...extra];
 
 const OVERLAY_OS = new Set(['win32', 'darwin', 'linux']);
+/** The pills that speak realtime's lines (MIC, LEVEL, LINES, MENU in; CHOOSE, LISTEN out). */
+const REALTIME_PILL_OS = new Set(['win32', 'darwin']);
 const macScript = () => path.join(getPackageRoot(), 'scripts', 'mac', 'overlay.swift');
 const linuxScript = () => path.join(getPackageRoot(), 'scripts', 'linux', 'overlay.py');
+
+/**
+ * The name on the pill and on the pause card: "Realtime" when this server was started by a `clawdcursor realtime` run (the
+ * rule of realtime-link.ts realtimeToken: its run id and its token of 32+ characters), "ClawdCursor" for every other host.
+ */
+export const pillBrand = (env: NodeJS.ProcessEnv = process.env): string =>
+  (env.CLAWDCURSOR_RUN_ID && (env.CLAWDCURSOR_RT_TOKEN ?? '').length >= 32 ? 'Realtime' : 'ClawdCursor');
 
 // The paused text goes through the environment, not argv — no quoting of
 // arbitrary model-written text into a command line.
@@ -184,6 +195,7 @@ export const overlayEnv = (mode: OverlayMode, extra: NodeJS.ProcessEnv = {}): No
   // Always set, so a stray variable in our own environment never shows.
   CLAWD_BANNER_ACTIVITY: mode.activity ?? '',
   CLAWD_BANNER_APP: mode.app ?? '',
+  CLAWD_BANNER_BRAND: pillBrand(),
   // The message is model-written: say so on screen, so injected text can't pose
   // as clawdcursor's own instructions. The drawer plays a short system sound when
   // the paused pill appears, so a user who isn't looking hears it's their turn
@@ -489,6 +501,7 @@ class ControlBanner {
     this.userHold = e === 'resumed' ? null : e;
     this.refreshTurn();
     const isHeldNow = this.userHold === 'held';
+    if (wasHeld !== isHeldNow) this.onHeld?.(isHeldNow);
     if (wasHeld !== isHeldNow && !this.paused) send(this.child, isHeldNow ? 'HELD ON' : 'HELD OFF');
     // Held, the pill stays up (its Resume is the way back, touch); back to the agent, the idle hide counts again.
     if (wasHeld && !isHeldNow && this.child && !this.pinned && !this.paused) this.touch();
@@ -534,20 +547,105 @@ class ControlBanner {
 
   /** The agent waits (a wait call, an app it started still loading): "waiting", or the text given; null ends it. */
   setWaiting(text: string | null): void {
-    const w = text ? text.replace(/[\r\n]+/g, ' ').trim().slice(0, 60) || null : null;
+    const w = text ? cut(text.replace(/[\r\n]+/g, ' ').trim(), 60) || null : null;
     if (w === this.waiting) return;
     this.waiting = w;
     this.showActivity();
   }
 
+  private activityListeners = new Set<(label: string) => void>();
+  /** Told each new activity label ("Typing in Edge"): realtime shows it as its step line (realtime-link.ts). Returns the unsubscribe. */
+  onActivity(fn: (label: string) => void): () => void {
+    this.activityListeners.add(fn);
+    return () => { this.activityListeners.delete(fn); };
+  }
+
   /** What the agent is doing now ("Typing in Edge"): the running pill shows it after the mode; a new pill starts with it. */
   setActivity(label: string, foreground = false): void {
-    const base = label.replace(/[\r\n]+/g, ' ').trim().slice(0, 60);
+    const base = cut(label.replace(/[\r\n]+/g, ' ').trim(), 60);
     if (!base) return;
+    for (const fn of this.activityListeners) { try { fn(base); } catch { /* cosmetic */ } }
     this.base = base;
     this.baseFg = foreground;
     this.showActivity();
   }
+
+  // ── Realtime (the person's own `clawdcursor realtime` run, over realtime-link.ts): the pill is its interface. Windows and macOS:
+  // their pills (banner.ps1, overlay.swift) read MIC / LEVEL / LINES / MENU; Linux's overlay.py does not yet, so there the pill stays the plain one. ──
+  private rtMic = '';     // idle | listening | transcribing | working | dormant
+  private rtLines = '';   // the thread under the pill, as one JSON line
+
+  /** The mic state the pill shows: a mic icon and its words, or blank when idle. The pill is kept up while realtime runs. */
+  realtimeMic(state: string): void {
+    if (!REALTIME_PILL_OS.has(process.platform) || !/^(idle|listening|transcribing|working|dormant)$/.test(state)) return;
+    const first = this.rtMic === '';
+    this.rtMic = state;
+    // The pill is pinned for the whole run, so nothing else ends a request: when realtime is not working any more, the window
+    // that was framed for it is let go (the next act frames its window again).
+    if (state !== 'working' && state !== 'transcribing') this.setWorkingWindow(undefined);
+    if (first) this.pin();
+    else if (!this.child) this.revivePill('mic');   // a pill that is gone while realtime runs: draw it again (the 3-in-60-s cap holds across mic changes)
+    if (!this.paused) send(this.child, `MIC ${state}`);
+  }
+
+  // The pill is realtime's interface: if its process exits while realtime runs (and we did not end it), it is drawn again.
+  // Every self-made end (killChildren, forceHide, unpin, setEnabled(false)) clears this.child first, so the 'exit' handler
+  // sees a child that is no longer current and never gets here. At most 3 in 60 s: a pill that cannot stay up is not respawned in a loop.
+  private respawnTimes: number[] = [];
+  private respawnGaveUp = false;
+  private revivePill(reason: string): void {
+    if (!this.rtMic || !this.pinned || !this.enabled || this.paused || this.child) return;
+    const now = Date.now();
+    this.respawnTimes = this.respawnTimes.filter(t => now - t < 60_000);
+    if (this.respawnTimes.length >= 3) {
+      if (!this.respawnGaveUp) logger.warn('banner.respawn_giveup', { reason });
+      this.respawnGaveUp = true;   // only for the log: a mic change after the 60 s window may try again
+      return;
+    }
+    this.respawnTimes.push(now);
+    logger.info('banner.respawn', { reason });
+    this.show();   // spawnPill sends MIC, LINES and MENU again
+  }
+  /** The microphone level, 0..1, about ten times a second while listening. */
+  realtimeLevel(v: number): void {
+    if (!REALTIME_PILL_OS.has(process.platform) || !this.rtMic || this.paused) return;
+    send(this.child, `LEVEL ${Math.max(0, Math.min(1, Number(v) || 0)).toFixed(2)}`);
+  }
+  /** The thread under the pill: [{t: text, d: dimmed}], at most 3. An empty list clears it. */
+  realtimeLines(lines: { t: string; d?: boolean }[]): void {
+    if (!REALTIME_PILL_OS.has(process.platform) || !this.rtMic) return;
+    this.rtLines = JSON.stringify(lines.slice(-3).map(l => ({ t: cut(String(l.t).replace(/[\r\n]+/g, ' '), 300), d: !!l.d })));
+    if (!this.paused) send(this.child, `LINES ${this.rtLines}`);
+  }
+
+  private rtMenu = '';                 // the right-click menu, as one JSON line
+  private rtMenuIds = new Set<string>();  // the ids the pill may answer with: those of the last menu sent
+  private onChoose: ((id: string) => void) | undefined;
+  /** Told the id of the menu row the person chose on the pill (realtime-link.ts sends it to realtime). Returns the unsubscribe. */
+  onMenuChoice(fn: (id: string) => void): () => void { this.onChoose = fn; return () => { if (this.onChoose === fn) this.onChoose = undefined; }; }
+  /** The pill's right-click menu, from realtime. Anything that is not a well-formed menu is dropped. */
+  realtimeMenu(menu: unknown): boolean {
+    if (!REALTIME_PILL_OS.has(process.platform) || !this.rtMic) return false;
+    const m = sanitizeMenu(menu);
+    if (!m) return false;
+    this.rtMenu = JSON.stringify(m.menu); this.rtMenuIds = m.ids;
+    if (!this.paused) send(this.child, `MENU ${this.rtMenu}`);
+    return true;
+  }
+  /** A row chosen on the pill: only an id of the menu last sent counts. */
+  private menuChoice(id: string): void {
+    if (!MENU_ID.test(id) || !this.rtMenuIds.has(id)) return;
+    if (id === 'stop') this.onStopRequested?.();       // the same as the pill's own Stop, Pause and Resume buttons
+    else if (id === 'pause') holdControl('pill');
+    else if (id === 'resume') releaseHold('pill');
+    else this.onChoose?.(id);
+  }
+  private onListen: (() => void) | undefined;
+  /** Told when the person clicks the pill's play button (only drawn in realtime mode): realtime then listens, as for a tap of the hotkey. */
+  onListenClick(fn: () => void): void { this.onListen = fn; }
+  private onHeld: ((on: boolean) => void) | undefined;
+  /** Told when the user's hold (the pill's Pause) goes on or off, so realtime's menu offers the other one (realtime-link.ts). */
+  onHeldChange(fn: (on: boolean) => void): void { this.onHeld = fn; }
 
   /** Wire the double-click → stop callback (the `clawdcursor stop` flow). */
   configure(opts: { onStopRequested?: () => void }): void {
@@ -756,6 +854,7 @@ class ControlBanner {
     this.publish();
     if (!this.paused && this.userHold === 'held') send(child, 'HELD ON');   // a pill shown again while held offers Resume
     if (!this.paused && this.turnLabel) send(child, 'ORB paused');            // ...and its orb is stopped
+    if (!this.paused && this.rtMic) { send(child, `MIC ${this.rtMic}`); if (this.rtLines) send(child, `LINES ${this.rtLines}`); if (this.rtMenu) send(child, `MENU ${this.rtMenu}`); }   // realtime's state, for a pill drawn again
     const started = Date.now();
     let spoke = false;
     // A write to a pill that already exited is EPIPE on this stream — never an uncaught error.
@@ -771,6 +870,8 @@ class ControlBanner {
           if (forPause === undefined) {
             if (msg === 'BANNER_PAUSE') holdControl('pill');
             else if (msg === 'BANNER_RESUME') releaseHold('pill');
+            else if (msg.startsWith('CHOOSE ')) this.menuChoice(msg.slice(7));
+            else if (msg === 'LISTEN' && this.rtMic) this.onListen?.();
             return;
           }
           if (this.paused?.id !== forPause) return;
@@ -797,7 +898,11 @@ class ControlBanner {
       if (this.child !== child) return;
       this.child = null;
       if (hosted && !spoke && Date.now() - started < HOST_PILL_START_MS) this.builtInPill('the command exited at once');
-      else { this.killOutline(); this.killGlow(); }
+      else {
+        this.killOutline(); this.killGlow();
+        if (Date.now() - started >= PILL_LIVED_MS) { this.respawnTimes = []; this.respawnGaveUp = false; }   // it stayed up: not a pill that cannot start
+        this.revivePill('exit');
+      }
     });
   }
 
@@ -940,7 +1045,51 @@ class ControlBanner {
     this.userHold = null;
     this.turnLabel = null;
     this.hostPillOff = false;
+    this.rtMic = ''; this.rtLines = ''; this.rtMenu = ''; this.rtMenuIds = new Set(); this.onChoose = undefined; this.onHeld = undefined; this.onListen = undefined;
+    this.respawnTimes = []; this.respawnGaveUp = false;
   }
+}
+
+/** A menu row's id: what the pill sends back, and what realtime sends it. */
+const MENU_ID = /^[a-z0-9:._-]{1,80}$/;
+/** The first n code points: a slice(0, n) can end between the halves of an emoji, which the macOS pill's JSON parser rejects. */
+const cut = (s: string, n: number): string => s.length <= n ? s : Array.from(s).slice(0, n).join('');
+const text = (v: unknown, max: number): string | null => typeof v === 'string' ? cut(v.replace(/[\r\n]+/g, ' ').trim(), max) : null;
+type MenuItem = { line: true } | { id: string; label: string; hint?: string; checked?: boolean; disabled?: boolean; fix?: boolean; children?: MenuItem[] };
+
+function menuItems(raw: unknown, ids: Set<string>, max: number, nested: boolean): MenuItem[] | null {
+  if (!Array.isArray(raw) || raw.length > max) return null;
+  const out: MenuItem[] = [];
+  for (const r of raw) {
+    const it = (r ?? {}) as Record<string, unknown>;
+    if (it.line === true) { out.push({ line: true }); continue; }
+    const label = text(it.label, 60);
+    if (typeof it.id !== 'string' || !MENU_ID.test(it.id) || !label) return null;
+    const row: MenuItem = { id: it.id, label };
+    const hint = text(it.hint, 30);
+    if (hint) row.hint = hint;
+    if (it.checked === true) row.checked = true;
+    if (it.disabled === true) row.disabled = true;
+    if (it.fix === true) row.fix = true;
+    if (it.children !== undefined) {
+      if (nested) return null;   // one level only
+      const kids = menuItems(it.children, ids, 20, true);
+      if (!kids) return null;
+      row.children = kids;
+    } else ids.add(it.id);       // a row with children opens in the pill and is never sent back
+    out.push(row);
+  }
+  return out;
+}
+
+/** A menu from realtime, cut to what the pill draws; null when it is not one. `ids` are the rows the pill may answer with. */
+export function sanitizeMenu(menu: unknown): { menu: { title: string; state: string; kind: 'ok' | 'busy' | 'warn'; items: MenuItem[] }; ids: Set<string> } | null {
+  const m = (menu ?? {}) as Record<string, unknown>;
+  const title = text(m.title, 60), state = text(m.state, 60);
+  if (!title || !state || (m.kind !== 'ok' && m.kind !== 'busy' && m.kind !== 'warn')) return null;
+  const ids = new Set<string>();
+  const items = menuItems(m.items, ids, 30, false);
+  return items ? { menu: { title, state, kind: m.kind, items }, ids } : null;
 }
 
 /** Singleton — one banner per process (daemon or stdio MCP server). */

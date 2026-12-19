@@ -1,0 +1,11 @@
+{
+  "name": "clawdcursor-voice-deps",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Pinned install of clawdcursor voice's native packages (see ../setup.ts).",
+  "dependencies": {
+    "decibri": "5.8.0",
+    "sherpa-onnx-node": "2.0.4",
+    "uiohook-napi": "1.5.5"
+  }
+}

@@ -2,8 +2,9 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { AGENT_ADDON, DOCTOR_ADDON, addonPath, addonVersion, doctorSetupStep, ensureAddons, installArgs, installCommandText, npmCli, type AddonDeps } from '../surface/addons';
+import { AGENT_ADDON, DOCTOR_ADDON, addonEnv, addonPath, addonVersion, doctorSetupStep, load, ensureAddons, ensureVoiceAddon, runVoiceCommand, voiceUnsupportedReason, installArgs, installCommandText, npmCli, type AddonDeps } from '../surface/addons';
 import { VERSION } from '../version';
+import { unsupportedReason } from '../../packages/clawdcursor-agent/src/voice/setup';
 
 let dataDir: string;
 beforeEach(() => { dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawdcursor-addons-')); });
@@ -133,18 +134,47 @@ describe('doctor\'s setup step', () => {
     expect(m.asked).toEqual([]);
   });
 
-  it('when the test agent is already set up: one line, no question', async () => {
+  it('when the test agent is already set up: one line, then only the realtime offer (a no downloads nothing)', async () => {
     fs.writeFileSync(path.join(dataDir, 'agent.json'), '{}');
+    const m = deps({ isTTY: true, answer: false });
+    expect(await doctorSetupStep(false, m.d)).toBe(0);
+    expect(m.asked).toHaveLength(1);
+    expect(m.asked[0]).toMatch(/realtime agent and model/);
+    expect(m.asked[0]).toContain(`${DOCTOR_ADDON}@${VERSION}`);
+    expect(m.text()).toMatch(/doctor --setup/);
+    expect(m.npmCalls).toEqual([]);
+  });
+
+  it('plain doctor in a terminal runs the realtime step (agent and model) when the add-ons are there: no extra question', async () => {
+    fs.writeFileSync(path.join(dataDir, 'agent.json'), '{}');
+    const marker = path.join(dataDir, 'ran.txt');
+    const stub = `module.exports = { runTask() {}, runSetup() { require('fs').writeFileSync(${JSON.stringify(marker)}, 'setup'); return 5; }, runRealtimeSetup() { require('fs').writeFileSync(${JSON.stringify(marker)}, 'realtime'); return 0; } };`;
+    for (const pkg of [AGENT_ADDON, DOCTOR_ADDON]) { plant(pkg, VERSION); fs.writeFileSync(path.join(dataDir, 'addons', 'node_modules', pkg, 'dist', 'index.js'), stub); }
     const m = deps({ isTTY: true });
     expect(await doctorSetupStep(false, m.d)).toBe(0);
     expect(m.asked).toEqual([]);
-    expect(m.text()).toMatch(/doctor --setup/);
+    expect(fs.readFileSync(marker, 'utf8')).toBe('realtime');
+  });
+
+  it('declining the test agent still offers the realtime step', async () => {
+    const m = deps({ isTTY: true, answer: false });
+    await doctorSetupStep(false, m.d);
+    expect(m.asked).toHaveLength(2);
+    expect(m.asked[1]).toMatch(/realtime agent and model/);
+  });
+
+  it('with no terminal the realtime step is never offered', async () => {
+    fs.writeFileSync(path.join(dataDir, 'agent.json'), '{}');
+    const m = deps({ isTTY: false });
+    expect(await doctorSetupStep(false, m.d)).toBe(0);
+    expect(m.asked).toEqual([]);
+    expect(m.lines).toEqual([]);
   });
 
   it('offers setup and names both downloads; a no downloads nothing', async () => {
     const m = deps({ isTTY: true, answer: false });
     expect(await doctorSetupStep(false, m.d)).toBe(0);
-    expect(m.asked).toHaveLength(1);
+    expect(m.asked).toHaveLength(2);
     expect(m.asked[0]).toMatch(/Set up the test agent \(clawdcursor task\)\?/);
     expect(m.asked[0]).toContain(`${DOCTOR_ADDON}@${VERSION}`);
     expect(m.asked[0]).toContain(`${AGENT_ADDON}@${VERSION}`);
@@ -164,5 +194,81 @@ describe('doctor\'s setup step', () => {
     expect(await doctorSetupStep(true, m.d)).toBe(1);
     expect(m.npmCalls).toEqual([]);
     expect(m.text()).toContain(installCommandText([DOCTOR_ADDON, AGENT_ADDON], VERSION, dataDir));
+  });
+});
+
+describe('realtime installs without asking in a terminal', () => {
+  it('a terminal: the add-on is installed with no question, and it says once that Ctrl+C cancels', async () => {
+    const m = deps({ isTTY: true });
+    const r = await ensureVoiceAddon({}, m.d);
+    expect(r).toEqual({ ready: 'ready', yes: true, announced: true });
+    expect(m.asked).toEqual([]);
+    expect(m.npmCalls).toHaveLength(1);
+    expect(m.lines.filter(l => /Ctrl\+C cancels/.test(l))).toHaveLength(1);
+  });
+  it('already installed: nothing said, nothing run, and the speech setup is still told yes in a terminal', async () => {
+    plant(AGENT_ADDON, VERSION);
+    const m = deps({ isTTY: true });
+    expect(await ensureVoiceAddon({}, m.d)).toEqual({ ready: 'ready', yes: true, announced: false });
+    expect(m.lines).toEqual([]);
+    expect(m.npmCalls).toEqual([]);
+  });
+  it('no terminal and no --yes: nothing is downloaded, the command is printed, exit 1 (as before)', async () => {
+    const m = deps({ isTTY: false });
+    const r = await ensureVoiceAddon({}, m.d);
+    expect(r).toMatchObject({ ready: 1, yes: false, announced: false });
+    expect(m.npmCalls).toEqual([]);
+    expect(m.text()).toContain(installCommandText([AGENT_ADDON], VERSION, dataDir));
+    expect(m.text()).not.toMatch(/Ctrl\+C/);
+  });
+  it('no terminal, with --yes: installed, as before', async () => {
+    const m = deps({ isTTY: false });
+    expect(await ensureVoiceAddon({ yes: true }, m.d)).toMatchObject({ ready: 'ready', yes: true });
+    expect(m.npmCalls).toHaveLength(1);
+  });
+  it('the other commands still ask: task in a terminal with no answer installs nothing', async () => {
+    const m = deps({ isTTY: true, answer: false });
+    expect(await ensureAddons([AGENT_ADDON], '`clawdcursor task`', { deps: m.d })).toBe(1);
+    expect(m.asked).toHaveLength(1);
+    expect(m.npmCalls).toEqual([]);
+  });
+});
+
+describe('the add-on that is loaded is the one built with this core', () => {
+  it('a source checkout loads its own packages/, never npm\'s copy of the same version', () => {
+    const root = path.join(dataDir, 'checkout');
+    plant(AGENT_ADDON, VERSION, path.join(root, 'packages'));
+    expect(addonEnv({}, root)).toEqual({});                       // no .git: an npm install
+    fs.mkdirSync(path.join(root, '.git'));
+    expect(addonEnv({}, root).CLAWDCURSOR_ADDONS_DIR).toBe(path.join(root, 'packages'));
+    expect(addonEnv({ CLAWDCURSOR_ADDONS_DIR: '/x' }, root).CLAWDCURSOR_ADDONS_DIR).toBe('/x');   // set by hand: kept
+  });
+
+  it('an add-on without the function the command calls is a clear message, not a crash', () => {
+    plant(AGENT_ADDON, VERSION);                                  // exports {}: an older build with the same version
+    const lines: string[] = [];
+    const d = { env: {}, dataDir, out: (l: string) => lines.push(l) };
+    expect(load<{ runVoice(): void }>(AGENT_ADDON, 'runVoice', '`clawdcursor realtime`', d)).toBeNull();
+    expect(lines.join('\n')).toContain('has no runVoice, which `clawdcursor realtime` needs');
+    expect(lines.join('\n')).toContain(`Delete ${path.join(dataDir, 'addons')}`);
+
+    const ws = path.join(dataDir, 'packages');
+    plant(AGENT_ADDON, VERSION, ws);
+    fs.writeFileSync(path.join(ws, AGENT_ADDON, 'dist', 'index.js'), 'module.exports = { runVoice() {} };');
+    expect(load<{ runVoice(): void }>(AGENT_ADDON, 'runVoice', '`clawdcursor realtime`', { ...d, env: { CLAWDCURSOR_ADDONS_DIR: ws } })).not.toBeNull();
+  });
+});
+
+describe('realtime on a machine it cannot run on', () => {
+  it('says so before anything is downloaded (macOS Intel), with the add-on\'s own message', async () => {
+    const m = deps({ isTTY: true });
+    expect(await runVoiceCommand({}, { ...m.d, platform: 'darwin', arch: 'x64' })).toBe(1);
+    expect(m.npmCalls).toEqual([]);
+    expect(m.asked).toEqual([]);
+    expect(m.lines).toEqual([unsupportedReason('darwin', 'x64')]);
+    expect(m.text()).toMatch(/no microphone build for darwin-x64/);
+  });
+  it('the core check agrees with the add-on\'s for every platform it knows', () => {
+    for (const p of ['win32', 'darwin', 'linux', 'freebsd']) for (const a of ['x64', 'arm64', 'ia32']) expect(voiceUnsupportedReason(p, a)).toBe(unsupportedReason(p, a));
   });
 });

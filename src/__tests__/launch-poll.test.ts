@@ -11,6 +11,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   waitForLaunchedWindow,
   buildAppPredicate,
+  windowSignature,
 } from '../platform/launch-poll';
 import { appIdentity, ownsWindow, pathInPackageFamily } from '../platform/app-identity';
 import type { WindowInfo } from '../platform/types';
@@ -395,5 +396,81 @@ describe('waitForLaunchedWindow', () => {
     expect(result).toBeNull();
     expect(list.mock.calls.length).toBeLessThanOrEqual(5);
     expect(list.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('waitForLaunchedWindow with waitForChange — the platform waits, this side does not poll', () => {
+  const isNotepad = (x: WindowInfo) => x.processName === 'notepad';
+
+  it('returns the window the wait hands back, without sleeping or reading the list itself', async () => {
+    const listWindows = vi.fn(async () => []);
+    const waitForChange = vi.fn(async () => [w({ processId: 9, processName: 'notepad', title: 'Untitled' })]);
+    const win = await waitForLaunchedWindow([], listWindows, isNotepad, { waitForChange, timeoutMs: 4000 });
+    expect(win?.processId).toBe(9);
+    expect(listWindows).not.toHaveBeenCalled();
+    expect(waitForChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes what it has already seen, so an unrelated new window does not wake it again', async () => {
+    const before = [w({ processId: 1, processName: 'explorer', title: 'Files' })];
+    const toast = w({ processId: 5, processName: 'toast', title: 'New mail' });
+    const seenArgs: string[][] = [];
+    const replies = [[...before, toast], [...before, toast, w({ processId: 9, processName: 'notepad', title: 'Untitled' })]];
+    const waitForChange = vi.fn(async (known: readonly string[]) => { seenArgs.push([...known]); return replies.shift()!; });
+    const win = await waitForLaunchedWindow(before, async () => [], isNotepad, { waitForChange, timeoutMs: 4000 });
+    expect(win?.processId).toBe(9);
+    expect(waitForChange).toHaveBeenCalledTimes(2);
+    expect(seenArgs[0]).toEqual([windowSignature(before[0])]);
+    expect(seenArgs[1]).toContain(windowSignature(toast));
+  });
+
+  it('a minimized already-open instance is returned at the end, as with polling', async () => {
+    const before = [w({ processId: 7, processName: 'notepad', title: 'old', isMinimized: true })];
+    const win = await waitForLaunchedWindow(before, async () => [], isNotepad, {
+      waitForChange: async () => before.map(b => ({ ...b, isMinimized: false })), timeoutMs: 300,
+    });
+    expect(win?.processId).toBe(7);
+  });
+
+  it('a wait that fails does not spin: the loop pauses between tries', async () => {
+    const waitForChange = vi.fn(async () => { throw new Error('bridge down'); });
+    const t0 = Date.now();
+    const win = await waitForLaunchedWindow([], async () => [], isNotepad, { waitForChange, timeoutMs: 400, intervalMs: 100 });
+    expect(win).toBeNull();
+    expect(waitForChange.mock.calls.length).toBeLessThan(8);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(350);
+  });
+});
+
+describe('waitForLaunchedWindow with acceptTitleChange — a URL given to a browser that is already open', () => {
+  const isChrome = (x: WindowInfo) => x.processName === 'chrome';
+  const open = w({ processId: 200, processName: 'chrome', title: 'Gmail - Google Chrome', handle: 200 });
+  const shown = { ...open, title: 'Example Domain - Google Chrome' };
+
+  it('returns the existing window as soon as its title changes', async () => {
+    const waitForChange = vi.fn(async () => [shown]);
+    const win = await waitForLaunchedWindow([open], async () => [], isChrome, { waitForChange, timeoutMs: 4000, acceptTitleChange: true });
+    expect(win?.title).toBe('Example Domain - Google Chrome');
+    expect(waitForChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('a new window still wins over a title change', async () => {
+    const fresh = w({ processId: 201, processName: 'chrome', title: 'New Tab', handle: 201 });
+    const win = await waitForLaunchedWindow([open], async () => [], isChrome, { waitForChange: async () => [shown, fresh], timeoutMs: 4000, acceptTitleChange: true });
+    expect(win?.handle).toBe(201);
+  });
+
+  it('a title change of another app, or of a minimized window, is not the launch', async () => {
+    const other = w({ processId: 5, processName: 'notepad', title: 'a', handle: 5 });
+    const before = [open, other];
+    const win = await waitForLaunchedWindow(before, async () => [], isChrome, {
+      waitForChange: async () => [{ ...open, isMinimized: true, title: 'x' }, { ...other, title: 'b' }], timeoutMs: 200, intervalMs: 50, acceptTitleChange: true,
+    });
+    expect(win).toBeNull();
+  });
+
+  it('without the option a title change alone is not an arrival (timeout, as before)', async () => {
+    const win = await waitForLaunchedWindow([open], async () => [], isChrome, { waitForChange: async () => [shown], timeoutMs: 200, intervalMs: 50 });
+    expect(win?.handle).toBe(200); // only the end-of-budget "best existing match"
   });
 });

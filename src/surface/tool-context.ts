@@ -21,15 +21,18 @@ function mouseScaleFor(
 }
 
 export async function createToolContext(opts: { disableVision: boolean }): Promise<ToolContext> {
-  const { NativeDesktop } = await import('../platform/native-desktop');
+  // The PowerShell bridge takes ~3 s to boot cold: start it FIRST, so it boots while the heavy modules below load (it
+  // used to start after them, in ensureInitialized, on the first tool call's clock). A failed warm-up shows on the first real call.
   const { AccessibilityBridge } = await import('../platform/accessibility');
+  const a11y = new AccessibilityBridge();
+  try { void Promise.resolve(a11y.warmup()).catch(() => undefined); } catch { /* warm-up only */ }
+  const { NativeDesktop } = await import('../platform/native-desktop');
   const { CDPDriver } = await import('../platform/cdp-driver');
   const { DEFAULT_CONFIG } = await import('../types');
   const { DEFAULT_CDP_PORT } = await import('../platform/browser-config');
   const { getPlatform } = await import('../platform');
 
   const desktop = new NativeDesktop({ ...DEFAULT_CONFIG });
-  const a11y = new AccessibilityBridge();
   const cdp = new CDPDriver(DEFAULT_CDP_PORT);
   // Session-scoped el_NN UIMap cache. Without this, compile_ui / find_* and
   // the {element_id, snapshot_id} ref path fail with "no UIMap holder on this

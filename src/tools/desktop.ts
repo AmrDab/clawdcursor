@@ -13,6 +13,7 @@ import { setLastFrame, getLastFrame, mapImagePoint, mapImageLength, llmScale, LL
 import { pickDisplay, displayNote } from '../platform/display-target';
 import type { Display } from '../platform/types';
 import { lastCaptureUnchecked } from '../platform/native-helper';
+import { prefetchShotWindows } from './screen-guard';
 
 /** The fence's mask needs window bounds and the capture in one unit (pixelsPerPoint). */
 function fenceBoundsScale(ctx: ToolContext): number {
@@ -156,6 +157,7 @@ export function getDesktopTools(): ToolDefinition[] {
             image: await fenceImage(shot.buffer, 'image/png', { originX: o.x, originY: o.y, scale: shot.scaleFactor, boundsScale: fenceBoundsScale(ctx) }),
           };
         }
+        prefetchShotWindows(ctx);   // the post-call window reads (noteScreenshot) overlap the capture instead of following it
         const frame = await ctx.desktop.captureForLLM(edge);
         setLastFrame(null);
         const image = await fenceImage(frame.buffer, 'image/jpeg', { originX: 0, originY: 0, scale: frame.scaleFactor, boundsScale: fenceBoundsScale(ctx) });

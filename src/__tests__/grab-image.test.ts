@@ -66,6 +66,39 @@ describe('sharpFromGrab', () => {
   });
 });
 
+describe('sharpFromGrab — the opaque fast path (libvips does the swap) gives the pixels of the JS path', () => {
+  // A noisy 96x64 BGRA frame with alpha 255 everywhere: what a Windows grab is.
+  const frame = () => {
+    const w = 96, h = 64, data = Buffer.alloc(w * h * 4);
+    let seed = 12345;
+    for (let i = 0; i < data.length; i += 4) {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      data[i] = seed & 255; data[i + 1] = (seed >> 8) & 255; data[i + 2] = (seed >> 16) & 255; data[i + 3] = 255;
+    }
+    return { data, width: w, height: h, channels: 4, colorMode: 0 };
+  };
+  const viaJs = (img: ReturnType<typeof frame>) => {
+    const raw = normalizeGrab(img);
+    return sharp(raw.data, { raw: { width: raw.width, height: raw.height, channels: raw.channels } });
+  };
+
+  it('full size, resized and cropped: identical pixels', async () => {
+    for (const shape of [(p: ReturnType<typeof sharp>) => p, (p: ReturnType<typeof sharp>) => p.resize(32, 24, { fit: 'fill', kernel: 'lanczos3' }),
+      (p: ReturnType<typeof sharp>) => p.extract({ left: 10, top: 8, width: 50, height: 30 })]) {
+      const fast = await shape(sharpFromGrab(frame())).raw().toBuffer();
+      const slow = await shape(viaJs(frame())).removeAlpha().raw().toBuffer();
+      expect(fast.equals(slow)).toBe(true);
+    }
+  });
+
+  it('does not modify the grab buffer', () => {
+    const img = frame();
+    const before = Buffer.from(img.data);
+    sharpFromGrab(img);
+    expect(img.data.equals(before)).toBe(true);
+  });
+});
+
 describe('clampRegion — the region intersected with the screen, never shifted', () => {
   it('a region inside the screen is unchanged', () => {
     expect(clampRegion({ x: 10, y: 20, width: 100, height: 50 }, 1920, 1080)).toEqual({ left: 10, top: 20, width: 100, height: 50 });

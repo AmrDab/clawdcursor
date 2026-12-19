@@ -1,16 +1,17 @@
 /**
- * CDP ownership-by-port + attached-mode tab discipline (root-cause fix 2026-06-11).
+ * CDP ownership + attached-mode tab discipline (root-cause fix 2026-06-11).
  *
  * Incident: the dedicated agent instance and the user's browser shared port
  * 9223 — the driver couldn't tell whose browser it attached to, and in
  * attached mode it drove the user's most-recently-active tab (their playing
  * music tab got navigated away). The contract pinned here:
  *
- *   1. ensureConnected attaches on AGENT_CDP_PORT first → 'dedicated'.
+ *   1. ensureConnected attaches to the agent's own browser first → 'dedicated'.
+ *      Its own = the browser running on the agent's profile, proved by what
+ *      that browser wrote there; a port number never makes a browser its own.
  *   2. Falls back to the user port (constructor port) → 'attached'.
  *   3. In 'attached' mode, navigate() claims ONE new agent tab and drives it —
  *      the user's tabs are never navigated. Mechanical, not prompt-dependent.
- *   4. connect() encodes ownership from the port it connected to.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
@@ -19,6 +20,10 @@ const state = {
   livePorts: new Set<number>(),
   // Ports where something answers HTTP, but not as Chromium's DevTools (#378).
   otherHttpPorts: new Set<number>(),
+  // port -> the /devtools/browser/<id> path the browser there reports
+  ids: new Map<number, string>(),
+  // every endpoint an attach was attempted on
+  attached: [] as string[],
   userPage: null as any,
   newPages: [] as any[],
   cdpCalls: [] as string[],
@@ -63,6 +68,7 @@ vi.mock('playwright-core', () => ({
   chromium: {
     connectOverCDP: vi.fn(async (endpoint: string) => {
       const port = Number(new URL(endpoint).port);
+      state.attached.push(endpoint);
       if (!state.livePorts.has(port)) throw new Error(`ECONNREFUSED ${port}`);
       return {
         contexts: () => [{
@@ -83,7 +89,8 @@ vi.mock('playwright-core', () => ({
 }));
 
 import { CDPDriver, agentBrowserArgs } from '../platform/cdp-driver';
-import { AGENT_CDP_PORT, DEFAULT_CDP_PORT } from '../platform/browser-config';
+import { DEFAULT_CDP_PORT } from '../platform/browser-config';
+import { __setAgentProfileDirForTests } from '../platform/agent-browser-proof';
 import { __setControlDirForTests, __setIdleReaderForTests, stopControl } from '../core/control';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -92,17 +99,38 @@ import * as path from 'path';
 // /json/version, as the ports in `state` would answer it: no test touches a real port.
 const fetchStub = vi.fn(async (url: string) => {
   const port = Number(new URL(url).port);
-  if (state.livePorts.has(port)) return { ok: true, json: async () => ({ webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/x` }) };
+  if (state.livePorts.has(port)) return { ok: true, json: async () => ({ webSocketDebuggerUrl: `ws://127.0.0.1:${port}${state.ids.get(port) ?? '/devtools/browser/another-program'}` }) };
   if (state.otherHttpPorts.has(port)) return { ok: true, json: async () => ({}) };
   throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
 });
 
-afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+/** The port the agent's own browser used to be looked for on. Nothing is the agent's for listening there. */
+const OLD_AGENT_PORT = 9333;
+const OWN_ID = '/devtools/browser/7c0e5b1a-2222-4333-8444-555566667777';
+let profile = '';
+/** The agent's own browser is up: it listens on a port it picked, and its profile says so. */
+function agentBrowserUp(port = 41555): number {
+  state.livePorts.add(port);
+  state.ids.set(port, OWN_ID);
+  fs.writeFileSync(path.join(profile, 'DevToolsActivePort'), `${port}\n${OWN_ID}`);
+  return port;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals(); vi.useRealTimers(); vi.unstubAllEnvs();
+  __setAgentProfileDirForTests(null);
+  fs.rmSync(profile, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   vi.stubGlobal('fetch', fetchStub);
+  fetchStub.mockClear();
+  profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cdp-own-'));
+  __setAgentProfileDirForTests(profile);
   state.otherHttpPorts.clear();
   state.livePorts.clear();
+  state.ids.clear();
+  state.attached.length = 0;
   state.userPage = fakePage('https://www.youtube.com/watch?v=music');
   state.newPages.length = 0;
   state.raises.length = 0;
@@ -110,16 +138,55 @@ beforeEach(() => {
   state.pause = null;
 });
 
-describe('CDPDriver — ownership is encoded in the port', () => {
-  it('agent port and user port are actually different', () => {
-    expect(AGENT_CDP_PORT).not.toBe(DEFAULT_CDP_PORT);
-  });
-
-  it('ensureConnected prefers the agent port → mode "dedicated"', async () => {
-    state.livePorts.add(AGENT_CDP_PORT);
+describe('CDPDriver — the agent\'s own browser is the one it can prove', () => {
+  it('ensureConnected prefers the agent\'s own browser → mode "dedicated", on that browser\'s own socket', async () => {
+    const port = agentBrowserUp();
     state.livePorts.add(DEFAULT_CDP_PORT);   // user browser also on the wire
     const d = new CDPDriver();
     expect(await d.ensureConnected()).toBe(true);
+    expect(d.getConnectionMode()).toBe('dedicated');
+    expect(state.attached).toEqual([`ws://127.0.0.1:${port}${OWN_ID}`]);
+  });
+
+  it('another program listening on a port is never taken for the agent\'s browser: no attach, no request', async () => {
+    state.livePorts.add(OLD_AGENT_PORT);
+    const d = new CDPDriver();
+    expect(await d.attachOwn()).toBe(false);
+    expect(await d.connectOwn()).toBe(false);
+    vi.useFakeTimers();
+    const ok = d.ensureConnected();           // attach-only: waits on the user's port, then gives up
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(await ok).toBe(false);
+    expect(d.getConnectionMode()).toBe('unknown');
+    expect(state.attached.some(e => e.includes(`:${OLD_AGENT_PORT}`))).toBe(false);
+    expect(fetchStub.mock.calls.some(c => String(c[0]).includes(`:${OLD_AGENT_PORT}`))).toBe(false);
+  });
+
+  it('a profile file left by a browser that has exited, its port now another program\'s: refused, nothing attached', async () => {
+    const port = agentBrowserUp();
+    state.ids.set(port, '/devtools/browser/11111111-aaaa-4bbb-8ccc-222222222222');   // what listens there now is not ours
+    const d = new CDPDriver();
+    expect(await d.attachOwn()).toBe(false);
+    expect(d.getConnectionMode()).toBe('unknown');
+    expect(state.attached).toEqual([]);
+  });
+
+  it('a port the model names is attached as someone else\'s browser, whatever the number', async () => {
+    state.livePorts.add(OLD_AGENT_PORT);
+    const d = new CDPDriver();
+    expect(await d.connect(OLD_AGENT_PORT)).toBe(true);
+    expect(d.getConnectionMode()).toBe('attached');
+  });
+
+  it('under the test fence no port may be attached; the agent\'s own browser still may', async () => {
+    vi.stubEnv('CLAWD_FENCE_PIDS', '1');
+    state.livePorts.add(DEFAULT_CDP_PORT);
+    const d = new CDPDriver();
+    expect(await d.connect()).toBe(false);
+    expect(d.getConnectError()).toMatch(/closed to clawdcursor by the test fence/);
+    expect(state.attached).toEqual([]);
+    agentBrowserUp();
+    expect(await d.ensureConnected({ launch: true, exePaths: [process.execPath] })).toBe(true);
     expect(d.getConnectionMode()).toBe('dedicated');
   });
 
@@ -226,7 +293,7 @@ describe('CDPDriver — attached mode never navigates the user\'s tab', () => {
   });
 
   it('dedicated mode navigates its own page directly (no extra tab)', async () => {
-    state.livePorts.add(AGENT_CDP_PORT);
+    agentBrowserUp();
     state.userPage = fakePage('about:blank');   // fresh dedicated instance
     const d = new CDPDriver();
     await d.ensureConnected();
@@ -239,14 +306,14 @@ describe('CDPDriver — attached mode never navigates the user\'s tab', () => {
 
 describe('navigate raises the browser window; connecting stays quiet (#277)', () => {
   it('connect alone raises nothing', async () => {
-    state.livePorts.add(AGENT_CDP_PORT);
+    agentBrowserUp();
     const d = new CDPDriver();
     expect(await d.ensureConnected()).toBe(true);
     expect(state.raises).toEqual([]);
   });
 
   it('navigate selects the tab, then focuses the window of the CONNECTED browser by pid', async () => {
-    state.livePorts.add(AGENT_CDP_PORT);
+    agentBrowserUp();
     const d = new CDPDriver();
     await d.ensureConnected();
     expect((await d.navigate('https://example.com')).success).toBe(true);
@@ -254,7 +321,7 @@ describe('navigate raises the browser window; connecting stays quiet (#277)', ()
   });
 
   it('a pause that came up while the page loaded is never raised over — its reply box has the keyboard', async () => {
-    state.livePorts.add(AGENT_CDP_PORT);
+    agentBrowserUp();
     const d = new CDPDriver();
     await d.ensureConnected();
     state.pause = { message: 'Sign in' };
@@ -275,7 +342,7 @@ describe('navigate raises the browser window; connecting stays quiet (#277)', ()
       fs.rmSync(ctlDir, { recursive: true, force: true });
     });
     const navigated = async (duringLoad?: () => void) => {
-      state.livePorts.add(AGENT_CDP_PORT);
+      agentBrowserUp();
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
         const d = new CDPDriver();
@@ -311,7 +378,7 @@ describe('navigate raises the browser window; connecting stays quiet (#277)', ()
   });
 
   it('a failed raise never fails the navigation', async () => {
-    state.livePorts.add(AGENT_CDP_PORT);
+    agentBrowserUp();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const d = new CDPDriver();
@@ -332,7 +399,8 @@ describe('agent-owned browser launch flags', () => {
   it('Linux: the agent browser exposes its page to AT-SPI (--force-renderer-accessibility)', () => {
     const args = agentBrowserArgs('/home/u/.clawdcursor/cdp-profile', 'linux');
     expect(args).toContain('--force-renderer-accessibility');
-    expect(args).toContain(`--remote-debugging-port=${AGENT_CDP_PORT}`);
+    expect(args).toContain('--remote-debugging-port=0');   // a free port the browser picks
+    expect(agentBrowserArgs('p', 'linux', 5555)).toContain('--remote-debugging-port=5555');   // one the server's starter named
     expect(args).toContain('--user-data-dir=/home/u/.clawdcursor/cdp-profile');
     expect(args[args.length - 1]).toBe('about:blank');
   });
@@ -348,7 +416,7 @@ describe('agent-owned browser launch flags', () => {
 
 describe('getBrowserPid (#235)', () => {
   it("reports the browser process's pid from SystemInfo.getProcessInfo, once per connection", async () => {
-    state.livePorts.add(AGENT_CDP_PORT);
+    agentBrowserUp();
     state.cdpCalls.length = 0;
     const d = new CDPDriver();
     expect(await d.getBrowserPid()).toBeNull();            // not connected yet

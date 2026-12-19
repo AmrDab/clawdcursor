@@ -38,6 +38,7 @@ import { classifyResult, renderResultLine, isJsonText, isActingAction, isUnverif
 import { quoteScreenText } from '../core/untrusted-screen-content';
 import { refusalBefore, afterCall, forgetScreenIfActed, guardedCall } from '../tools/call-guards';
 import { OPAQUE_MARK } from '../tools/blind-hints';
+import { BATCH_MAX_STEPS } from '../core/stated-limits';
 import { bareStepName } from '../tools/batch';
 
 // ── Typed SDK boundary (#115) ────────────────────────────────────────────────
@@ -173,7 +174,7 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
         ? 'TO SEE: (1) accessibility read_tree lists the window\'s elements by name; ' +
           '(2) system copy_all_text gives the exact text of a page (find returns only the lines with one value); ' +
           '(3) system ocr reads the screen when read_tree is empty. ' +
-          'TO ACT: (1) accessibility invoke with name clicks an element, set_value types into a field; ' +
+          'TO ACT: (1) accessibility invoke with name clicks an element, set_value types into a field (give the name in full: an act never lands on a partial match, it lists the exact names instead); ' +
           '(2) if the name is not found, accessibility smart_click with target = the visible label; ' +
           '(3) only for a target with no name and no text: computer screenshot, then computer click with x,y from that image. '
         : 'To minimize tokens, follow the cost-class prefix on each tool — ' +
@@ -186,8 +187,9 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
       // The OS is read once, here, when the server starts: the agent knows from its first message which keys to send.
       osKeysGuide() +
       'A surface with no names and no text (a drawing canvas, whiteboard, CAD viewport or map; read_tree says "Opaque area") ' +
-      'is where a screenshot is the right tool, inside that area only: plan every stroke from one screenshot, send them in ONE batch ' +
+      'is where a screenshot is the right tool, inside that area only: plan every stroke from one screenshot, send them in ONE batch (at most ' + BATCH_MAX_STEPS + ' steps; a bigger drawing, one batch per part) ' +
       '(click with path, drag_path), then check with ONE screenshot_region of only the changed area, max_edge 512. ' +
+      'A shape just drawn may stay selected with handles at its ends, and a drag that starts on one moves it instead of drawing: start each new stroke away from the last shape\'s ends (for clock hands, draw from the tip to the center). ' +
       'The toolbars, fields and dialogs around it are still pressed by name (invoke) or by visible label (smart_click), not by pixel. ' +
       `Roadblocks only the user can clear (sign-in, 2FA, CAPTCHA, a step that needs their confirmation): call ${pauseTool} with a message — ` +
       'ask for that ONE step only ("Sign in to Glama") and do everything before and after it yourself; for a sign-in, code or CAPTCHA, done_when ' +

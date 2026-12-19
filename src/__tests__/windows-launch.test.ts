@@ -34,6 +34,11 @@ const h = vi.hoisted(() => ({
   fast: null as null | (() => Promise<unknown>),
   /** Exit status of a spawned PowerShell (Start-Process): 0 = started. */
   spawnExit: 0,
+  /** What the bridge's activate-app answers; null = a bridge without the command. */
+  activate: null as null | ((c: Record<string, unknown>) => Promise<unknown>),
+  activated: false,
+  /** What the bridge's find-processes answers; null = a bridge without the command. */
+  findProcesses: null as null | ((c: Record<string, unknown>) => Promise<unknown>),
 }));
 vi.mock('../platform/ps-runner', () => ({
   psRunner: {
@@ -43,6 +48,8 @@ vi.mock('../platform/ps-runner', () => ({
         return Promise.resolve({ paths: Object.fromEntries((c.pids as number[]).map(p => [String(p), h.paths[String(p)] ?? ''])) });
       }
       if (c.cmd === 'list-windows' && h.fast) return h.fast();
+      if (c.cmd === 'activate-app' && h.activate) return h.activate(c);
+      if (c.cmd === 'find-processes' && h.findProcesses) return h.findProcesses(c);
       return Promise.resolve(null);
     },
     start: vi.fn(), stop: vi.fn(),
@@ -99,7 +106,7 @@ async function settle<T>(p: Promise<T>): Promise<T> {
 }
 
 beforeEach(() => {
-  spawns.length = 0; h.bridge.length = 0; h.paths = {}; h.installed = null; h.procs = []; h.fast = null; h.spawnExit = 0;
+  spawns.length = 0; h.bridge.length = 0; h.paths = {}; h.installed = null; h.procs = []; h.fast = null; h.spawnExit = 0; h.activate = null; h.activated = false; h.findProcesses = null;
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'clawd-sysroot-'));
   const exe = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   fs.mkdirSync(path.dirname(exe), { recursive: true }); fs.writeFileSync(exe, '');
@@ -117,7 +124,8 @@ afterEach(() => {
   __setSystemRootForTests(undefined); fs.rmSync(root, { recursive: true, force: true });
 });
 
-const focusedPids = () => focus.mock.calls.map(c => (c[0] as { processId?: number }).processId);
+// A launch focuses the window by its handle (the test windows' handle is their pid), never by pid + title: two windows of one process can share a title.
+const focusedPids = () => focus.mock.calls.map(c => { const q = c[0] as { processId?: number; handle?: number }; return q.processId ?? q.handle; });
 
 describe('open_app on Windows — a running window is the app only by identity', () => {
   it('Calculator is LAUNCHED, not "found" in a mail window whose title contains "App"', async () => {
@@ -566,5 +574,138 @@ describe('File Explorer on Windows — a folder window, and the desktop shell th
     bridge(DESKTOP);
     const res = await settle(adapter.launchApp('msedge.exe', { searchTerm: 'Edge', processNames: ['msedge'] }));
     expect(res).toEqual({ pid: 6001, processName: 'msedge', alreadyRunning: true });
+  });
+});
+
+describe('open_app of a packaged app — IApplicationActivationManager first, explorer as the fallback', () => {
+  const ID = CALC_ALIAS.uwpAppId;
+  const activations = () => h.bridge.filter(c => c.cmd === 'activate-app');
+  const shown = (pid: number) => {   // the app's window exists once it was activated or spawned
+    vi.spyOn(adapter, 'listWindows').mockImplementation(async () => (h.activated || spawns.length ? [...DESKTOP, CALC] : DESKTOP));
+    return pid;
+  };
+
+  it('activation answers with the pid: nothing is spawned, and the window is found', async () => {
+    h.activate = async () => { h.activated = true; return { success: true, pid: 400 }; };
+    shown(400);
+    const res = await settle(adapter.launchApp('Calculator', CALC_ALIAS));
+    expect(activations()).toEqual([{ cmd: 'activate-app', appId: ID }]);
+    expect(spawns).toHaveLength(0);
+    expect(res).toMatchObject({ pid: 400, title: 'Calculator' });
+  });
+
+  it('an activation that fails falls back to explorer shell:AppsFolder', async () => {
+    h.activate = async () => ({ success: false, hr: -2147024809 });
+    shown(400);
+    const res = await settle(adapter.launchApp('Calculator', CALC_ALIAS));
+    expect(spawns.map(s => s.args.join(' '))).toEqual([`shell:AppsFolder\\${ID}`]);
+    expect(res).toMatchObject({ pid: 400 });
+  });
+
+  it('a bridge without the command (or one that throws) falls back to explorer too', async () => {
+    h.activate = async () => { throw new Error('Unknown command'); };
+    shown(400);
+    await settle(adapter.launchApp('Calculator', CALC_ALIAS));
+    expect(spawns).toHaveLength(1);
+  });
+
+  it('an app id that is not a packaged app id is refused before anything is asked or started', async () => {
+    h.activate = async () => ({ success: true, pid: 1 });
+    desktop(DESKTOP);
+    await expect(adapter.launchApp('Calculator', { uwpAppId: 'Microsoft.Calc!App; calc.exe' })).rejects.toThrow(/illegal uwpAppId/);
+    expect(activations()).toHaveLength(0);
+    expect(spawns).toHaveLength(0);
+  });
+
+  it('a launched window that is already in front is not focused again; one that is not, is', async () => {
+    h.activate = async () => { h.activated = true; return { success: true, pid: 400 }; };
+    shown(400);
+    vi.spyOn(adapter, 'getActiveWindow').mockResolvedValue({ ...CALC } as never);
+    await settle(adapter.launchApp('Calculator', CALC_ALIAS));
+    expect(focus).not.toHaveBeenCalled();
+
+    h.activated = false;
+    vi.spyOn(adapter, 'getActiveWindow').mockResolvedValue({ ...GMAIL } as never);
+    await settle(adapter.launchApp('Calculator', CALC_ALIAS));
+    expect(focusedPids()).toEqual([400]);
+  });
+});
+
+describe('open_url on Windows — a browser that is already open shows the page as a tab, with no new window', () => {
+  const CHROME_EXE = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+  const URL_OPTS = { url: 'https://example.com/' };
+
+  it('browser open: its window changing title is the launch, long before the 4 s budget', async () => {
+    const shown = { ...GMAIL, title: 'Example Domain - Google Chrome' };
+    desktop(DESKTOP, [OUTLOOK, shown, EXPLORER]);
+    const t0 = Date.now();
+    const res = await settle(adapter.launchApp(CHROME_EXE, URL_OPTS));
+    expect(res).toMatchObject({ pid: 200, title: 'Example Domain - Google Chrome' });
+    expect(Date.now() - t0).toBeLessThan(2_000);
+    expect(focusedPids()).toContain(200);
+  });
+
+  it('browser not running: the new window is the launch, as before', async () => {
+    const fresh = W('Example Domain - Google Chrome', 'chrome', 210);
+    desktop([OUTLOOK, EXPLORER], [OUTLOOK, EXPLORER, fresh]);
+    const res = await settle(adapter.launchApp(CHROME_EXE, URL_OPTS));
+    expect(res).toMatchObject({ pid: 210, title: 'Example Domain - Google Chrome' });
+  });
+
+  it('nothing changes: the wait runs out its 4 s budget and answers with the open window, as before', async () => {
+    desktop(DESKTOP);
+    const t0 = Date.now();
+    const res = await settle(adapter.launchApp(CHROME_EXE, { ...URL_OPTS, noStartMenuFallback: true }));
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(3_900);
+    expect(res).toMatchObject({ pid: 200, title: GMAIL.title });
+  });
+
+  it('a title change does not end a non-URL launch (open_app of a running browser keeps its path)', async () => {
+    const shown = { ...GMAIL, title: 'Something else - Google Chrome' };
+    desktop(DESKTOP, [OUTLOOK, shown, EXPLORER]);
+    const t0 = Date.now();
+    await settle(adapter.launchApp(CHROME_EXE, { alwaysNewInstance: true, noStartMenuFallback: true }));
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(3_900);
+  });
+});
+
+describe('open_app "File Explorer" on Windows — a window that shows late is the launch, found without a cold PowerShell or the Start menu', () => {
+  const EXPLORER_OPTS = { searchTerm: 'File Explorer', processNames: ['explorer'] };
+  const home = { ...W('Home', 'explorer', 8888), handle: 5150 };
+  const BASE = [OUTLOOK, GMAIL];
+
+  it('a new window of the shell\'s explorer.exe counts as the launch (an Explorer window already open is the already-running case)', async () => {
+    desktop(BASE, [...BASE, home]);
+    const res = await settle(adapter.launchApp('explorer.exe', EXPLORER_OPTS));
+    expect(res).toMatchObject({ pid: 8888, title: 'Home' });
+    expect(adapter.typeText).not.toHaveBeenCalled();
+  });
+
+  it('a window that appears only after the wait ran out is found before any process lookup or typing', async () => {
+    // The window list shows it only 4.5 s after the start: after the 4 s wait, as on a slow machine.
+    const t0 = Date.now();
+    h.findProcesses = () => new Promise(r => setTimeout(() => r({ processes: [] }), 1_000));   // the lookup takes a second
+    vi.spyOn(adapter, 'listWindows').mockImplementation(async () => (spawns.length && Date.now() - t0 > 4_500 ? [...BASE, home] : BASE));
+    const res = await settle(adapter.launchApp('explorer.exe', EXPLORER_OPTS));
+    expect(res).toMatchObject({ pid: 8888, title: 'Home' });
+    expect(adapter.typeText).not.toHaveBeenCalled();
+    expect(adapter.keyPress).not.toHaveBeenCalled();
+  });
+
+  it('the process lookup goes to the warm bridge (find-processes), not a fresh PowerShell', async () => {
+    desktop(DESKTOP);
+    const started = Date.now();
+    const procRun = vi.fn();
+    h.findProcesses = async (c: Record<string, unknown>) => { procRun(c); return { processes: [{ pid: 7002, name: 'ugraf', started: started + 200 }] }; };
+    const res = await settle(adapter.launchApp('ugraf.exe', { processNames: ['ugraf'], noStartMenuFallback: true }));
+    expect(procRun).toHaveBeenCalledTimes(1);
+    expect(res).toEqual({ pid: 7002, processName: 'ugraf' });
+  });
+
+  it('a bridge that does not know find-processes leaves it to the one-shot PowerShell, as before', async () => {
+    desktop(DESKTOP);
+    h.procs = [{ pid: 7003, name: 'ugraf', started: Date.now() + 100 }];
+    const res = await settle(adapter.launchApp('ugraf.exe', { processNames: ['ugraf'], noStartMenuFallback: true }));
+    expect(res).toEqual({ pid: 7003, processName: 'ugraf' });
   });
 });

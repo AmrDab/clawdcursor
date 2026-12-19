@@ -11,7 +11,10 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
 import type { ChildProcess } from 'child_process';
-import { controlBanner, overlayEnv, activityLabel, type OverlayMode } from '../core/banner';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { controlBanner, overlayEnv, activityLabel, pillBrand, type OverlayMode } from '../core/banner';
+import { realtimeToken } from '../core/realtime-link';
 import { appLabel } from '../core/app-label';
 import { guardInputMethods, setInputGuard, setOnAgentInput } from '../platform/pointer-guard';
 import { withForegroundBurst, burstCount, resetBurstCount } from '../platform/foreground-burst';
@@ -112,6 +115,51 @@ describe('the pill line', () => {
     controlBanner.showPaused({ id: 1, message: 'Sign in', since: 0 }, () => {});
     controlBanner.showRunning();
     expect(last().mode.activity).toBe('running in background');
+  });
+});
+
+describe('the name on the pill: Realtime for a realtime run, ClawdCursor for every other host', () => {
+  const RT = { CLAWDCURSOR_RUN_ID: 'voice-1', CLAWDCURSOR_RT_TOKEN: 'a'.repeat(64) };   // what run.ts realtimeEntry puts in its server's environment
+  const cases: NodeJS.ProcessEnv[] = [RT, {}, { CLAWDCURSOR_RUN_ID: 'task-1' }, { CLAWDCURSOR_RT_TOKEN: 'a'.repeat(64) }, { ...RT, CLAWDCURSOR_RT_TOKEN: 'short' }, { ...RT, CLAWDCURSOR_RUN_ID: '' }];
+
+  it('pillBrand: Realtime only with the run id and the token realtime gives its own server', () => {
+    expect(cases.map(e => pillBrand(e))).toEqual(['Realtime', 'ClawdCursor', 'ClawdCursor', 'ClawdCursor', 'ClawdCursor', 'ClawdCursor']);
+  });
+
+  it('...by the same rule that turns the realtime link on', () => {
+    for (const e of cases) expect(pillBrand(e) === 'Realtime', JSON.stringify(e)).toBe(realtimeToken(e) !== null);
+  });
+
+  it('the pill and the pause card are told the name in CLAWD_BANNER_BRAND, whatever this process had there', () => {
+    const paused = { paused: { id: 1, message: 'Your age?', since: 0, input: {} } };
+    const saved = { ...process.env };
+    try {
+      process.env.CLAWD_BANNER_BRAND = 'stray';
+      delete process.env.CLAWDCURSOR_RUN_ID; delete process.env.CLAWDCURSOR_RT_TOKEN;
+      expect([overlayEnv({}).CLAWD_BANNER_BRAND, overlayEnv(paused).CLAWD_BANNER_BRAND]).toEqual(['ClawdCursor', 'ClawdCursor']);
+      Object.assign(process.env, RT);
+      expect([overlayEnv({}).CLAWD_BANNER_BRAND, overlayEnv(paused).CLAWD_BANNER_BRAND]).toEqual(['Realtime', 'Realtime']);
+    } finally {
+      for (const k of ['CLAWD_BANNER_BRAND', 'CLAWDCURSOR_RUN_ID', 'CLAWDCURSOR_RT_TOKEN']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+    }
+  });
+
+  it('every drawer shows that name on the pill and on the card, and none has the product name fixed there', () => {
+    const read = (...p: string[]) => readFileSync(join(__dirname, '..', '..', 'scripts', ...p), 'utf8');
+    const ps = read('banner.ps1');
+    expect(ps).toContain("$brandText = if ($env:CLAWD_BANNER_BRAND) { [string]$env:CLAWD_BANNER_BRAND } else { 'ClawdCursor' }");
+    expect(ps).toContain('$brand    = New-PillLabel $brandText $muted');
+    expect(ps).toContain("$title.Text      = $brandText + $sep + 'waiting for you'");
+    const swift = read('mac', 'overlay.swift');
+    expect(swift).toContain('let named = ProcessInfo.processInfo.environment["CLAWD_BANNER_BRAND"] ?? ""');
+    expect(swift).toContain('let brand = label(brandText, size: 11, color: muted, bold: true)');
+    expect(swift).toContain('var titleText = brandText + " \\u{00B7} waiting for you"');
+    const py = read('linux', 'overlay.py');
+    expect(py).toContain("brand_text = os.environ.get('CLAWD_BANNER_BRAND') or 'ClawdCursor'");
+    expect(py).toContain('brand = Gtk.Label(label=brand_text)');
+    expect(py).toContain("title_text = brand_text + ' · waiting for you'");
+    // no label or title starts with the product name itself
+    for (const src of [ps, swift, py]) expect(src).not.toMatch(/(?:label\(|label=|New-PillLabel |Text\s*=\s*|titleText = |title_text = )["']ClawdCursor/);
   });
 });
 

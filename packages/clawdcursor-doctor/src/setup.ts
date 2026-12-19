@@ -8,13 +8,14 @@
 import * as path from 'path';
 import { ask, askSecret, yesNo } from './prompt';
 import { writePrivateJson } from './store';
+import { realtimeStep, type RealtimeApi } from './realtime';
 
 /** The parts of clawdcursor-agent (same version) that setup uses. Core loads it and passes it in. */
 export interface CliStatus { id: 'claude' | 'codex'; exe: string | null; version: string | null; signedIn: boolean | null; detail: string | null; fix: string | null }
 type Runner = 'claude' | 'codex' | 'anthropic' | 'openai-compatible';
 interface ApiKeySource { apiKey?: string; apiKeyEnv?: string }
 export interface AgentConfig { runner?: Runner; model?: string; anthropic?: ApiKeySource & { model?: string }; openaiCompatible?: ApiKeySource & { baseUrl?: string; model?: string } }
-export interface AgentApi {
+export interface AgentApi extends RealtimeApi {
   detectClaude(): Promise<CliStatus>;
   detectCodex(): Promise<CliStatus>;
   readConfig(dataDir: string): AgentConfig;
@@ -109,6 +110,8 @@ export async function runSetup(ctx: SetupContext): Promise<number> {
   catch (e) { out(`❌ ${(e as Error).message}`); return 1; }
   out(`\nSaved ${file.replace(path.dirname(ctx.dataDir), '~')} (only you can read it).`);
 
+  await realtimeStep(agent, ctx.dataDir, { ask, out, isTTY: process.stdin.isTTY === true });
+
   if (!ctx.hasConsent()) {
     out('Skipping the test call: clawdcursor needs your one-time consent first. Run `clawdcursor consent`, then `clawdcursor doctor --setup`.');
     return 1;
@@ -120,4 +123,10 @@ export async function runSetup(ctx: SetupContext): Promise<number> {
       + '\n   With clawdcursor agent running in another terminal, its live log shows every action the agent takes.'
     : `\n❌ The test call did not pass${r.reason ? `: ${r.reason}` : ''}. Fix that, then run \`clawdcursor doctor --setup\` again.`);
   return r.exitCode;
+}
+
+/** Only the realtime step (agent and model), for plain `clawdcursor doctor`: no test-agent questions, no test call. */
+export async function runRealtimeSetup(ctx: { agent: AgentApi; dataDir: string }): Promise<number> {
+  await realtimeStep(ctx.agent, ctx.dataDir, { ask, out, isTTY: process.stdin.isTTY === true });
+  return 0;
 }

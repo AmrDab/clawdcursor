@@ -95,7 +95,7 @@ function printBanner(): void {
 }
 
 /** Run the onboarding consent flow (interactive terminal) */
-export async function runOnboarding(context: 'start' | 'consent' = 'start', startPort: number = 3847): Promise<boolean> {
+export async function runOnboarding(context: 'start' | 'consent' | 'realtime' = 'start', startPort: number = 3847): Promise<boolean> {
   // Non-interactive mode (piped stdin, CI, MCP stdio) — skip consent
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     return true;
@@ -108,6 +108,10 @@ export async function runOnboarding(context: 'start' | 'consent' = 'start', star
     ? pc.gray('  You are starting:') + '\n' +
       `${pc.gray('  → MCP HTTP transport on ')}${pc.cyan(`localhost:${startPort}`)}\n` +
       pc.gray('  → Any local process with the bearer token can call tools') + '\n'
+    : context === 'realtime'
+    ? pc.gray('  You are starting realtime:') + '\n' +
+      pc.gray('  → You speak, and your own agent (Claude Code or Codex) does it on this computer through clawdcursor') + '\n' +
+      pc.gray('  → This one-time consent also covers clawdcursor over MCP (stdio and HTTP)') + '\n'
     : pc.gray('  This one-time consent covers both transports of clawdcursor:') + '\n' +
       `${pc.gray('  → stdio MCP   ')}${pc.gray('(Claude Code, Cursor, Windsurf, Zed — your editor spawns it)')}\n` +
       `${pc.gray('  → HTTP MCP    ')}${pc.gray('(')}${pc.cyan('clawdcursor agent')}${pc.gray(' — local daemon for HTTP-capable agents)')}\n`;
@@ -164,6 +168,7 @@ export async function runOnboarding(context: 'start' | 'consent' = 'start', star
   if (answer.toLowerCase() === 'y' || answer.toLowerCase() === 'yes') {
     saveConsent();
     console.log('\n  ✅ Consent saved. You won\'t be asked again.\n');
+    if (context === 'realtime') return true;   // realtime goes straight on to its setup
     // Most users need NO further commands: `doctor` is a diagnostic, not setup.
     console.log('  Next steps — pick your path:');
     console.log('');

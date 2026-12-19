@@ -40,7 +40,6 @@ function fakeFrame(url: string, has: Has = {}) {
         if (hit) f.clicked.push(arg as string);
         return hit;
       }
-      if (src.includes('searchLabel')) return null;     // findFieldByLabel's own finder
       throw new Error(`unexpected evaluate: ${src.slice(0, 60)}`);
     },
     async evaluateHandle(_fn: unknown, text: string) {   // clickByText's control pass
@@ -52,7 +51,12 @@ function fakeFrame(url: string, has: Has = {}) {
     frameElement: async () => ({ evaluate: async () => !has.hidden, boundingBox: async () => has.box ?? null }),
     getByRole: () => none(),
     getByText: (t: string) => (has.plain ?? []).includes(t) ? some(() => f.clicked.push(`text:${t}`)) : none(),
-    getByLabel: (label: string) => (has.labels ?? []).includes(label) ? some(() => f.filled.push(label)) : none(),
+    // typeByLabel asks for the whole label (a RegExp), then for a partial one (a string) to list what is close.
+    getByLabel: (label: string | RegExp) => {
+      const hit = (has.labels ?? []).find(l => typeof label === 'string' ? l === label : label.test(l));
+      return hit && typeof label !== 'string' ? some(() => f.filled.push(hit)) : none();
+    },
+    getByPlaceholder: () => none(),
     locator: (sel: string) => (sel in (has.selectors ?? {})) ? some(t => { if (t !== undefined) f.filled.push(`${sel}=${t}`); }, () => f.filled.filter(x => x.startsWith(`${sel}=`)).pop()?.slice(sel.length + 1)) : none(),
     async fill(sel: string, text: string) { f.filled.push(`${sel}=${text}`); },
     async selectOption(sel: string, v: string) {

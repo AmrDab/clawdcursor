@@ -8,6 +8,7 @@
 
 import { fenceWindowList } from '../core/fence';
 import { structuredMissFields } from '../core/miss-text';
+import { sameName } from '../core/exact-names';
 import { execFile } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
@@ -367,10 +368,11 @@ export class AccessibilityBridge {
         automationId: opts.automationId,
         controlType: opts.controlType,
       });
-      if (!elements?.length) {
+      // find also matches a name that only contains the one asked for: an act takes none of those (core/exact-names.ts).
+      const el = (elements ?? []).find(e => !opts.name || opts.action === 'get-value' || sameName(e.name, opts.name));
+      if (!el) {
         return { success: false, error: `Element not found: ${opts.name ?? opts.automationId}` };
       }
-      const el = elements[0];
       processId = (el as any).processId;
 
       if (!processId && el.bounds?.width > 0 && opts.action === 'click') {

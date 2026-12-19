@@ -1,6 +1,6 @@
 ---
 name: clawdcursor
-version: 2.5.0
+version: 2.6.0
 description: >
   Your eyes and hands on the user's computer: with clawdcursor, no task
   the user asks for is impossible. If a human can do it on a screen, you
@@ -334,7 +334,7 @@ Add an `expect` precondition to any step that needs a guard — the executor re-
  "expect":{"window":"outlook","element":"Send"}}
 ```
 
-On any guard miss, refusal, or step error, `batch` halts and returns a per-step trace so you re-plan from real state. Nothing in a batch asks the user for you: end the batch before an irreversible step the user didn't ask for (e.g. Send), ask with `pause_for_user`, then continue. `allowConfirm` and `dryRun` no longer exist.
+On any guard miss, refusal, or step error, `batch` halts and returns a per-step trace so you re-plan from real state. A call that acts on an element by name (`invoke`, `set_value`, `toggle`, `select`, `expand`, `collapse`, `focus`, `smart_click`, `smart_type`, browser `click` / `type` by text or label) acts only on an exact name match, alone or as a step of a batch: case, spacing, a trailing colon or ellipsis ("Save As…") and a menu's shortcut suffix aside. On a partial match ("Blue" for "Blue-gray") it does nothing and lists the exact names it found (result code `AMBIGUOUS`): send the call again with one of them. In a batch the halt is before that step and names the closest elements, so re-send from that step with the exact name. Reads (`find`, `state`, `get_value`, `wait_for`) and window titles still match partly. Nothing in a batch asks the user for you: end the batch before an irreversible step the user didn't ask for (e.g. Send), ask with `pause_for_user`, then continue. `allowConfirm` and `dryRun` no longer exist.
 
 **When to use `batch`:** deterministic form fills, multi-field sequences, known keystroke chains.
 **When NOT to use `batch`:** when you need to inspect state between steps to decide what to do next — that's a normal tool loop.
@@ -394,7 +394,7 @@ accessibility {"action":"invoke","name":"Send"}
 
 **Draw on a canvas (whiteboards such as Miro, FigJam, Excalidraw, tldraw, Freeform; Paint; a CAD viewport):**
 
-The board has no names: `read_tree` shows the toolbar, and an `Opaque area` line for the board itself. Drive the toolbar by name and draw from a screenshot. A toolbar that `read_tree` lists only as panes (a CAD ribbon) is still pressed by its visible label with `accessibility {"action":"smart_click","target":"Extrude"}`, no screenshot; a screenshot and x,y are for points inside the drawn area.
+The board has no names: `read_tree` shows the toolbar, and an `Opaque area` line for the board itself. Drive the toolbar by name and draw from a screenshot. A toolbar that `read_tree` lists only as panes (a CAD ribbon) is still pressed by its visible label with `accessibility {"action":"smart_click","target":"Extrude"}`, no screenshot; a screenshot and x,y are for points inside the drawn area. A shape just drawn may stay selected with handles at its ends, and a drag that starts on one moves it instead of drawing: start each new stroke away from the last shape's ends (for clock hands, draw from the tip to the center).
 1. **Import before drawing.** If the app builds a diagram from text (a Mermaid or text-to-diagram dialog, or pasting a diagram's source), use it: `system clipboard_write` + paste, then check once.
 2. **Pick the tool by name** (`accessibility invoke`; `help="…"` on a `read_tree` line is the button's tooltip), then `computer wait` about 1 s: the first canvas click right after switching tools can be dropped.
 3. **One screenshot, then one batch.** Shapes first, connectors second. Rectangles, ellipses and straight lines: the shape or line tool with `drag`. Pen points: one `click` with `path`. Never click an existing pen point again, as some pen tools drop that click and the next one.

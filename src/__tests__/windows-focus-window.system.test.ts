@@ -15,6 +15,7 @@ import { FAKE_UIA, runPsJson } from './helpers/ps-bridge-harness';
 type Run = { reply: { success: boolean; foreground?: boolean; handle?: number; owned?: boolean; error?: string }; calls: string[]; sent: string[] };
 
 const SETUP = `${FAKE_UIA}
+[Win32UIA]::Follows = $true   # SetForegroundWindow brings the window to the front, as it does when it works
 $script:owned = @()
 function Get-OwnedWindowElements { param($skip) return ,@($script:owned) }
 function Win($name, $hwnd, $wpid) { New-FakeEl -Name $name -Type Window -Hwnd $hwnd -ProcessId $wpid }
@@ -38,27 +39,30 @@ $edgeTitle = "CC Test Page - [InPrivate] - Microsoft$([char]0x200b) Edge"
 
 describe.runIf(process.platform === 'win32')('ps-bridge focus-window (run for real, fake windows)', () => {
   const CASES = {
-    maximized: `[Win32UIA]::Zoomed.Add(100); [Win32UIA]::Foreground = 100\nFocus @($notepad) @() @{ processId = 7 }`,
-    normal: `[Win32UIA]::Foreground = 100\nFocus @($notepad) @() @{ processId = 7 }`,
-    staysBehind: `[Win32UIA]::Foreground = 999\nFocus @($notepad) @() @{ processId = 7 }`,
-    handle: `[Win32UIA]::Foreground = 7003\nFocus @((Win 'Calculator' 100 300), (Win 'Calculator' 7003 300)) @() @{ handle = 7003; title = 'Calculator'; processId = 300 }`,
+    maximized: `[Win32UIA]::Zoomed.Add(100); [Win32UIA]::Foreground = 1\nFocus @($notepad) @() @{ processId = 7 }`,
+    normal: `[Win32UIA]::Foreground = 1\nFocus @($notepad) @() @{ processId = 7 }`,
+    staysBehind: `[Win32UIA]::Stuck = $true; [Win32UIA]::Foreground = 999\nFocus @($notepad) @() @{ processId = 7 }`,
+    handle: `[Win32UIA]::Foreground = 1\nFocus @((Win 'Calculator' 100 300), (Win 'Calculator' 7003 300)) @() @{ handle = 7003; title = 'Calculator'; processId = 300 }`,
     handleGone: `Focus @((Win 'Calculator' 100 300), (Win 'Calculator' 7003 300)) @() @{ handle = 999; title = 'Calculator'; processId = 300 }`,
-    ownedByTitle: `[ScreenPM]::Owners[200] = 100; [Win32UIA]::Foreground = 200\nFocus @($notepad) @((Win 'Save As' 200 7)) @{ title = 'save as' }`,
-    pidOnly: `[ScreenPM]::Owners[200] = 100; [Win32UIA]::Foreground = 100\nFocus @($notepad) @((Win 'Save As' 200 7)) @{ processId = 7 }`,
-    typedTitle: `[Win32UIA]::Foreground = 200\nFocus @((Win 'Other' 100 1), (Win $edgeTitle 200 2)) @() @{ title = 'CC Test Page - [InPrivate] - Microsoft Edge' }`,
+    ownedByTitle: `[ScreenPM]::Owners[200] = 100; [Win32UIA]::Foreground = 1\nFocus @($notepad) @((Win 'Save As' 200 7)) @{ title = 'save as' }`,
+    pidOnly: `[ScreenPM]::Owners[200] = 100; [Win32UIA]::Foreground = 1\nFocus @($notepad) @((Win 'Save As' 200 7)) @{ processId = 7 }`,
+    typedTitle: `[Win32UIA]::Foreground = 1\nFocus @((Win 'Other' 100 1), (Win $edgeTitle 200 2)) @() @{ title = 'CC Test Page - [InPrivate] - Microsoft Edge' }`,
     pidTitleNoMatch: `[Win32UIA]::Foreground = 100\nFocus @($notepad) @() @{ processId = 7; title = 'Restore pages?' }`,
-    typedTitleAndPid: `[Win32UIA]::Foreground = 300\nFocus @((Win 'Other' 100 2), (Win 'Notes' 200 2), (Win $edgeTitle 300 2)) @() @{ processId = 2; title = 'microsoft  EDGE' }`,
-    pidUnlisted: `[Win32UIA]::Foreground = 500\nFocus @($notepad) @() @{ processId = 9 }`,
+    typedTitleAndPid: `[Win32UIA]::Foreground = 1\nFocus @((Win 'Other' 100 2), (Win 'Notes' 200 2), (Win $edgeTitle 300 2)) @() @{ processId = 2; title = 'microsoft  EDGE' }`,
+    pidUnlisted: `[Win32UIA]::Foreground = 1\nFocus @($notepad) @() @{ processId = 9 }`,
     pidUnlistedWithTitle: `[Win32UIA]::Foreground = 500\nFocus @($notepad) @() @{ processId = 9; title = 'ClippyAI' }`,
     flyoutByTitle: `$script:frontPane = $flyout; [Win32UIA]::Foreground = 600\nFocus @($notepad) @() @{ title = 'System tray overflow' }`,
     flyoutByPid: `$script:frontPane = $flyout; [Win32UIA]::Foreground = 600\nFocus @($notepad) @() @{ processId = 7 }`,
     flyoutByHandle: `$script:frontPane = $flyout; [Win32UIA]::Foreground = 600\nFocus @($notepad) @() @{ handle = 600 }`,
+    alreadyFrontByHandle: `$script:frontPane = $null; [Win32UIA]::Foreground = 7003\nFocus @((Win 'Calculator' 100 300), (Win 'Calculator' 7003 300)) @() @{ handle = 7003 }`,
+    alreadyFrontByPid: `$script:frontPane = $null; [Win32UIA]::Foreground = 100\nFocus @($notepad) @() @{ processId = 7 }`,
+    minimizedFront: `$script:frontPane = $null; [ScreenPM]::Iconic.Add(100); [Win32UIA]::Foreground = 100\nFocus @($notepad) @() @{ handle = 100 }`,
     flyoutClosed: `$script:frontPane = $null; [Win32UIA]::Foreground = 100\nFocus @($notepad) @() @{ title = 'System tray overflow' }`,
   };
   const keys = Object.keys(CASES) as Array<keyof typeof CASES>;
   let r: Record<keyof typeof CASES, Run>;
   beforeAll(() => {
-    const out = runPsJson(['Cmd-FocusWindow', 'ConvertTo-TitleKey'], SETUP, keys.map(k => CASES[k])) as Run[];
+    const out = runPsJson(['Cmd-FocusWindow', 'ConvertTo-TitleKey', 'Get-TopLevelByHandle', 'Get-FocusedReply'], SETUP, keys.map(k => CASES[k])) as Run[];
     r = Object.fromEntries(keys.map((k, i) => [k, out[i]])) as typeof r;
   }, 120_000);
 
@@ -122,6 +126,21 @@ describe.runIf(process.platform === 'win32')('ps-bridge focus-window (run for re
       expect(run.calls).toEqual([]);
       expect(run.sent).toEqual([]);
     }
+  });
+
+  // The window is in front already: nothing to raise, so none of the 2.9 s of raising (live 2026-12-16, open_app of Paint).
+  it('a window already in front is answered at once: no raise, no key, the same reply fields', () => {
+    for (const run of [r.alreadyFrontByHandle, r.alreadyFrontByPid]) {
+      expect(run.reply).toMatchObject({ success: true, foreground: true, owned: false });
+      expect(run.calls).toEqual([]);
+      expect(run.sent).toEqual([]);
+    }
+    expect(r.alreadyFrontByHandle.reply.handle).toBe(7003);
+    expect(r.alreadyFrontByPid.reply.handle).toBe(100);
+  });
+
+  it('a minimized window is raised even when it is the last foreground window', () => {
+    expect(r.minimizedFront.calls.filter(c => c.startsWith('ShowWindow'))).toEqual(['ShowWindow 100 9']);
   });
 
   it('once the flyout has closed its title is "not found"', () => {

@@ -195,12 +195,16 @@ function Say($p) { "$(Show $p) inexact=$([bool]$p.inexact)" }
     expect(out).toEqual(['1 index 0 inexact=False', '2 ambiguous 0 inexact=True', '3 index 1 inexact=False', '4 ambiguous 0 inexact=True', '5 index 0 inexact=False']);
   });
 
-  it('invoke "Request" with only "Request tasks": pressed, and the reply names the element pressed and the match', () => {
+  // Was: pressed, with the reply naming the prefix match. A name that only starts with the one asked for is listed now, like
+  // one that only contains it (core/exact-names.ts); by its whole name it is pressed.
+  it('invoke "Request" with only "Request tasks": nothing pressed, listed as inexact; "request tasks" presses it', () => {
     const out = runPs(FNS, `${FAKE_WINDOW}
 $script:window = Window @((El 'req' 'Request tasks' 3500 -500 80 30))
 ${click('Request')}
+"success=$($r.success) reason=$($r.reason) inexact=$($r.inexact) pressed=$($script:pressed.Count) first=$($r.candidates[0].name)"
+${click('request tasks')}
 "success=$($r.success) pressed=$($script:pressed -join ',') target=$($script:invokeTarget.name)|$($script:invokeTarget.controlType)|$($script:invokeTarget.match)"`);
-    expect(out).toEqual(['success=True pressed=req target=Request tasks|ControlType.Button|prefix']);
+    expect(out).toEqual(['success=False reason=ambiguous inexact=True pressed=0 first=Request tasks', 'success=True pressed=req target=Request tasks|ControlType.Button|exact']);
   });
 
   it('invoke "New" with only "What\'s New" on screen: nothing pressed, listed as inexact so the caller names it in full', () => {

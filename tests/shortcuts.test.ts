@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findShortcut, resolveShortcutKey, SHORTCUTS } from '../src/shortcuts';
+import { findShortcut, closestShortcut, resolveShortcutKey, SHORTCUTS } from '../src/shortcuts';
 
 describe('shortcuts registry', () => {
   it('matches common natural language intents', () => {
@@ -28,13 +28,14 @@ describe('shortcuts registry', () => {
     expect([resolveShortcutKey(copy, 'darwin'), resolveShortcutKey(copy, 'linux'), resolveShortcutKey(copy, 'win32')]).toEqual(['Cmd+c', 'Control+c', 'Control+c']);
   });
 
-  it('supports fuzzy matching for minor typos', () => {
-    const fuzzyRefresh = findShortcut('refesh', 'linux');
-    expect(fuzzyRefresh?.combo).toBe('F5');
-    expect(fuzzyRefresh?.matchType).toBe('fuzzy');
+  // Was: a typo one edit away matched (matchType "fuzzy") and its keys were pressed. A near miss is offered, never matched.
+  it('a minor typo is not a match: it is offered as the closest intent; spacing aside is still the intent', () => {
+    expect(findShortcut('refesh', 'linux')).toBeNull();
+    expect(closestShortcut('refesh', 'linux')).toEqual({ intent: 'refresh', combo: 'F5' });
 
-    const fuzzyNewTab = findShortcut('newtab', 'linux');
-    expect(fuzzyNewTab?.combo).toBe('Control+t');
+    const newTab = findShortcut('newtab', 'linux');
+    expect(newTab?.combo).toBe('Control+t');
+    expect(newTab?.matchType).toBe('exact');
   });
 
   it('applies context-aware constraints for social shortcuts', () => {

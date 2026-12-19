@@ -1,7 +1,7 @@
 {
   "name": "clawdcursor-agent",
-  "version": "2.5.0",
-  "description": "Optional developer add-on for clawdcursor: `clawdcursor task` (a test agent on your Claude Code or Codex sign-in, with clawdcursor as its only tool) and `clawdcursor logs`. clawdcursor downloads it on first use, after asking.",
+  "version": "2.6.0",
+  "description": "Optional developer add-on for clawdcursor: `clawdcursor task` (a test agent on your Claude Code or Codex sign-in, with clawdcursor as its only tool), `clawdcursor logs` and `clawdcursor realtime`. clawdcursor downloads it on first use, after asking.",
   "homepage": "https://clawdcursor.com",
   "repository": {
     "type": "git",
@@ -13,13 +13,14 @@
   "main": "dist/index.js",
   "files": [
     "dist/",
+    "voice-deps/",
     "!dist/**/*.map"
   ],
   "scripts": {
     "build": "tsc -p ."
   },
   "peerDependencies": {
-    "clawdcursor": "2.5.0"
+    "clawdcursor": "2.6.0"
   },
   "peerDependenciesMeta": {
     "clawdcursor": {

@@ -40,7 +40,8 @@ beforeAll(async () => {
   browser = await chromium.launch({ channel: 'msedge', headless: true, env, timeout: LAUNCH_MS })
     .catch(() => chromium.launch({ headless: true, env, timeout: LAUNCH_MS }).catch(() => null));
 }, 30000);
-afterAll(async () => { await browser?.close(); });
+// Closing can hang on a CI runner (macOS, Node 22: over 10 s after every test had passed): give up after 5 s, as the launch does.
+afterAll(async () => { await Promise.race([browser?.close(), new Promise(r => setTimeout(r, 5000))]); }, 15000);
 
 async function context(path: string, frame?: string) {
   const page = await browser!.newPage();

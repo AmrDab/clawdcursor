@@ -108,7 +108,11 @@ const script = (name: string) => readFileSync(join(dirname(fileURLToPath(import.
 describe('the Windows overlays on a second monitor', () => {
   it('the pill sits on the monitor of the foreground window, the primary when there is none', () => {
     const banner = script('banner.ps1');
-    const start = banner.indexOf('function Set-PillShape(');
+    // Set-PillShape places the pill on Get-TargetArea's monitor (the one the user dragged it to, else the foreground's).
+    const shape = banner.slice(banner.indexOf('function Set-PillShape('), banner.indexOf('\n}', banner.indexOf('function Set-PillShape(')));
+    expect(shape).toContain('Get-TargetArea');
+    const start = banner.indexOf('function Get-TargetArea');
+    expect(start).toBeGreaterThan(-1);
     const body = banner.slice(start, banner.indexOf('\n}', start));
     expect(body).toContain('GetForegroundWindow()');
     expect(body).toContain('Screen]::FromHandle($fg).WorkingArea');

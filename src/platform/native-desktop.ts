@@ -11,6 +11,7 @@
 
 import { setFenceCursorReader } from '../core/fence';
 import { unguarded } from './pointer-guard';
+import { dragPoints, DRAG_POINT_SLEEP_MS, pointerMoved } from './drag-path';
 import { beforePointerPress, guardInputMethods } from './pointer-guard';
 import os from 'os';
 import sharp from 'sharp';
@@ -56,6 +57,8 @@ const KEY_MAP: Record<string, Key> = {
   'F1': Key.F1, 'F2': Key.F2, 'F3': Key.F3, 'F4': Key.F4,
   'F5': Key.F5, 'F6': Key.F6, 'F7': Key.F7, 'F8': Key.F8,
   'F9': Key.F9, 'F10': Key.F10, 'F11': Key.F11, 'F12': Key.F12,
+  'AudioPlay': Key.AudioPlay, 'AudioNext': Key.AudioNext, 'AudioPrev': Key.AudioPrev,
+  'AudioMute': Key.AudioMute, 'AudioVolUp': Key.AudioVolUp, 'AudioVolDown': Key.AudioVolDown,
   'Shift': Key.LeftShift,
   'Control': Key.LeftControl,
   'Alt': Key.LeftAlt,
@@ -441,12 +444,29 @@ export class NativeDesktop {
       try {
         const { psRunner } = await import('./ps-runner');
         const r = await psRunner.run({ cmd: 'move-cursor', x: Math.round(x), y: Math.round(y) }) as { success?: boolean };
-        if (r?.success) { setWorkingPoint(x, y); return; }
+        if (r?.success) { setWorkingPoint(x, y); pointerMoved(); return; }
       } catch { /* fall back to nut-js (primary display only) */ }
     }
     const m = this.physicalToMouse(x, y);
     await mouse.setPosition(new Point(m.x, m.y));
     setWorkingPoint(x, y);
+  }
+
+  /**
+   * Move the pointer through SCREEN-space points in order, `sleepMs` between them. On Windows the whole list is ONE
+   * bridge call (move-cursor-path); if the bridge fails, or elsewhere, each point is placed on its own.
+   */
+  async mouseMovePath(points: Array<{ x: number; y: number }>, sleepMs: number = DRAG_POINT_SLEEP_MS): Promise<void> {
+    if (!this.connected) throw new Error('Not connected');
+    if (!points.length) return;
+    if (process.platform === 'win32') {
+      try {
+        const { psRunner } = await import('./ps-runner');
+        const r = await psRunner.run({ cmd: 'move-cursor-path', points: points.map(p => [Math.round(p.x), Math.round(p.y)]), sleepMs }) as { success?: boolean };
+        if (r?.success) { const l = points[points.length - 1]; setWorkingPoint(l.x, l.y); return; }
+      } catch { /* fall back to one move per point */ }
+    }
+    for (const p of points) { await this.placePointer(p.x, p.y); await this.delay(sleepMs); }
   }
 
   physicalToMouse(x: number, y: number): { x: number; y: number } {
@@ -802,13 +822,17 @@ export class NativeDesktop {
     await this.placePointer(sx, sy);
     await this.delay(50);
     await mouse.pressButton(Button.LEFT);
-    await this.delay(100);
+    await this.delay(process.platform === 'win32' ? 60 : 100);   // Windows: 100 -> 60 ms; the press registers well inside that
 
-    const steps = Math.max(5, Math.floor(Math.hypot(ex - sx, ey - sy) / 20));
-    for (let i = 1; i <= steps; i++) {
-      const t = i / steps;
-      await this.placePointer(sx + (ex - sx) * t, sy + (ey - sy) * t);
-      await this.delay(15);
+    if (process.platform === 'win32') {
+      await this.mouseMovePath(dragPoints(sx, sy, ex, ey));   // one bridge round trip for the whole line
+    } else {
+      const steps = Math.max(5, Math.floor(Math.hypot(ex - sx, ey - sy) / 20));   // macOS/Linux move in-process: unchanged
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        await this.placePointer(sx + (ex - sx) * t, sy + (ey - sy) * t);
+        await this.delay(15);
+      }
     }
 
     await mouse.releaseButton(Button.LEFT);
