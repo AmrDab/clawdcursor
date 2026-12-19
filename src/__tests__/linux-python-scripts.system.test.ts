@@ -179,6 +179,18 @@ describe.skipIf(PY === null)('scripts/linux python helpers', () => {
     expect(out.rule_value_substring).toMatchObject({ success: true, value: 'x' });
   });
 
+  // A step of a batch: the caller cannot look at the result before its next step runs (core/exact-names.ts).
+  it('--exact: a prefix or substring match is listed and nothing is done; the exact name (case aside) is acted on; a read ignores it', () => {
+    expect(out.exact_prefix).toMatchObject({ success: false, reason: 'ambiguous', inexact: true, candidates: [{ name: 'Request tasks', controlType: 'push button' }] });
+    expect(out.exact_prefix_pressed).toEqual([]);
+    expect(out.exact_same).toMatchObject({ success: true, target: { name: 'Request tasks', match: 'exact' } });
+    expect(out.exact_same_pressed).toEqual(['press']);
+    // Only the best partial matches are listed: the one that starts with the name, not the one that contains it.
+    expect(out.exact_best_tier.candidates.map((c: { name: string }) => c.name)).toEqual(['Request tasks']);
+    expect(out.exact_set_value).toMatchObject({ success: false, reason: 'ambiguous', inexact: true, candidates: [{ name: 'Your name' }] });
+    expect(out.exact_get_value).toMatchObject({ success: true, value: 'x' });
+  });
+
   it('the page\'s modal dialog beats the page behind it; a control beats its label', () => {
     expect(out.rule_modal).toMatchObject({ success: true, target: { name: 'Request', match: 'exact' } });
     expect(out.rule_modal_pressed_in_dialog).toBe(true);

@@ -334,7 +334,7 @@ Add an `expect` precondition to any step that needs a guard — the executor re-
  "expect":{"window":"outlook","element":"Send"}}
 ```
 
-On any guard miss, refusal, or step error, `batch` halts and returns a per-step trace so you re-plan from real state. Nothing in a batch asks the user for you: end the batch before an irreversible step the user didn't ask for (e.g. Send), ask with `pause_for_user`, then continue. `allowConfirm` and `dryRun` no longer exist.
+On any guard miss, refusal, or step error, `batch` halts and returns a per-step trace so you re-plan from real state. Inside a batch a step that acts on an element by name (`invoke`, `set_value`, `toggle`, `select`, `expand`, `focus`, `smart_click`, browser `click` / `type` by text or label) acts only on an exact name match, case and spacing aside: on a partial match ("Blue" for "Blue-gray") it does nothing, the batch halts before that step and names the closest elements, so re-send from that step with the exact name. A single call keeps the partial match and says what it matched. Nothing in a batch asks the user for you: end the batch before an irreversible step the user didn't ask for (e.g. Send), ask with `pause_for_user`, then continue. `allowConfirm` and `dryRun` no longer exist.
 
 **When to use `batch`:** deterministic form fills, multi-field sequences, known keystroke chains.
 **When NOT to use `batch`:** when you need to inspect state between steps to decide what to do next — that's a normal tool loop.

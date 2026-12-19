@@ -577,6 +577,21 @@ visits[0] = 0
 bridge.begin_search()
 OUT['early_press'] = [bridge.find_target(big, 'OK', None, None, True)[0] is not None, visits[0], bridge.TIE_ALLOWANCE]
 OUT['rule_value_substring'] = act(page_app(Acc('Your name', 'entry', text='x', editable=True)), 'name', 'get-value')
+
+# --exact (a step of a batch): a name the element only starts with or contains is listed, not acted on; the exact name is,
+# case and padding aside. The bridge never gets --exact for a value read, and ignores it there.
+def act_exact(app, name, action='click', value=None):
+    global wide_acc
+    wide_acc = app
+    return bridge.cmd_invoke(name, None, 6161, action, value, None, None, None, True)
+exact_btn = Acc('Request tasks', 'push button', actions=['press'])
+OUT['exact_prefix'] = act_exact(page_app(exact_btn), 'Request')
+OUT['exact_prefix_pressed'] = list(exact_btn.action.done)
+OUT['exact_same'] = act_exact(page_app(exact_btn), ' request TASKS ')
+OUT['exact_same_pressed'] = list(exact_btn.action.done)
+OUT['exact_best_tier'] = act_exact(page_app(Acc("What's Request", 'link', actions=['jump']), Acc('Request tasks', 'push button', actions=['press'])), 'Request')
+OUT['exact_set_value'] = act_exact(page_app(Acc('Your name', 'entry', text='x', editable=True)), 'name', 'set-value', 'Ada')
+OUT['exact_get_value'] = act_exact(page_app(Acc('Your name', 'entry', text='x', editable=True)), 'name', 'get-value')
 bridge.active_application = real_active_application
 
 # #383: what a document (a web view's page) holds is marked inDocument; the app's own controls are not.
@@ -588,7 +603,7 @@ OUT['in_document'] = [e['name'] + ('*' if e.get('inDocument') else '') for e in 
 import io
 seen = {}
 real_cmd_invoke = bridge.cmd_invoke
-bridge.cmd_invoke = lambda name, role, pid, action, value, title, excl, within: seen.update(
+bridge.cmd_invoke = lambda name, role, pid, action, value, title, excl, within, exact=False: seen.update(
     name=name, action=action, value=value, window_title=title, within=within) or {'success': True}
 saved = (sys.argv, sys.stdin, sys.stdout)
 sys.argv = ['atspi-bridge.py', '--cmd', 'invoke', '--action', 'set-value', '--args-stdin']

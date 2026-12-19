@@ -41,6 +41,7 @@ import { recordAgentBrowserOwner, closeOwnedAgentBrowser } from './agent-browser
 import { agentProfileDir, proveAgentBrowser, waitForAgentBrowser } from './agent-browser-proof';
 import { fenceActive } from '../core/fence';
 import { quoteScreenText } from '../core/untrusted-screen-content';
+import { exactNamesOnly, noteInexact } from '../core/exact-names';
 import { guardInputMethods } from './pointer-guard';
 
 /**
@@ -970,21 +971,27 @@ export class CDPDriver {
   /**
    * Click an element by its visible text content. A visible, enabled control whose text or label IS `text` wins; then one
    * that starts with it; then one that holds it. Several of the last two kinds are refused with a short list, since the
-   * first of them is a guess. The reply says which element took the click.
+   * first of them is a guess. The reply says which element took the click. As a step of a batch (core/exact-names.ts) only
+   * the first kind is clicked: one that starts with or holds the text is listed, not clicked.
    */
   async clickByText(text: string, deadline = Infinity, inFrame?: string): Promise<CDPInteractionResult> {
     this.requirePage();
     try {
       // Per frame, both passes (named controls, then locators) before the next frame: a match on the page always wins over
       // an iframe's. `deadline` stops the iframe walk and caps the locator click (#101).
+      const exactOnly = exactNamesOnly();
       const found = await this.inFrames(async (f): Promise<{ el?: ElementHandle; loc?: Locator; ambiguous?: string[] } | null> => {
-        const byControl = await this.controlByText(f, text);
+        const byControl = await this.controlByText(f, text, exactOnly);
         if (byControl) return byControl;
-        return this.locatorByText(f, text);
+        return this.locatorByText(f, text, exactOnly);
       }, { deadline, frame: inFrame });
       if (!found) return { success: false, error: `no element found with text "${text}" in ${await this.searched(inFrame)}` };
       if ('foreign' in found) return this.foreign(found.foreign);
       const frame = this.frameUrl(found.frame);
+      if (found.hit.ambiguous && exactOnly) {
+        noteInexact(text, found.hit.ambiguous);
+        return { success: false, error: `no element has exactly the text "${text}", nothing was clicked; the closest: ${found.hit.ambiguous.join(', ')}. Give its full text, or click it by its selector (cdp_page_context lists them)` };
+      }
       if (found.hit.ambiguous) {
         return { success: false, error: `"${text}" matches several elements and none exactly: ${found.hit.ambiguous.join(', ')}. Click one by its selector (cdp_page_context lists them), or give its full text` };
       }
@@ -1014,8 +1021,9 @@ export class CDPDriver {
    * or aria-label is `text`, else starts with it, else holds it (case and spacing aside). A tie in the first tier takes the
    * first; a tie in the others is returned as a list of names, not a pick.
    */
-  private async controlByText(f: Frame, text: string): Promise<{ el?: ElementHandle; ambiguous?: string[] } | null> {
-    const h = await f.evaluateHandle((searchText: string) => {
+  private async controlByText(f: Frame, text: string, exactOnly = false): Promise<{ el?: ElementHandle; ambiguous?: string[] } | null> {
+    const h = await f.evaluateHandle((arg: string | { searchText: string; exactOnly: boolean }) => {
+      const { searchText, exactOnly } = typeof arg === 'string' ? { searchText: arg, exactOnly: false } : arg;
       const norm = (t: string) => t.replace(/\s+/g, ' ').trim().toLowerCase();
       const want = norm(searchText);
       const seen = new Set<Element>();
@@ -1036,11 +1044,11 @@ export class CDPDriver {
       }
       const best = tiers.find(t => t.length);
       if (!best) return null;
-      if (best === tiers[0] || best.length === 1) return best[0];
+      if (best === tiers[0] || (best.length === 1 && !exactOnly)) return best[0];
       return {
         ambiguous: best.slice(0, 5).map(el => `<${el.tagName.toLowerCase()}> "${(el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 40)}"`),
       };
-    }, text);
+    }, exactOnly ? { searchText: text, exactOnly } : text);
     const el = h.asElement();
     if (el) return { el };
     const v = await h.jsonValue().catch(() => null) as { ambiguous?: string[] } | null;
@@ -1051,7 +1059,8 @@ export class CDPDriver {
    * clickByText's second pass in one frame: Playwright locators (role name, then any text), exact names before partial ones,
    * visible and enabled matches only. Several partial matches come back as a list of names, not a pick.
    */
-  private async locatorByText(f: Frame, text: string): Promise<{ loc?: Locator; ambiguous?: string[] } | null> {
+  private async locatorByText(f: Frame, text: string, exactOnly = false): Promise<{ loc?: Locator; ambiguous?: string[] } | null> {
+    const norm = (t: string) => t.replace(/\s+/g, ' ').trim().toLowerCase();
     for (const exact of [true, false]) {
       for (const locator of [
         f.getByRole('button', { name: text, exact }),
@@ -1066,9 +1075,12 @@ export class CDPDriver {
           if (await el.isVisible().catch(() => false) && await el.isEnabled().catch(() => false)) usable.push(el);
         }
         if (!usable.length) continue;
-        if (exact || usable.length === 1) return { loc: usable[0] };
-        const names = await Promise.all(usable.map(async el => quoteScreenText(((await el.textContent().catch(() => '')) ?? '').replace(/\s+/g, ' ').trim().slice(0, 40))));
-        return { ambiguous: names };
+        if (exact || (usable.length === 1 && !exactOnly)) return { loc: usable[0] };
+        const texts = await Promise.all(usable.map(async el => ((await el.textContent().catch(() => '')) ?? '').replace(/\s+/g, ' ').trim()));
+        // Playwright's exact pass is case-sensitive: text that differs only in case or spacing is still that text.
+        const same = exactOnly ? texts.findIndex(t => norm(t) === norm(text)) : -1;
+        if (same !== -1) return { loc: usable[same] };
+        return { ambiguous: texts.map(t => quoteScreenText(t.slice(0, 40))) };
       }
     }
     return null;
@@ -1129,17 +1141,33 @@ export class CDPDriver {
   }
 
   /**
-   * Type into a field found by its label or aria-label.
+   * Type into a field found by its label or aria-label. As a step of a batch (core/exact-names.ts) only a field whose label
+   * IS `label` (case and spacing aside) is typed into: one whose label only holds it is named, not filled.
    */
   async typeByLabel(label: string, text: string, inFrame?: string): Promise<CDPInteractionResult> {
     this.requirePage();
     try {
       // Per frame, main first: Playwright's getByLabel() (handles <label>, aria-label, aria-labelledby), then our custom label finder.
+      const exactOnly = exactNamesOnly();
+      const closest: string[] = [];
       const hit = await this.inFrames(async (f): Promise<Locator | string | null> => {
+        if (exactOnly) {
+          const whole = new RegExp(`^\\s*${label.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')}\\s*$`, 'i');
+          for (const named of [f.getByLabel(whole), f.getByPlaceholder(whole)]) if ((await named.count()) > 0) return named.first();
+          const part = f.getByLabel(label);
+          for (let i = 0, n = Math.min(await part.count().catch(() => 0), 3); i < n; i++) {
+            closest.push(await part.nth(i).evaluate((el: Element) => el.getAttribute('aria-label') || (el as HTMLInputElement).labels?.[0]?.textContent || (el as HTMLInputElement).placeholder || '', undefined, { timeout: 1000 }).catch(() => ''));
+          }
+          return null;
+        }
         const locator = f.getByLabel(label);
         if ((await locator.count()) > 0) return locator.first();
         return (await this.findFieldByLabel(label, f))?.selector || null;
       }, { frame: inFrame });
+      if (!hit && closest.length) {
+        noteInexact(label, closest);
+        return { success: false, error: `no field is labelled exactly "${label}", nothing was typed; the closest: ${closest.filter(Boolean).map(c => quoteScreenText(c.replace(/\s+/g, ' ').trim().slice(0, 40))).join(', ')}. Give its full label, or its selector` };
+      }
       if (!hit) return { success: false, error: `field not found with label "${label}" in ${await this.searched(inFrame)}` };
       if ('foreign' in hit) return this.foreign(hit.foreign);
       if (typeof hit.hit === 'string') return this.typeIn(hit.frame, hit.hit, text);
