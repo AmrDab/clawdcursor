@@ -15,7 +15,7 @@ import { buildMenu, CLAUDE_ALIASES, modelText, type AgentAvail, type SpeechOptio
 import type { RealtimeConfig } from './config';
 import type { HotkeyEvent } from './hotkey';
 import { describeAnswer, isInstruction, isLoneWord, leadOpen, matchCard, matchWake, seemsIncomplete, startsMedia, stripWake, whileRunning } from './gate';
-import { matchInstant, matchMedia, type InstantCommand } from './instant';
+import { afterReaction, matchInstant, matchMedia, type InstantCommand } from './instant';
 import type { CardInfo, Link, PillState } from './link';
 import { FIELD_NAME, isCorrection, troubleOf, type CallRec, type RunRecord } from './learn';
 import { REPORT_DETAIL, REPORT_QUESTION } from './report';
@@ -600,9 +600,11 @@ export class VoiceSession {
     const stoppedEarly = source === 'hf' && !!(said?.barged || said?.stopped);
     if (stoppedEarly) { this.addressed = true; this.armIdle(); }
     if (!text) { if (woke.woke) this.thread?.add('ack', 'Listening.'); if (barged) this.addressed = true; this.showPill(); return; }
-    if (stoppedEarly && isStopWord(text, true)) { this.showPill(); return; }   // the stop its early decode already acted on
+    // A stop behind a short reaction ("Perfect. Stop.") is a stop too. Not at a card: there "no, cancel" is its answer.
+    const order = this.card ? text : afterReaction(text);
+    if (stoppedEarly && isStopWord(order, true)) { this.showPill(); return; }   // the stop its early decode already acted on
     // The wider stop words ("wait", "hold on") only while something runs, and never from the room at a card that woke realtime.
-    if (isStopWord(text, this.running && !(source === 'hf' && this.cardFromDormant && !woke.woke))) { this.abortAll(`Stopped (${typed ? 'typed' : 'heard'} ${quoted(text)}).`); return; }
+    if (isStopWord(order, this.running && !(source === 'hf' && this.cardFromDormant && !woke.woke))) { this.abortAll(`Stopped (${typed ? 'typed' : 'heard'} ${quoted(text)}).`); return; }
     if (this.card) {
       // A card that woke a dormant realtime is not an invitation to anything said in the room: a spoken hands-free answer counts
       // only after the wake phrase ("hey realtime, yes"). Held-key and typed answers always count.
@@ -1189,14 +1191,14 @@ export class VoiceSession {
       const woke = stripWake(text);
       if (this.working()) {
         if (woke.woke) { h.said.barged = true; this.barge(heardNote(text)); }
-        else if (isStopWord(text, true)) { h.said.stopped = true; this.abortAll(`Stopped (${heardNote(text)}).`); }
+        else if (isStopWord(afterReaction(text), true)) { h.said.stopped = true; this.abortAll(`Stopped (${heardNote(text)}).`); }
         if (atMark) h.tries = EARLY_SECONDS.length;   // the phrase is at the start or it is not there
         return;
       }
       const lead = h.said.opened || !this.canOpenEarly() ? null : leadOpen(woke.text.replace(/[\s.,;:!?…]+$/, ''));
       if (lead) h.said.opened = this.openEarly(lead.cmd);
       // A second look only at what may still become "open <app> and ...".
-      if (lead || !/^(?:open|launch|start|switch|focus|bring|go)\b/i.test(woke.text.replace(/^(?:(?:okay|ok|so|alright|well|now|hey|um+|uh+|please|(?:can|could|would|will) you)\b[\s,.!]+)+/i, ''))) h.tries = EARLY_SECONDS.length;
+      if (lead || !/^(?:open|launch|start|switch|focus|bring|go)\b/i.test(afterReaction(woke.text).replace(/^(?:(?:okay|ok|so|alright|well|now|hey|um+|uh+|please|(?:can|could|would|will) you)\b[\s,.!]+)+/i, ''))) h.tries = EARLY_SECONDS.length;
     });
   }
 
