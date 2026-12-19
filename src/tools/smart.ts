@@ -25,6 +25,7 @@ import { isGuardRefusal } from '../core/control';
 import { foreignWindowRefusal } from './click-owner';
 import { wakeForNameSearch } from './name-search-help';
 import { untrusted, missText, structuredMissFields, targetOf, targetText } from '../core/miss-text';
+import { exactNamesOnly, noteInexact, sameName } from '../core/exact-names';
 
 
 /** What to do after a smart_click that found no target: read the text on screen, retry with the exact label. In granular names;
@@ -561,6 +562,13 @@ export function getSmartTools(): ToolDefinition[] {
 
             if (!pick) return null;
             const m = pick.match;
+            // A step of a batch (core/exact-names.ts): only text that IS the label is clicked, never text that holds it or
+            // shares words with it. The whole label always outranks those, so a partial best means it is not on screen.
+            if (exactNamesOnly() && norm(m.text) !== targetNorm) {
+              noteInexact(target, [m.text]);
+              ocrDiag = `ocr: no text on screen is exactly the label; the closest, ${quoteScreenText(m.text)}, only partly matches, so nothing was clicked`;
+              return null;
+            }
             return {
               x: m.x + Math.round(m.width / 2),
               y: m.y + Math.round(m.height / 2),
@@ -608,7 +616,8 @@ export function getSmartTools(): ToolDefinition[] {
             }
             // Exactly one element only contains the name ("What's New" for "New"): press it by its full name and say so in
             // the reply. Several stay AMBIGUOUS below, and a value is never set on a partial match (smart_type is strict).
-            const sole = result.success || result.clickPoint ? undefined : soleInexactName(result);
+            // Not as a step of a batch: there the caller cannot read the reply before its next step runs (core/exact-names.ts).
+            const sole = result.success || result.clickPoint || exactNamesOnly() ? undefined : soleInexactName(result);
             if (sole) {
               result = await invokeByName(ctx, { name: sole, processId: processId || activeWin?.processId, action: 'click', within })
                 .catch(() => result);
@@ -639,8 +648,10 @@ export function getSmartTools(): ToolDefinition[] {
               const query = { name: target, processId: processId || activeWin?.processId };
               const elements: Array<{ name: string; offscreen?: boolean; bounds: { x: number; y: number; width: number; height: number } }> =
                 ctx.platform?.findElements ? await ctx.platform.findElements(query) : await ctx.a11y.findElement(query);
-              if (elements?.length) {
-                const el = elements.find(e => !e.offscreen) ?? elements[0];
+              // find matches a name that only contains the target: a step of a batch clicks none of those.
+              const named = exactNamesOnly() ? (elements ?? []).filter(e => sameName(e.name, target)) : elements;
+              if (named?.length) {
+                const el = named.find(e => !e.offscreen) ?? named[0];
                 if (!el.offscreen && el.bounds?.width > 0) {
                   const cx = el.bounds.x + Math.floor(el.bounds.width / 2);
                   const cy = el.bounds.y + Math.floor(el.bounds.height / 2);
@@ -930,8 +941,9 @@ export function getSmartTools(): ToolDefinition[] {
                 // the first match was the label, which can't take focus. Click
                 // the EDITABLE element of that name instead.
                 const found = await ctx.a11y.findElement({ name: target, processId: processId || activeWin?.processId }).catch(() => []);
+                // (As a step of a batch only a field named exactly that: core/exact-names.ts.)
                 const field = (found ?? []).filter((el: any) => EDITABLE_TYPE.test(String(el.controlType ?? '')) && !/^text$/i.test(String(el.controlType ?? ''))
-                  && el.bounds?.width > 0 && el.bounds?.height > 0)[0];
+                  && el.bounds?.width > 0 && el.bounds?.height > 0 && (!exactNamesOnly() || sameName(el.name, target)))[0];
                 if (field) {
                   // Found, but below the fold of its window: scroll it in before clicking where it is not.
                   let at: { x: number; y: number; width: number; height: number } | undefined = field.bounds;
@@ -953,20 +965,22 @@ export function getSmartTools(): ToolDefinition[] {
           if (!focused) {
             try {
               if (await ctx.cdp.isConnected()) {
-                const found = await ctx.cdp.evaluate(`((label) => {
+                const found = await ctx.cdp.evaluate(`((label, exact) => {
+                  const lc = (s) => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
                   for (const el of document.querySelectorAll('input, textarea, [contenteditable]')) {
                     const names = [el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.getAttribute('name')];
-                    if (names.some(a => (a || '').toLowerCase().includes(label.toLowerCase()))) { el.focus(); return true; }
+                    if (names.some(a => exact ? lc(a) === lc(label) : (a || '').toLowerCase().includes(label.toLowerCase()))) { el.focus(); return true; }
                   }
                   return false;
-                })(${JSON.stringify(target)})`);
+                })(${JSON.stringify(target)}, ${exactNamesOnly()})`);
                 if (found) focused = true;
               }
             } catch (err) { if (isGuardRefusal(err)) throw err; /* else fall through */ }
           }
 
           // The lookup find_field uses (the compiled UI: a field's label may not be its accessibility name), scrolled into view.
-          if (!focused && ctx.platform) {
+          // Not as a step of a batch: this lookup ranks fields by how well their label fits, it has no exact match.
+          if (!focused && ctx.platform && !exactNamesOnly()) {
             try {
               const at = await locateFieldByLabel(ctx.platform, ctx.uiMaps, target);
               if (at.ok) {

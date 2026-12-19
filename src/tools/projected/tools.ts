@@ -44,6 +44,7 @@ import { preferControl, notSelectableReason, failReason, sameElement, inside } f
 import { viaLadder } from '../../platform/ladder';
 import { effectLine, windowChange, type WindowRead } from '../../core/effect';
 import { missText, structuredMissFields, untrusted, targetOf, targetText } from '../../core/miss-text';
+import { exactNamesOnly, sameName } from '../../core/exact-names';
 import { sleep } from '../../sleep';
 import { withGuideHint } from '../../core/guides/hint';
 
@@ -455,6 +456,11 @@ export function buildUnifiedTools(): UnifiedTool[] {
           return setResult(ctx.platform, value, name, '', (res.data as { unverified?: unknown } | undefined)?.unverified === true ? undefined : field,
             { before, type: () => typeIntoField(ctx, value, name, controlType, processId) },
             focusBefore ? { name: focusBefore.name, value: focusBefore.value, secure: focusBefore.secure } : null);
+        }
+        // No field is named exactly that (a step of a batch, core/exact-names.ts): the list is the answer, and the keyboard
+        // fallback below must not type into one of the partial matches.
+        if (res.data?.reason === 'ambiguous') {
+          return { success: false, text: `Set ${quoteScreenText(name)} failed: ${missText(res.data)}.`, targetLabel: name };
         }
         // A refusal is final: "nothing settable here" falls through to typing below, "I will not pick a field for you" must not.
         if ((res.data as { refused?: unknown } | undefined)?.refused === true) {
@@ -1839,7 +1845,9 @@ async function editableTarget(
   ctx: AgentToolContext, name: string, controlType: string | undefined, processId: number | undefined, noSecure = false,
 ): Promise<{ x: number; y: number; el: UiElement } | null> {
   const found = await ctx.platform.findElements({ name, controlType, processId }).catch(() => []);
-  const onScreen = found.filter(el => el.bounds && el.bounds.width > 0 && el.bounds.height > 0 && !el.offscreen);
+  const onScreen = found.filter(el => el.bounds && el.bounds.width > 0 && el.bounds.height > 0 && !el.offscreen)
+    // find also matches a name that only contains the one asked for: a step of a batch types into none of those.
+    .filter(el => !exactNamesOnly() || !name.trim() || sameName(el.name, name));
   // Types are normalized per platform: a label is "Text" everywhere (UIA Text,
   // AT-SPI label) and an editable text view is "Edit" (AT-SPI "text"/"entry").
   const editable = onScreen.filter(el => EDITABLE_ROLE.test(String(el.controlType ?? '')) && !/^text$/i.test(String(el.controlType ?? '')));

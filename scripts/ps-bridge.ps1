@@ -1716,7 +1716,7 @@ function Cmd-GetIdle {
 # Refused: the user's foreground window, a password edit, a Chromium window. An elevated target (UIPI) answers access
 # denied: reported as `uipi`, never retried.
 function Find-DeliverControl {
-    param([long]$root, [string]$kind, [string]$name)
+    param([long]$root, [string]$kind, [string]$name, [bool]$exactOnly = $false)
     $want = if ($kind -eq 'click') { 'BUTTON' } else { 'EDIT' }
     $cands = @()
     foreach ($h in [ClawdMsg]::Children($root)) {
@@ -1737,7 +1737,8 @@ function Find-DeliverControl {
         if ($null -eq $exact -and ($names -contains $w)) { $exact = $h }
         if ($null -eq $part -and (@($names | Where-Object { $_ -and $_.Contains($w) }).Count -gt 0)) { $part = $h }
     }
-    $pick = if ($null -ne $exact) { $exact } else { $part }
+    # -exactOnly (a step of a batch): a control whose name only contains the one asked for is not a match.
+    $pick = if ($null -ne $exact) { $exact } elseif (-not $exactOnly) { $part }
     if ($null -eq $pick) { return @{ reason = 'no-control' } }
     return @{ handle = $pick }
 }
@@ -1765,7 +1766,7 @@ function Cmd-DeliverToWindow {
     $found = $null; $miss = 'no-control'
     foreach ($root in $back) {
         if ([ClawdMsg]::Cls($root) -like 'Chrome_WidgetWin*') { $miss = 'use-cdp'; continue }
-        $f = Find-DeliverControl $root $kind ([string]$cmd.name)
+        $f = Find-DeliverControl $root $kind ([string]$cmd.name) ([bool]$cmd.exact)
         if ($f.handle) { $found = $f.handle; break }
         if ($f.reason -eq 'ambiguous' -or $miss -ne 'use-cdp') { $miss = $f.reason }
     }
@@ -2177,6 +2178,25 @@ function Cmd-InvokeElement {
     $action      = $cmd.action
     $value       = if ($cmd.value)       { $cmd.value }          else { "" }
     $within      = if ($cmd.within)      { ([string]$cmd.within).Trim().ToLower() } else { "" }
+    # exact (a step of a batch, where the caller cannot look at the result before the next step runs): only an element
+    # named exactly that (pass 1) is acted on. With none, the partial matches (passes 2-4) come back as an ambiguous miss
+    # with `inexact`, the best pass first, and nothing is done.
+    $exactOnly   = [bool]$cmd.exact
+    $near        = New-Object System.Collections.ArrayList
+    # One row of an ambiguous list. Structured, like every miss: the names are screen text and go in fields, never in a
+    # sentence. A place only when it is on a monitor (a minimized window's -32000 is no place to click, #364), and the
+    # window or dialog the element is in, so the caller can name it with `within` (#382).
+    $rowOf = { param($el, $monitors)
+        $c = $el.Current; $b = $c.BoundingRectangle
+        $row = @{ name = [string]$c.Name; controlType = [string]$c.ControlType.ProgrammaticName }
+        if (-not $b.IsEmpty -and -not [double]::IsInfinity($b.X)) {
+            $at = @{ x = [int]$b.X; y = [int]$b.Y; width = [int]$b.Width; height = [int]$b.Height }
+            if ($at.width -gt 0 -and $at.height -gt 0 -and (Test-RectOnMonitor $at $monitors)) { $row.bounds = $at }
+        }
+        $box = Get-ContainerOf $el
+        if ($box) { $row.container = $box }
+        $row
+    }
     # The element acted on, for the reply (the dispatcher adds it to a success): the one pressed, not the name asked for.
     $script:invokeTarget = $null
 
@@ -2252,6 +2272,11 @@ function Cmd-InvokeElement {
                 if (-not $box -or -not $box.name.Trim().ToLower().Contains($within)) { $passOf[$k] = 0 }
             }
         }
+        if ($exactOnly) {
+            for ($k = 0; $k -lt $names.Count; $k++) {
+                if ($passOf[$k] -gt 1) { [void]$near.Add(@{ el = $candidates[$k]; pass = $passOf[$k] }); $passOf[$k] = 0 }
+            }
+        }
         $pickedPass = 0
         if ($valueAction) {
             foreach ($pass in 1, 2, 3, 4) {
@@ -2295,21 +2320,8 @@ function Cmd-InvokeElement {
             if ($null -ne $pick) {
                 if ($pick.hidden) { $hiddenOnly = $true }
                 elseif ($null -ne $pick.ambiguous) {   # @(0), one candidate at index 0, is falsy
-                    # Structured, like every miss: the names are screen text and go in fields, never in a sentence. A place
-                    # only when it is on a monitor (a minimized window's -32000 is no place to click, #364), and the window
-                    # or dialog each one is in, so the caller can name it with `within` (#382).
                     $monitors = Get-MonitorRects
-                    $list = @(foreach ($i in @($pick.ambiguous | Select-Object -First 8)) {
-                        $c = $candidates[$i].Current; $b = $c.BoundingRectangle
-                        $row = @{ name = [string]$c.Name; controlType = [string]$c.ControlType.ProgrammaticName }
-                        if (-not $b.IsEmpty -and -not [double]::IsInfinity($b.X)) {
-                            $at = @{ x = [int]$b.X; y = [int]$b.Y; width = [int]$b.Width; height = [int]$b.Height }
-                            if ($at.width -gt 0 -and $at.height -gt 0 -and (Test-RectOnMonitor $at $monitors)) { $row.bounds = $at }
-                        }
-                        $box = Get-ContainerOf $candidates[$i]
-                        if ($box) { $row.container = $box }
-                        $row
-                    })
+                    $list = @(foreach ($i in @($pick.ambiguous | Select-Object -First 8)) { & $rowOf $candidates[$i] $monitors })
                     $miss = @{ success=$false; action=$action; reason="ambiguous"; candidates=$list; error="Several elements match" }
                     if ($pick.inexact) { $miss.inexact = $true }
                     if ($minimized) { $miss.minimized = $true }
@@ -2329,6 +2341,12 @@ function Cmd-InvokeElement {
     if ($null -eq $element -and $hiddenOnly) {
         # No bounds: a click at a place on no monitor lands nowhere, or on something else.
         return @{ success=$false; action=$action; reason="hidden"; error="Element is on no monitor" }
+    }
+    if ($null -eq $element -and $near.Count -gt 0) {
+        $bestPass = ($near | ForEach-Object { $_.pass } | Measure-Object -Minimum).Minimum
+        $monitors = Get-MonitorRects
+        $list = @(foreach ($n in @($near | Where-Object { $_.pass -eq $bestPass } | Select-Object -First 8)) { & $rowOf $n.el $monitors })
+        return @{ success=$false; action=$action; reason="ambiguous"; inexact=$true; candidates=$list; error="No element is named exactly that" }
     }
     if ($null -eq $element) {
         return @{ success=$false; reason="not_found"; otherWindows=(Get-ScopeOtherWindows $wpid $scopeWindows); error="Element not found" }

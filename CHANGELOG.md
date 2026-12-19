@@ -132,6 +132,9 @@ All notable changes to Clawd Cursor will be documented in this file.
   Thinking Orbs (MIT); the notice is in `scripts/THIRD_PARTY_NOTICES.md`.
 
 ### Fixed
+- **A batch step acts only on an exact name match.** Inside `batch`, a step that names an element which matches only
+  partly ("Blue" for "Blue-gray") does nothing: the batch halts before it, names the closest elements and says that
+  nothing from that step on ran. A single call still takes the partial match and says what it matched.
 - **The pill works on Windows with a non-UTF-8 code page** (for example Chinese, Korean or Japanese Windows).
 - **A refusal is never reported as `UNKNOWN`:** every refusal a tool writes maps to its own result code.
 - **Drags draw on every Windows canvas.** Each pointer move is now a real mouse event, queued in order with the press and

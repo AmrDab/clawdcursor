@@ -66,6 +66,7 @@ import { matchWindows, selectionProblem, describeWindow, pickAmongSameTitle } fr
 import { getTarget, recentlyOpened } from '../core/target-window';
 import { sleep } from '../sleep';
 import { structuredMissFields, targetOf } from '../core/miss-text';
+import { exactFor, exactNamesOnly, noteInexactMiss } from '../core/exact-names';
 import { psOpts, powershellExe, windowsDirExe } from './ps-spawn';
 import { markStep, timeStep } from '../core/observability/steps';
 import * as os from 'os';
@@ -927,7 +928,8 @@ export class WindowsAdapter implements PlatformAdapter {
 
   async deliverToWindow(target: DeliverTarget, input: DeliverInput): Promise<DeliverResult> {
     try {
-      const r = await psRunner.run({ cmd: 'deliver-to-window', ...target, ...input }) as Record<string, unknown> | null;
+      // A step of a batch: a control whose name only contains the one asked for is not a match (core/exact-names.ts).
+      const r = await psRunner.run({ cmd: 'deliver-to-window', ...target, ...input, ...(exactNamesOnly() ? { exact: true } : {}) }) as Record<string, unknown> | null;
       return {
         success: r?.success === true,
         ...(typeof r?.method === 'string' ? { method: r.method } : {}),
@@ -1031,7 +1033,10 @@ export class WindowsAdapter implements PlatformAdapter {
         ...(ct !== undefined ? { controlType: ct } : {}),
         ...(query.value !== undefined ? { value: query.value } : {}),
         ...(query.within ? { within: query.within } : {}),
+        // A step of a batch acts only on an element named exactly that (core/exact-names.ts).
+        ...(exactFor(query.action ?? 'click') ? { exact: true } : {}),
       }) as Promise<any>);
+      noteInexactMiss(query.name, structuredMissFields(result));
       if (focus === 'kept') this.noteRoute('R0 by name, focus not moved');
       else if (focus === 'gave-back') this.noteRoute('R0 by name, gave your window back');
       else if (focus === 'lost') this.noteRoute('R0 by name, but it took the foreground and your window could not be put back');

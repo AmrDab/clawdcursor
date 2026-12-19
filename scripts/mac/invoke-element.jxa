@@ -136,7 +136,8 @@ function run(argv) {
             name: null, 
             role: null, 
             processId: null,
-            value: null
+            value: null,
+            exact: false
         };
         // Windows ControlType → macOS AX role mapping. Not find-element.jxa's: ComboBox, TabItem and ListItem map differently.
         var CONTROL_TYPE_MAP = {
@@ -167,6 +168,9 @@ function run(argv) {
                 params.processId = parseInt(argv[++i], 10);
             } else if ((a === '-value' || a === '-Value') && hasNext) {
                 params.value = argv[++i];
+            } else if (a === '-Exact') {
+                // A step of a batch: only an element named exactly that is acted on.
+                params.exact = true;
             } else if (a === '-ArgsStdin') {
                 // The name and the value to set arrive as one JSON object on stdin, not argv: argv is readable by every
                 // process on the Mac, and the value can be a password.
@@ -219,7 +223,7 @@ function run(argv) {
         var best = pickBest(matches, params.action);
         targetElement = best ? best.el : null;
         // A name that only CONTAINS the one asked for ("What's New" for "New") is never pressed in silence (#376).
-        if (best && params.name && !best.exact && !best.prefix && /^(click|toggle|select|expand|collapse)$/.test(params.action)) {
+        if (best && params.name && !best.exact && ((params.exact && params.action !== 'get-value') || (!best.prefix && /^(click|toggle|select|expand|collapse)$/.test(params.action)))) {
             return JSON.stringify({
                 success: false, reason: 'ambiguous', inexact: true, error: 'no element is named exactly that',
                 candidates: matches.slice(0, 8).map(function (m) { return { name: String(m.name || ''), controlType: String(m.role || '') }; })

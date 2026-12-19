@@ -8,6 +8,7 @@
 
 import { fenceWindowList } from '../core/fence';
 import { structuredMissFields } from '../core/miss-text';
+import { exactFor, noteInexactMiss } from '../core/exact-names';
 import { execFile } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
@@ -397,7 +398,9 @@ export class AccessibilityBridge {
         ...(ct               && { controlType:  ct }),
         ...(opts.value        && { value:        opts.value }),
         ...(opts.within       && { within:       opts.within }),
+        ...(exactFor(opts.action) && { exact:  true }),
       }) as any;
+      noteInexactMiss(opts.name, structuredMissFields(result));
       return result;
     }
     if (IS_MAC) {

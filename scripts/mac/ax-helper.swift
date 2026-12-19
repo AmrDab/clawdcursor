@@ -1543,7 +1543,10 @@ func cmdInvoke() -> Never {
     }
     // A name that only CONTAINS the one asked for ("What's New" for "New") is never pressed in silence (#376): the matches are
     // listed and the caller names the one it means in full.
-    if pressingActions.contains(action) && aim.name != nil && !best.exact && !best.prefix {
+    // --exact 1 (a step of a batch, where the caller cannot look at the result before its next step runs): the same for a
+    // name the best hit only starts with, and for every action but a value read.
+    let exactOnly = opts["exact"] == "1" && action != "get-value"
+    if aim.name != nil && !best.exact && (exactOnly || (pressingActions.contains(action) && !best.prefix)) {
         let list = rankHits(found.hits, action: action).prefix(8).map { h -> [String: Any] in
             var d: [String: Any] = ["name": h.name, "controlType": h.role]
             if let g = elementRect(h.element) { d["bounds"] = g.rect }
