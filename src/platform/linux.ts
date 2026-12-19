@@ -53,7 +53,6 @@ import { llmSize } from './coord-scale';
 import { matchWindows, selectionProblem, describeWindow } from './window-match';
 import { sleep } from '../sleep';
 import { structuredMissFields, targetOf } from '../core/miss-text';
-import { exactFor, noteInexactMiss } from '../core/exact-names';
 import { wellFormed } from './mac-ax';
 import { modifierOf, splitCombo, type Modifier } from './keys';
 
@@ -812,8 +811,6 @@ export class LinuxAdapter implements PlatformAdapter {
     if (!query.name && query.automationId) return { success: false, data: { error: 'an automationId cannot be looked up on this platform: pass the element name' } };
     try {
       const args = ['--cmd', 'invoke', '--action', query.action ?? 'click'];
-      // A step of a batch acts only on an element named exactly that (core/exact-names.ts).
-      if (exactFor(query.action ?? 'click')) args.push('--exact');
       if (query.controlType) args.push(`--role=${atspiRoleQuery(query.controlType)}`);
       const scope = await this.a11yScope(query.processId);
       const { stdout } = await this.runAtspi([...args, ...scope.args], {
@@ -839,7 +836,6 @@ export class LinuxAdapter implements PlatformAdapter {
       // e.g. "exists but is not visible on screen" — say why, not just "missed".
       if (result?.success !== true && typeof result?.error === 'string') data.error = result.error;
       if (result?.success !== true) Object.assign(data, structuredMissFields(result));
-      noteInexactMiss(query.name, data);
       return {
         success: result?.success === true,
         ...(bounds ? { bounds } : {}),

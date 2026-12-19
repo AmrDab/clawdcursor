@@ -98,7 +98,7 @@ describe('browser type: a wrapper is resolved to its input (#13)', () => {
   });
 });
 
-describe('browser click text: exact, then prefix, then substring; visible and enabled only (#14)', () => {
+describe('browser click text: the exact text only, a partial match is listed; visible and enabled only (#14)', () => {
   type Btn = { text: string; hidden?: boolean; disabled?: boolean };
   /**
    * A frame whose evaluateHandle runs the real page function against `buttons`, in a minimal DOM: just enough of
@@ -142,19 +142,24 @@ describe('browser click text: exact, then prefix, then substring; visible and en
   });
 
   it('hidden and disabled controls are skipped', async () => {
-    const { d, clicked } = driverWith([{ text: 'Go', hidden: true }, { text: 'Go', disabled: true }, { text: 'Go now' }]);
+    // The hidden and the disabled "Go" are not candidates; "Go now" only starts with the text, so it is listed, not clicked.
+    const { d, clicked } = driverWith([{ text: 'Go', hidden: true }, { text: 'Go', disabled: true }, { text: 'Go now' }, { text: 'GO' }]);
     const r = await d.clickByText('Go');
     expect(r.success).toBe(true);
-    expect(clicked).toEqual(['Go now']);
+    expect(clicked).toEqual(['GO']);
+    const none = driverWith([{ text: 'Go', hidden: true }, { text: 'Go', disabled: true }, { text: 'Go now' }]);
+    const miss = await none.d.clickByText('Go');
+    expect(miss.success).toBe(false);
+    expect(miss.near).toEqual([{ name: 'Go now', controlType: 'button' }]);
+    expect(none.clicked).toEqual([]);
   });
 
-  it('several inexact matches fail with a short list and click nothing', async () => {
+  it('inexact matches, one or several, fail with a short list and click nothing', async () => {
     const { d, clicked } = driverWith([{ text: 'Search tips' }, { text: 'Search results' }]);
     const r = await d.clickByText('Search');
     expect(r.success).toBe(false);
-    expect(r.error).toContain('matches several elements');
-    expect(r.error).toContain('Search tips');
-    expect(r.error).toContain('Search results');
+    expect(r.error).toContain('no element has exactly the text "Search", nothing was clicked');
+    expect(r.near?.map(n => n.name)).toEqual(['Search tips', 'Search results']);
     expect(clicked).toEqual([]);
   });
 

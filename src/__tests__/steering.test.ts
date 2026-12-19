@@ -315,6 +315,7 @@ describe('9. parameter descriptions per compound, and the description limit', ()
 
   it('accessibility purpose, system timeout and text, window space, browser text and selector', () => {
     expect(tool('accessibility').parameters.purpose.description).toBe('find_field: what the field is for, e.g. "email". compile_ui: general | find_text | act.');
+    expect(tool('accessibility').parameters.name.description).toMatch(/An act \(invoke, set_value, toggle, select, expand, collapse, focus\) takes the name in full.*never acted on/);
     expect(tool('system').parameters.timeout.description).toMatch(/^pause_for_user: .*waiting/);
     expect(tool('system').parameters.text.description).toMatch(/^clipboard_write:/);
     expect(tool('window').parameters.space.description).toMatch(/resize/);
@@ -339,7 +340,7 @@ describe('9. parameter descriptions per compound, and the description limit', ()
 describe('11. server instructions', () => {
   it('compact: TO SEE / TO ACT ladder, pause text untouched', async () => {
     const { instructions } = await connect(true);
-    expect(instructions).toContain('TO SEE: (1) accessibility read_tree lists the window\'s elements by name; (2) system copy_all_text gives the exact text of a page (find returns only the lines with one value); (3) system ocr reads the screen when read_tree is empty. TO ACT: (1) accessibility invoke with name clicks an element, set_value types into a field; (2) if the name is not found, accessibility smart_click with target = the visible label; (3) only for a target with no name and no text: computer screenshot, then computer click with x,y from that image.');
+    expect(instructions).toContain('TO SEE: (1) accessibility read_tree lists the window\'s elements by name; (2) system copy_all_text gives the exact text of a page (find returns only the lines with one value); (3) system ocr reads the screen when read_tree is empty. TO ACT: (1) accessibility invoke with name clicks an element, set_value types into a field (give the name in full: an act never lands on a partial match, it lists the exact names instead); (2) if the name is not found, accessibility smart_click with target = the visible label; (3) only for a target with no name and no text: computer screenshot, then computer click with x,y from that image.');
     expect(instructions).toContain('Roadblocks only the user can clear');
   });
 });

@@ -41,7 +41,6 @@ import { recordAgentBrowserOwner, closeOwnedAgentBrowser } from './agent-browser
 import { agentProfileDir, proveAgentBrowser, waitForAgentBrowser } from './agent-browser-proof';
 import { fenceActive } from '../core/fence';
 import { quoteScreenText } from '../core/untrusted-screen-content';
-import { exactNamesOnly, noteInexact } from '../core/exact-names';
 import { guardInputMethods } from './pointer-guard';
 
 /**
@@ -216,7 +215,15 @@ export interface CDPInteractionResult {
   frame?: string;
   /** What a click by text hit, as the page names it (e.g. `<button> "Search"`), so the reply says which element took it. */
   clicked?: string;
+  /**
+   * A click by text / type by label found no element named exactly that (core/exact-names.ts): the partial matches, by name
+   * and tag. Nothing was acted on; the tool lists them as the structured miss (core/miss-text.ts).
+   */
+  near?: NearMatch[];
 }
+
+/** An element whose text or label only starts with or contains the one asked for. Its name is page text. */
+export interface NearMatch { name: string; controlType: string }
 
 /** Elements a type goes into: a text input, a textarea, or an editable element. A wrapper around one is not itself typeable. */
 const EDITABLE = 'input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=file]), textarea, [contenteditable]:not([contenteditable=false])';
@@ -836,103 +843,6 @@ export class CDPDriver {
     return results.length > 0 ? results[0] : null;
   }
 
-  /**
-   * Find form fields by their associated label text.
-   * Handles both <label for="..."> and label wrapping the input.
-   */
-  async findFieldByLabel(labelText: string, frame: Frame = this.requirePage().mainFrame()): Promise<DOMElementInfo | null> {
-    const result: DOMElementInfo | null = await frame.evaluate(
-      (searchLabel: string) => {
-        const lower = searchLabel.toLowerCase();
-
-        // Strategy 1: <label for="inputId">Label Text</label>
-        const labels = document.querySelectorAll('label');
-        for (const label of labels) {
-          if ((label.textContent || '').trim().toLowerCase().includes(lower)) {
-            const forId = label.getAttribute('for');
-            if (forId) {
-              const input = document.getElementById(forId);
-              if (input) {
-                const rect = input.getBoundingClientRect();
-                return {
-                  selector: `#${input.id}`,
-                  tagName: input.tagName.toLowerCase(),
-                  text: '',
-                  id: input.id || '',
-                  className: typeof input.className === 'string' ? input.className : '',
-                  role: input.getAttribute('role') || '',
-                  ariaLabel: input.getAttribute('aria-label') || '',
-                  type: (input as HTMLInputElement).type || '',
-                  placeholder: (input as HTMLInputElement).placeholder || '',
-                  name: input.getAttribute('name') || '',
-                  bounds: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
-                  isVisible: rect.width > 0 && rect.height > 0,
-                  isEnabled: !(input as HTMLInputElement).disabled,
-                };
-              }
-            }
-            // Strategy 2: label wraps input
-            const input = label.querySelector('input, textarea, select');
-            if (input) {
-              const htmlInput = input as HTMLElement;
-              const rect = input.getBoundingClientRect();
-              return {
-                selector: htmlInput.id ? `#${htmlInput.id}` : '',
-                tagName: input.tagName.toLowerCase(),
-                text: '',
-                id: htmlInput.id || '',
-                className: typeof htmlInput.className === 'string' ? htmlInput.className : '',
-                role: input.getAttribute('role') || '',
-                ariaLabel: input.getAttribute('aria-label') || '',
-                type: (input as HTMLInputElement).type || '',
-                placeholder: (input as HTMLInputElement).placeholder || '',
-                name: input.getAttribute('name') || '',
-                bounds: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
-                isVisible: rect.width > 0 && rect.height > 0,
-                isEnabled: !(input as HTMLInputElement).disabled,
-              };
-            }
-          }
-        }
-
-        // Strategy 3: aria-label match on input/textarea
-        const inputs = document.querySelectorAll('input, textarea, select, [contenteditable="true"]');
-        for (const input of inputs) {
-          const ariaLabel = (input.getAttribute('aria-label') || '').toLowerCase();
-          const placeholder = ((input as HTMLInputElement).placeholder || '').toLowerCase();
-          const name = (input.getAttribute('name') || '').toLowerCase();
-
-          if (ariaLabel.includes(lower) || placeholder.includes(lower) || name.includes(lower)) {
-            const htmlInput = input as HTMLElement;
-            const rect = input.getBoundingClientRect();
-            if (rect.width > 0 && rect.height > 0) {
-              return {
-                selector: htmlInput.id ? `#${htmlInput.id}` : '',
-                tagName: input.tagName.toLowerCase(),
-                text: '',
-                id: htmlInput.id || '',
-                className: typeof htmlInput.className === 'string' ? htmlInput.className : '',
-                role: input.getAttribute('role') || '',
-                ariaLabel: input.getAttribute('aria-label') || '',
-                type: (input as HTMLInputElement).type || '',
-                placeholder: (input as HTMLInputElement).placeholder || '',
-                name: input.getAttribute('name') || '',
-                bounds: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
-                isVisible: true,
-                isEnabled: !(input as HTMLInputElement).disabled,
-              };
-            }
-          }
-        }
-
-        return null;
-      },
-      labelText,
-    );
-
-    return result;
-  }
-
   // ════════════════════════════════════════════════════════════════════
   // ELEMENT INTERACTION
   // ════════════════════════════════════════════════════════════════════
@@ -969,32 +879,28 @@ export class CDPDriver {
   }
 
   /**
-   * Click an element by its visible text content. A visible, enabled control whose text or label IS `text` wins; then one
-   * that starts with it; then one that holds it. Several of the last two kinds are refused with a short list, since the
-   * first of them is a guess. The reply says which element took the click. As a step of a batch (core/exact-names.ts) only
-   * the first kind is clicked: one that starts with or holds the text is listed, not clicked.
+   * Click an element by its visible text content: a visible, enabled control whose text or label IS `text` (case and
+   * spacing aside), on the page before its iframes. One that only starts with it or holds it is never clicked ("Save" is
+   * not "Save as", core/exact-names.ts): those come back in `near`. The reply says which element took the click.
    */
   async clickByText(text: string, deadline = Infinity, inFrame?: string): Promise<CDPInteractionResult> {
     this.requirePage();
     try {
       // Per frame, both passes (named controls, then locators) before the next frame: a match on the page always wins over
       // an iframe's. `deadline` stops the iframe walk and caps the locator click (#101).
-      const exactOnly = exactNamesOnly();
-      const found = await this.inFrames(async (f): Promise<{ el?: ElementHandle; loc?: Locator; ambiguous?: string[] } | null> => {
-        const byControl = await this.controlByText(f, text, exactOnly);
-        if (byControl) return byControl;
-        return this.locatorByText(f, text, exactOnly);
+      const near: NearMatch[] = [];
+      const found = await this.inFrames(async (f): Promise<{ el?: ElementHandle; loc?: Locator } | null> => {
+        const byControl = await this.controlByText(f, text);
+        if (byControl?.el) return byControl;
+        const byLocator = await this.locatorByText(f, text);
+        if (byLocator?.loc) return byLocator;
+        if (!near.length) near.push(...(byControl?.near ?? byLocator?.near ?? []));
+        return null;
       }, { deadline, frame: inFrame });
+      if (!found && near.length) return { success: false, error: `no element has exactly the text "${text}", nothing was clicked`, near };
       if (!found) return { success: false, error: `no element found with text "${text}" in ${await this.searched(inFrame)}` };
       if ('foreign' in found) return this.foreign(found.foreign);
       const frame = this.frameUrl(found.frame);
-      if (found.hit.ambiguous && exactOnly) {
-        noteInexact(text, found.hit.ambiguous);
-        return { success: false, error: `no element has exactly the text "${text}", nothing was clicked; the closest: ${found.hit.ambiguous.join(', ')}. Give its full text, or click it by its selector (cdp_page_context lists them)` };
-      }
-      if (found.hit.ambiguous) {
-        return { success: false, error: `"${text}" matches several elements and none exactly: ${found.hit.ambiguous.join(', ')}. Click one by its selector (cdp_page_context lists them), or give its full text` };
-      }
       if (found.hit.el) {
         // A JS click works on background tabs
         const clicked = await found.hit.el.evaluate((el: Element) => {
@@ -1017,13 +923,11 @@ export class CDPDriver {
   }
 
   /**
-   * clickByText's first pass in one frame: among the visible, enabled buttons, links, menu items and tabs, the one whose text
-   * or aria-label is `text`, else starts with it, else holds it (case and spacing aside). A tie in the first tier takes the
-   * first; a tie in the others is returned as a list of names, not a pick.
+   * clickByText's first pass in one frame: among the visible, enabled buttons, links, menu items and tabs, the first whose
+   * text or aria-label is `text` (case and spacing aside). With none, `near`: those whose name starts with it, else holds it.
    */
-  private async controlByText(f: Frame, text: string, exactOnly = false): Promise<{ el?: ElementHandle; ambiguous?: string[] } | null> {
-    const h = await f.evaluateHandle((arg: string | { searchText: string; exactOnly: boolean }) => {
-      const { searchText, exactOnly } = typeof arg === 'string' ? { searchText: arg, exactOnly: false } : arg;
+  private async controlByText(f: Frame, text: string): Promise<{ el?: ElementHandle; near?: NearMatch[] } | null> {
+    const h = await f.evaluateHandle((searchText: string) => {
       const norm = (t: string) => t.replace(/\s+/g, ' ').trim().toLowerCase();
       const want = norm(searchText);
       const seen = new Set<Element>();
@@ -1044,23 +948,24 @@ export class CDPDriver {
       }
       const best = tiers.find(t => t.length);
       if (!best) return null;
-      if (best === tiers[0] || (best.length === 1 && !exactOnly)) return best[0];
+      if (best === tiers[0]) return best[0];
       return {
-        ambiguous: best.slice(0, 5).map(el => `<${el.tagName.toLowerCase()}> "${(el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 40)}"`),
+        near: best.slice(0, 5).map(el => ({ name: (el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 80), controlType: el.tagName.toLowerCase() })),
       };
-    }, exactOnly ? { searchText: text, exactOnly } : text);
+    }, text);
     const el = h.asElement();
     if (el) return { el };
-    const v = await h.jsonValue().catch(() => null) as { ambiguous?: string[] } | null;
-    return v?.ambiguous ? { ambiguous: v.ambiguous.map(quoteScreenText) } : null;
+    const v = await h.jsonValue().catch(() => null) as { near?: NearMatch[] } | null;
+    return v?.near ? { near: v.near } : null;
   }
 
   /**
-   * clickByText's second pass in one frame: Playwright locators (role name, then any text), exact names before partial ones,
-   * visible and enabled matches only. Several partial matches come back as a list of names, not a pick.
+   * clickByText's second pass in one frame: Playwright locators (role name, then any text), visible and enabled matches
+   * only. Exact names first; of the partial ones only text that differs in case or spacing is that text, the rest is `near`.
    */
-  private async locatorByText(f: Frame, text: string, exactOnly = false): Promise<{ loc?: Locator; ambiguous?: string[] } | null> {
+  private async locatorByText(f: Frame, text: string): Promise<{ loc?: Locator; near?: NearMatch[] } | null> {
     const norm = (t: string) => t.replace(/\s+/g, ' ').trim().toLowerCase();
+    const near: NearMatch[] = [];
     for (const exact of [true, false]) {
       for (const locator of [
         f.getByRole('button', { name: text, exact }),
@@ -1075,15 +980,15 @@ export class CDPDriver {
           if (await el.isVisible().catch(() => false) && await el.isEnabled().catch(() => false)) usable.push(el);
         }
         if (!usable.length) continue;
-        if (exact || (usable.length === 1 && !exactOnly)) return { loc: usable[0] };
+        if (exact) return { loc: usable[0] };
         const texts = await Promise.all(usable.map(async el => ((await el.textContent().catch(() => '')) ?? '').replace(/\s+/g, ' ').trim()));
         // Playwright's exact pass is case-sensitive: text that differs only in case or spacing is still that text.
-        const same = exactOnly ? texts.findIndex(t => norm(t) === norm(text)) : -1;
+        const same = texts.findIndex(t => norm(t) === norm(text));
         if (same !== -1) return { loc: usable[same] };
-        return { ambiguous: texts.map(t => quoteScreenText(t.slice(0, 40))) };
+        if (!near.length) near.push(...texts.map(t => ({ name: t.slice(0, 80), controlType: 'text' })));
       }
     }
-    return null;
+    return near.length ? { near } : null;
   }
 
   /**
@@ -1141,36 +1046,29 @@ export class CDPDriver {
   }
 
   /**
-   * Type into a field found by its label or aria-label. As a step of a batch (core/exact-names.ts) only a field whose label
-   * IS `label` (case and spacing aside) is typed into: one whose label only holds it is named, not filled.
+   * Type into the field whose label, aria-label, placeholder or name attribute IS `label` (case, spacing and a trailing colon aside). A
+   * field whose label only holds it is never typed into (core/exact-names.ts): those come back in `near`.
    */
   async typeByLabel(label: string, text: string, inFrame?: string): Promise<CDPInteractionResult> {
     this.requirePage();
     try {
-      // Per frame, main first: Playwright's getByLabel() (handles <label>, aria-label, aria-labelledby), then our custom label finder.
-      const exactOnly = exactNamesOnly();
-      const closest: string[] = [];
-      const hit = await this.inFrames(async (f): Promise<Locator | string | null> => {
-        if (exactOnly) {
-          const whole = new RegExp(`^\\s*${label.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')}\\s*$`, 'i');
-          for (const named of [f.getByLabel(whole), f.getByPlaceholder(whole)]) if ((await named.count()) > 0) return named.first();
-          const part = f.getByLabel(label);
-          for (let i = 0, n = Math.min(await part.count().catch(() => 0), 3); i < n; i++) {
-            closest.push(await part.nth(i).evaluate((el: Element) => el.getAttribute('aria-label') || (el as HTMLInputElement).labels?.[0]?.textContent || (el as HTMLInputElement).placeholder || '', undefined, { timeout: 1000 }).catch(() => ''));
-          }
-          return null;
+      // Per frame, main first. Playwright's getByLabel() handles <label>, aria-label and aria-labelledby.
+      const whole = new RegExp(`^\\s*${label.trim().replace(/:$/, '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')}\\s*:?\\s*$`, 'i');
+      const near: NearMatch[] = [];
+      const hit = await this.inFrames(async (f): Promise<Locator | null> => {
+        // Its name attribute too (a search box with no label, name="q"): equal, case aside, where a label only had to hold it.
+        const byAttr = /^[\w.-]+$/.test(label.trim()) ? [f.locator(`:is(input, textarea, select)[name="${label.trim()}" i]`)] : [];
+        for (const named of [f.getByLabel(whole), f.getByPlaceholder(whole), ...byAttr]) if ((await named.count()) > 0) return named.first();
+        const part = f.getByLabel(label);
+        for (let i = 0, n = Math.min(await part.count().catch(() => 0), 3); i < n && near.length < 3; i++) {
+          const name = await part.nth(i).evaluate((el: Element) => el.getAttribute('aria-label') || (el as HTMLInputElement).labels?.[0]?.textContent || (el as HTMLInputElement).placeholder || '', undefined, { timeout: 1000 }).catch(() => '');
+          if (name.trim()) near.push({ name: name.replace(/\s+/g, ' ').trim().slice(0, 80), controlType: 'field' });
         }
-        const locator = f.getByLabel(label);
-        if ((await locator.count()) > 0) return locator.first();
-        return (await this.findFieldByLabel(label, f))?.selector || null;
+        return null;
       }, { frame: inFrame });
-      if (!hit && closest.length) {
-        noteInexact(label, closest);
-        return { success: false, error: `no field is labelled exactly "${label}", nothing was typed; the closest: ${closest.filter(Boolean).map(c => quoteScreenText(c.replace(/\s+/g, ' ').trim().slice(0, 40))).join(', ')}. Give its full label, or its selector` };
-      }
+      if (!hit && near.length) return { success: false, error: `no field is labelled exactly "${label}", nothing was typed`, near };
       if (!hit) return { success: false, error: `field not found with label "${label}" in ${await this.searched(inFrame)}` };
       if ('foreign' in hit) return this.foreign(hit.foreign);
-      if (typeof hit.hit === 'string') return this.typeIn(hit.frame, hit.hit, text);
 
       const field = (await editableOf(hit.hit)) ?? hit.hit;   // a label can name a wrapper: fill and read the input inside it
       await field.fill(text, { timeout: 5000, force: true });

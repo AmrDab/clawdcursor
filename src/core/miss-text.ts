@@ -76,7 +76,7 @@ export function structuredMissFields(r: unknown): Record<string, unknown> {
   if (o.cascade === true) out.cascade = true;
   if (reason === 'ambiguous') {
     out.candidates = candidatesOf(o.candidates);
-    // No element is named exactly that: the ones listed only contain the name (#376).
+    // No element is named exactly that: the ones listed only start with or contain the name (#376, core/exact-names.ts).
     if (o.inexact === true) out.inexact = true;
     // The window is minimized: its elements have no place on screen to click (#364).
     if (o.minimized === true) out.minimized = true;
@@ -118,8 +118,10 @@ export function missText(d: MissData | undefined, fallback = 'element not found 
         ? 'its window is minimized, so none has a place to click: restore the window first (window {"action":"restore"})'
         : 'or click its position (@x,y is its top-left corner, in screen coordinates)';
       if (d.inexact === true) {
+        // A name that starts with the one asked for is listed too, never acted on (core/exact-names.ts). Text read by OCR
+        // and a page's elements are listed without a place: only a screen rect is one to click.
         return `no element is named exactly that: ${list.length || 'the'} element${list.length === 1 ? '' : 's'} on screen only contain${list.length === 1 ? 's' : ''} it, nothing was done; ` +
-          `to press one, call again with its full name as listed, ${place}:${block}`;
+          `to act on one, call again with its full name as listed${d.minimized === true || list.some(c => c.bounds) ? `, ${place}` : ''}:${block}`;
       }
       // within helps only when the listed ones are in different windows or dialogs.
       const within = new Set(list.map(c => c.container?.name)).size > 1 ? 'pick one with within (the window or dialog it is in, as listed), or ' : '';

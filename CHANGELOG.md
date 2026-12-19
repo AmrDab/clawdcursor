@@ -132,9 +132,16 @@ All notable changes to Clawd Cursor will be documented in this file.
   Thinking Orbs (MIT); the notice is in `scripts/THIRD_PARTY_NOTICES.md`.
 
 ### Fixed
-- **A batch step acts only on an exact name match.** Inside `batch`, a step that names an element which matches only
-  partly ("Blue" for "Blue-gray") does nothing: the batch halts before it, names the closest elements and says that
-  nothing from that step on ran. A single call still takes the partial match and says what it matched.
+- **An act by name lands only on an exact name match.** `invoke`, `focus`, `set_value`, `toggle`, `select`, `expand`,
+  `collapse`, `smart_click`, `smart_type` and browser `click` / `type` by text or label act only on an element whose name
+  is the one asked for; case, spacing, an access-key `&`, a trailing colon and a shortcut suffix aside. A name that only
+  starts with or contains it ("Blue" for "Blue-gray", "Save" inside "Save as") is no longer acted on: the call does
+  nothing, returns `AMBIGUOUS` and lists the exact names to send instead. A single call and a `batch` step behave the
+  same; a batch halts before that step and names the closest elements. Reads (`find`, `state`, `get_value`, `read_tree`,
+  `wait_for`, `expect`) and window titles still match partly. `shortcuts_run` runs only a listed intent: one letter off ("redoo") presses nothing
+  and asks "did you mean", and an app's own shortcut now beats a generic one of the same intent ("forward" in a mail app
+  forwards the message instead of pressing the browser's forward key). In realtime, a spoken card answer is taken only when it names one option, and "close" /
+  "switch to" / "minimize" an app goes by the app's process, not by a window title that holds the word.
 - **The pill works on Windows with a non-UTF-8 code page** (for example Chinese, Korean or Japanese Windows).
 - **A refusal is never reported as `UNKNOWN`:** every refusal a tool writes maps to its own result code.
 - **Drags draw on every Windows canvas.** Each pointer move is now a real mouse event, queued in order with the press and

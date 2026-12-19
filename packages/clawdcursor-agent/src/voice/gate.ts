@@ -285,8 +285,10 @@ export function matchCard(text: string, card: CardInfo, held = false, typed = fa
     const spoken = sig(t);
     const hits = choices.map((c, i) => ({ i, cs: sig(c) })).filter(({ cs }) => spoken.length && cs.length && (cs.every(w => spoken.includes(w)) || spoken.every(w => cs.includes(w))));
     if (hits.length === 1 && !yes && !no) return { choice: hits[0].i };
-    const best = choices.map((c, i) => ({ i, n: sig(c).filter(w => spoken.includes(w)).length })).sort((a, b) => b.n - a.n);
-    if (best[0] && best[0].n > 0 && best[0].n > (best[1]?.n ?? 0) && !yes && !no) return { choice: best[0].i };
+    // Several options hold the words ("Blue", "Blue-gray"): only the one that IS what was said. An option that merely
+    // shares the most words is never taken for the answer ("delete the old file" is not "Keep the old file").
+    const same = hits.filter(({ cs }) => cs.join(' ') === spoken.join(' '));
+    if (same.length === 1 && !yes && !no) return { choice: same[0].i };
     if (yes || no) {
       const first = choices.map(c => norm(c).split(' ')[0]);
       const found = first.findIndex(w => (yes ? LABEL_YES : LABEL_NO).has(w));

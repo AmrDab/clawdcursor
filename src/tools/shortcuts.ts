@@ -3,7 +3,7 @@
  *
  * Two tools:
  *   shortcuts_list    — query available shortcuts by category/context; an app or site with an app guide gets the guide
- *   shortcuts_execute — run a shortcut by intent (fuzzy-matched)
+ *   shortcuts_execute — run a shortcut by intent (the intent as listed; a near miss is named, not run)
  *
  * The shortcuts database is src/shortcuts.ts; these tools let MCP clients use it
  * instead of knowing keyboard combos themselves.
@@ -12,7 +12,8 @@
 import * as os from 'os';
 import {
   shortcutsFor,
-  findShortcut,
+  matchShortcuts,
+  closestShortcut,
   resolveShortcutKey,
   type ShortcutCategory,
   type ShortcutDefinition,
@@ -128,7 +129,7 @@ export function getShortcutTools(): ToolDefinition[] {
     {
       name: 'shortcuts_execute',
       description:
-        'Execute a keyboard shortcut by describing what you want to do (e.g. "scroll down", "close tab", "upvote"). Uses fuzzy matching against the shortcuts database. Provide context (active app name) for app-specific shortcuts like Reddit or Outlook.',
+        'Execute a keyboard shortcut by describing what you want to do (e.g. "scroll down", "close tab", "upvote"). The intent must be one shortcuts_list gives (case, spacing and punctuation aside): a near miss runs nothing and names the closest intent. Provide context (active app name) for app-specific shortcuts like Reddit or Outlook.',
       parameters: {
         intent: {
           type: 'string',
@@ -156,12 +157,25 @@ export function getShortcutTools(): ToolDefinition[] {
           } catch { /* non-fatal — proceed without context */ }
         }
 
-        const match = findShortcut(intent, os.platform(), {
-          contextHint,
-          enableFuzzy: true,
-        });
+        // Only an intent that IS a listed one (spacing and punctuation aside) presses keys: a one-letter miss used to run
+        // the closest shortcut and report it done ("redo" for "undo", core/exact-names.ts).
+        const found = matchShortcuts(intent, os.platform(), { contextHint });
+        if (found.length > 1) {
+          return {
+            text: `"${intent}" names ${found.length} shortcuts here; nothing was pressed. Call again with one of: ${found.map(m => `"${m.canonicalIntent}" (${m.combo}, ${m.shortcut.description})`).join(', ')}.`,
+            isError: true,
+          };
+        }
+        const match = found[0];
 
         if (!match) {
+          const closest = closestShortcut(intent, os.platform(), { contextHint });
+          if (closest) {
+            return {
+              text: `No shortcut matched intent "${intent}"; nothing was pressed. Did you mean "${closest.intent}" (${closest.combo})? Call again with that intent to run it.`,
+              isError: true,
+            };
+          }
           const suggestions = shortcutsFor(os.platform())
             .filter(s => !s.contextHints?.length || (contextHint && s.contextHints.some(h => contextHint.toLowerCase().includes(h.toLowerCase()))))
             .slice(0, 10)

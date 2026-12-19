@@ -437,6 +437,7 @@ export function getCompactTools(): ToolDefinition[] {
         '`invoke`, `set_value`, `toggle` and `select` change the app: before an irreversible one the user did not ask for (Send, Delete, Pay), ask with system pause_for_user.',
       parameters: buildCompoundSchema(ACCESSIBILITY_ACTIONS, {
         purpose: 'find_field: what the field is for, e.g. "email". compile_ui: general | find_text | act.',
+        name: 'Element name. A read (find, state, get_value, wait_for) matches part of it. An act (invoke, set_value, toggle, select, expand, collapse, focus) takes the name in full, case and spacing aside: a name that only starts with or contains yours is listed, never acted on.',
       }),
       category: 'perception',
       safetyTier: 0,

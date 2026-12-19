@@ -75,11 +75,14 @@ describe('macOS invoke-element.jxa', () => {
     expect(fx.rows[49].clicked).toBe(true);
   });
 
-  it('a prefix counts only up to a word boundary: "Sub" for "Subscribe" is listed, not pressed; "Row" for "Row 01" is pressed (#386)', () => {
+  // Was: "Row" pressed "Row 01" (a whole-word prefix). A prefix of any kind is now listed, not pressed (core/exact-names.ts).
+  it('a name that only starts with the one asked for is listed, not pressed: "Sub" for "Subscribe", "Row" for "Row 01" (#386)', () => {
     const fx = fixture();
     expect(runInvoke(fx, ['-ProcessId', '4242', '-Name', 'Sub', '-Action', 'toggle'])).toMatchObject({ success: false, reason: 'ambiguous', inexact: true });
     expect(fx.sub.pressed).toBeUndefined();
-    expect(runInvoke(fx, ['-ProcessId', '4242', '-Name', 'Row', '-Action', 'click']).success).toBe(true);
+    expect(runInvoke(fx, ['-ProcessId', '4242', '-Name', 'Row', '-Action', 'click'])).toMatchObject({ success: false, reason: 'ambiguous', inexact: true });
+    expect(fx.rows.some(r => r.clicked)).toBe(false);
+    expect(runInvoke(fx, ['-ProcessId', '4242', '-Name', 'row 01', '-Action', 'click']).success).toBe(true);
   });
 });
 

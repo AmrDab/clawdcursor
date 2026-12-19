@@ -174,7 +174,7 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
         ? 'TO SEE: (1) accessibility read_tree lists the window\'s elements by name; ' +
           '(2) system copy_all_text gives the exact text of a page (find returns only the lines with one value); ' +
           '(3) system ocr reads the screen when read_tree is empty. ' +
-          'TO ACT: (1) accessibility invoke with name clicks an element, set_value types into a field; ' +
+          'TO ACT: (1) accessibility invoke with name clicks an element, set_value types into a field (give the name in full: an act never lands on a partial match, it lists the exact names instead); ' +
           '(2) if the name is not found, accessibility smart_click with target = the visible label; ' +
           '(3) only for a target with no name and no text: computer screenshot, then computer click with x,y from that image. '
         : 'To minimize tokens, follow the cost-class prefix on each tool — ' +

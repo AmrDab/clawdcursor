@@ -733,10 +733,16 @@ DIALOG_ROLES = {'dialog', 'alert', 'file chooser'}
 CONTAINER_ROLES = DIALOG_ROLES | {'frame', 'window', 'document web', 'document frame'}
 
 
+def name_key(n: str) -> str:
+    """A name as it is compared for an exact match: without doubled spaces or a label's trailing colon ("File name:")."""
+    n = ' '.join(n.split())
+    return n[:-1].rstrip() if n.endswith(':') else n
+
+
 def name_tier(n: str, name_l: str) -> int:
     """1 the name is the one asked for, 2 it starts with it as a whole word, 3 it contains it, 0 no match: exact beats prefix beats
-    substring (#386). Case and padding ignored."""
-    if n == name_l:
+    substring (#386). Case and padding ignored, and for 1 a label's trailing colon."""
+    if n == name_l or (name_key(n) == name_key(name_l) != ''):
         return 1
     # A prefix ends at a word boundary: "Newsletter" only contains "New".
     if n.startswith(name_l) and not n[len(name_l)].isalnum():
@@ -768,16 +774,15 @@ TIE_ALLOWANCE = 500
 
 
 def find_target(app: Any, name: Optional[str], role: Optional[str], within: Optional[str] = None, press: bool = False,
-                exact: bool = False):
+                act: bool = False):
     """(accessible, showing, candidates, inexact) for the element a name means under `app`. Only the ACTIVE window (and its
     popups) is searched when the app has one (see scope_toplevels). The one rule (#386), as on Windows and macOS:
     ON-SCREEN before hidden (a hidden 0x0 duplicate - a hidden toolbar's "Save" - used to win just by coming first); then
     exact before prefix before substring; for a press, a control before a label of the same name and an element in a
-    dialog before one behind it. A press is never made on several equal matches, nor on a match that only CONTAINS the name
-    ("What's New" for "New", #376): then accessible is None and `candidates` lists them (`inexact`: only partial matches).
-    `exact` (a step of a batch, where the caller cannot look at the result before its next step runs): only an element
-    named exactly that is the answer; with none, the best partial matches are listed (`inexact`) and nothing is acted on.
-    (None, False, [], False) when nothing matches."""
+    dialog before one behind it. A press is never made on several equal matches. `act` (every action but a value read): only
+    an element named exactly that is the answer ("Blue" is not "Blue-gray", "What's New" is not "New", #376); with none,
+    accessible is None, `candidates` lists the best partial matches (`inexact`) and nothing is acted on. A value read acts
+    on nothing and takes the best match. (None, False, [], False) when nothing matches."""
     name_l = name.lower().strip() if name else None
     want = within.lower().strip() if within else ''
     roles = role_alternatives(role)
@@ -821,7 +826,7 @@ def find_target(app: Any, name: Optional[str], role: Optional[str], within: Opti
     pool = showing or hits
     best = min(t for t, _ in pool)
     same = [acc for t, acc in pool if t == best]
-    if exact and name_l is not None and best > 1:
+    if act and name_l is not None and best > 1:
         return None, bool(showing), same[:8], True
     if not press or not showing:
         return same[0], bool(showing), [], False
@@ -1004,7 +1009,7 @@ def perform_action(acc: Any, action: str, value: Optional[str]) -> dict:
 
 def cmd_invoke(name: Optional[str], role: Optional[str], process_id: Optional[int],
                action: str, value: Optional[str], window_title: Optional[str] = None,
-               exclude_pids: Optional[set] = None, within: Optional[str] = None, exact: bool = False) -> dict:
+               exclude_pids: Optional[set] = None, within: Optional[str] = None) -> dict:
     if not name and not role:
         return {"success": False, "action": action, "error": "name or role required"}
     app = active_application(process_id, window_title, exclude_pids)
@@ -1012,7 +1017,7 @@ def cmd_invoke(name: Optional[str], role: Optional[str], process_id: Optional[in
         return {"success": False, "action": action, "error": "application not found"}
     begin_search()
     target, showing, candidates, inexact = find_target(app, name, role, within, action in PRESS_ACTIONS,
-                                                       exact and action != 'get-value')
+                                                       action != 'get-value')
     if candidates:
         # Structured, like every miss: the names are page text and go in fields, never in a sentence.
         rows = []
@@ -1191,8 +1196,6 @@ def main() -> int:
     p.add_argument('--value', default=None)
     # invoke: pick among elements of one name, the one inside the window / dialog / pane of this name
     p.add_argument('--within', default=None)
-    # invoke: act only on an element named exactly --name (a step of a batch); a partial match is listed, not acted on
-    p.add_argument('--exact', action='store_true')
     # scroll-into-view: where the element was last seen, "x,y,w,h"
     p.add_argument('--bounds', default=None)
     # scroll-into-view: the active window's screen origin "x,y" (for window-relative extents)
@@ -1219,7 +1222,7 @@ def main() -> int:
             result = cmd_page_text(args.process_id, args.window_title, excl)
         elif args.cmd == 'invoke':
             result = cmd_invoke(args.name, args.role, args.process_id, args.action, args.value,
-                                args.window_title, excl, args.within, args.exact)
+                                args.window_title, excl, args.within)
         elif args.cmd == 'scroll-into-view':
             result = cmd_scroll_into_view(args.name, args.role, args.process_id, args.window_title, excl, args.bounds, args.origin)
         else:
