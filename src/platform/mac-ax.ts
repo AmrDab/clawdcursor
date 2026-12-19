@@ -1114,7 +1114,7 @@ export function makeHelperBuilder(d: {
 
 let devTools: Promise<boolean> | null = null;
 let devToolsKnown: boolean | null = null;
-const devToolsInstalled = (): Promise<boolean> =>
+export const devToolsInstalled = (): Promise<boolean> =>
   (devTools ??= execFileAsync('xcode-select', ['-p'], { timeout: 5_000 }).then(() => true, () => false).then(ok => { devToolsKnown = ok; return ok; }));
 
 /**

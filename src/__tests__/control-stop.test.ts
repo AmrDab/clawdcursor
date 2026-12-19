@@ -231,6 +231,22 @@ describe('the app the agent worked in restarted (live 2026-11-19)', () => {
 });
 
 describe('stop is a state (#294)', () => {
+  // clawdcursor realtime: the pill's Stop only stops the work; realtime clears the stop with the resume path, and the next
+  // request must not be refused with "control is stopped". The file says who stopped (realtime tells the pill from the CLI).
+  it('a pill stop writes by "pill"; after the resume the next tool call goes through', async () => {
+    const d = fakeDesktop();
+    stopControl('pill');
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'stopped.json'), 'utf8')).by).toBe('pill');
+    await expect(d.keyPress('Return')).rejects.toThrow(STOPPED_TEXT);
+    resumeControl('realtime');
+    expect(isStopped()).toBe(false);
+    await d.keyPress('Return');
+    expect(d.sent).toContain('key Return');
+  });
+  it('a CLI stop says by "cli"', () => {
+    stopControl('cli');
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'stopped.json'), 'utf8')).by).toBe('cli');
+  });
   it('a stop refuses input and element/page acts; a release is still sent (a held button is always let go)', async () => {
     const d = fakeDesktop();
     stopControl('pill');

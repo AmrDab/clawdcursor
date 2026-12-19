@@ -15,6 +15,7 @@ import { captureConsole } from './log-buffer';
 import { createMcpServer, servedTools, startMcpStdio, startMcpHttp, type McpServerHandle } from './mcp-server';
 import { createUtilityServer, describeRoutes } from './http-utility';
 import { dashboardKey, initServerToken } from './auth';
+import { attachRealtimeLink, realtimeToken } from '../core/realtime-link';
 import { endAllSessions, reportUncleanExits } from './session-log';
 import { startAgentLiveLog, type LiveLog } from './live-log';
 import { claimPidFile, releasePidFile, recordLockPort, isProcessAlive, DAEMON_LOCK } from './pidfile';
@@ -84,7 +85,8 @@ export async function startServing(
     onStopRequested: () => {
       console.log(`\n${e('🛑', '[STOP]')} Control banner double-clicked — stopped; nothing runs until the user gives control back.`);
       stopControl('pill');
-      controlBanner.unpin();
+      // Realtime's pill is its interface: Stop stops the work, the pill stays (realtime-link.ts).
+      if (!realtimeToken(process.env)) controlBanner.unpin();
     },
   });
   return { ctx, createHandle: () => createMcpServer({ compact: opts.compact, ctx }) };
@@ -151,6 +153,10 @@ async function serveStdio(opts: ServeOptions): Promise<void> {
 
   chooseDisplayForHost();
 
+  // The Windows UIA bridge (a PowerShell) takes ~1.5-3 s to boot, and the first tool call used to wait for all of it: start it now,
+  // before anything else loads, so it boots while this process loads its modules. A failed warm-up shows on the first real call.
+  if (process.platform === 'win32') void import('../platform/ps-runner').then(m => m.psRunner.start()).catch(() => undefined);
+
   // Consent gate — REQUIRED before any tool runs, but NON-FATAL to startup.
   // Exiting here made the host show an opaque "MCP server failed" with no
   // reason: the message only goes to stderr, which most editor hosts hide.
@@ -175,6 +181,8 @@ async function serveStdio(opts: ServeOptions): Promise<void> {
   const { ctx, createHandle } = await startServing({ compact: opts.compact, banner: opts.banner, disableVision: resolveConfig().disableVision });
   const { server, toolCount, sessionLog } = await createHandle();
   await startMcpStdio(server);
+  // Started by `clawdcursor realtime`: its pill and voice channel (core/realtime-link.ts; off for every other host).
+  attachRealtimeLink(server as unknown as Parameters<typeof attachRealtimeLink>[0]);
   console.log(`clawdcursor MCP ready — ${toolCount} tools registered`);
   announceStart('stdio', opts.compact);
   initInBackground(ctx);

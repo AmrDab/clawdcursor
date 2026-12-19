@@ -136,9 +136,9 @@ describe('WindowsAdapter pointer placement — any monitor', () => {
     const a = new WindowsAdapter();
     await a.getScreenSize();
     await a.mouseDrag(4000, 100, 4400, 100);   // e.g. on a monitor right of the primary
-    const moves = sent('move-cursor');
-    expect(moves[0]).toMatchObject({ x: 4000, y: 100 });
-    expect(moves[moves.length - 1]).toMatchObject({ x: 4400, y: 100 });
+    expect(sent('move-cursor')[0]).toMatchObject({ x: 4000, y: 100 });
+    const path = sent('move-cursor-path')[0] as { points: number[][] };   // the line is ONE bridge call, physical px
+    expect(path.points[path.points.length - 1]).toEqual([4400, 100]);
   });
 
   it('relative moves add physical deltas to the physical cursor', async () => {

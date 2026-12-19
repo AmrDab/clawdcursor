@@ -26,7 +26,7 @@ import { getPackageRoot } from '../paths';
 import { VERSION } from '../version';
 import { getAllTools, getCompactSurface } from '../tools/registry';
 import { withSteps, timeWait } from '../core/observability/steps';
-import worker, { validate, validEvent, MAX_EVENTS, MAX_BODY, type Env } from '../../telemetry-worker/src/index';
+import worker, { validate, validEvent, validateReport, MAX_EVENTS, MAX_BODY, MAX_REPORT_BODY, REPORTS_PER_INSTALL_PER_DAY, type Env } from '../../telemetry-worker/src/index';
 
 const tmpFile = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'clawd-telemetry-')), 'telemetry.json');
 
@@ -388,5 +388,72 @@ describe('the Worker', () => {
       headers: new Headers({ 'content-length': String(MAX_BODY + 1) }), arrayBuffer } as unknown as Request;
     expect((await worker.fetch(req, {} as Env)).status).toBe(413);
     expect(arrayBuffer).not.toHaveBeenCalled();
+  });
+});
+
+describe('the report receiver (POST /v1/report)', () => {
+  const id = '0f8fad5b-d9cb-469f-a165-70867728950e';
+  const good = { install_id: id, clawdcursor: '9.9.9', addon: '0.1.0', os: 'win32', arch: 'x64', agent: 'claude', model: null, speech: 'parakeet-0.6b', wake: true,
+    runs: [{ t: '2026-12-17T10:00:00Z', request: 'open paint', ms: 61000, calls: [{ tool: 'window', ok: false, ms: 5, fail: 'NOT_FOUND' }], lesson: null }], lessons: ['I will open Paint with open_app.'] };
+  const post = (body: unknown, headers: Record<string, string> = {}, url = 'https://telemetry.clawdcursor.com/v1/report') => {
+    const text = typeof body === 'string' ? body : JSON.stringify(body);
+    return { url, method: 'POST', headers: new Headers(headers), arrayBuffer: async () => new Uint8Array(Buffer.from(text)).buffer } as unknown as Request;
+  };
+  const dbWith = (n: number) => {
+    const inserted: unknown[][] = [];
+    const queries: string[] = [];
+    const DB = { prepare: (q: string) => { queries.push(q); return { bind: (...a: unknown[]) => ({ first: async () => ({ n }), run: async () => { inserted.push(a); }, ...{} }) }; }, batch: async () => undefined };
+    return { env: { DB } as unknown as Env, inserted, queries };
+  };
+
+  it('validates: the fields the client sends, short strings, capped arrays; anything else is refused', () => {
+    expect(validateReport(JSON.stringify(good))).toMatchObject({ install_id: id, agent: 'claude' });
+    expect(validateReport(JSON.stringify({ ...good, install_id: null }))).not.toBeNull();
+    for (const bad of [{ ...good, install_id: 'nope' }, { ...good, extra: 1 }, { ...good, os: 'x'.repeat(41) }, { ...good, wake: 'yes' }, { ...good, runs: Array(21).fill({}) },
+      { ...good, runs: [{ pad: 'x'.repeat(9000) }] }, { ...good, runs: ['x'] }, { ...good, lessons: Array(51).fill('a') }, { ...good, lessons: ['x'.repeat(401)] }, { ...good, model: 5 }]) {
+      expect(validateReport(JSON.stringify(bad))).toBeNull();
+    }
+    expect(validateReport('[]')).toBeNull();
+    expect(validateReport('not json')).toBeNull();
+    expect(validateReport(JSON.stringify({ ...good, lessons: ['a'.repeat(300)].concat(Array(300).fill('b'.repeat(300))) }))).toBeNull();
+    expect(MAX_REPORT_BODY).toBe(64 * 1024);
+  });
+
+  it('accepts one: 201 with a random id, stored with the validated JSON; the limiter key is report', async () => {
+    const { env, inserted, queries } = dbWith(0);
+    const limit = vi.fn(async () => ({ success: true }));
+    const r = await worker.fetch(post(good), { ...env, LIMITER: { limit } } as Env);
+    expect(r.status).toBe(201);
+    const { id: rid } = await r.json() as { id: string };
+    expect(rid).toMatch(/^[0-9a-f-]{36}$/);
+    expect(limit).toHaveBeenCalledWith({ key: 'report' });
+    expect(queries.some(q => /INSERT INTO reports/.test(q))).toBe(true);
+    expect(inserted[0][2]).toBe(rid);
+    expect(inserted[0][3]).toBe(id);
+    expect(JSON.parse(inserted[0][7] as string)).toEqual(good);
+  });
+  it('429 when the limiter is spent, or the install has sent its 5 today; 400 for a bad body; 413 for a big one; 405 and 404', async () => {
+    expect((await worker.fetch(post(good), { LIMITER: { limit: async () => ({ success: false }) } } as unknown as Env)).status).toBe(429);
+    expect((await worker.fetch(post(good), dbWith(REPORTS_PER_INSTALL_PER_DAY).env)).status).toBe(429);
+    expect((await worker.fetch(post(good), dbWith(REPORTS_PER_INSTALL_PER_DAY - 1).env)).status).toBe(201);
+    expect((await worker.fetch(post({ nope: 1 }), dbWith(0).env)).status).toBe(400);
+    expect((await worker.fetch(post(good, { 'content-length': String(MAX_REPORT_BODY + 1) }), dbWith(0).env)).status).toBe(413);
+    expect((await worker.fetch({ ...post(good), method: 'GET' } as unknown as Request, dbWith(0).env)).status).toBe(405);
+    expect((await worker.fetch(post(good, {}, 'https://telemetry.clawdcursor.com/v1/other'), dbWith(0).env)).status).toBe(404);
+  });
+  it('/v1/events is as before', async () => {
+    const req = { url: 'https://telemetry.clawdcursor.com/v1/events', method: 'POST', headers: new Headers(), arrayBuffer: async () => new Uint8Array(Buffer.from('[]')).buffer } as unknown as Request;
+    expect((await worker.fetch(req, {} as Env)).status).toBe(204);
+  });
+  it('the daily job deletes reports older than 90 days too', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2030-06-30T03:17:00Z'));
+    try {
+      const bind = vi.fn(() => ({ run: async () => undefined }));
+      const prepare = vi.fn(() => ({ bind }));
+      await worker.scheduled(null, { DB: { prepare, batch: async () => undefined } } as unknown as Env);
+      expect(prepare).toHaveBeenCalledWith('DELETE FROM reports WHERE day < ?');
+      expect(bind).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
   });
 });

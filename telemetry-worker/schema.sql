@@ -13,3 +13,17 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_day ON events (day);
 CREATE INDEX IF NOT EXISTS events_event_code ON events (event, code);
+
+-- One row per report the person chose to send (clawdcursor realtime, pill menu > Send report). Same rules: no IP address, no headers.
+CREATE TABLE IF NOT EXISTS reports (
+  received_at INTEGER NOT NULL,   -- server time, ms since epoch
+  day         TEXT    NOT NULL,   -- server day, YYYY-MM-DD (UTC)
+  report_id   TEXT    NOT NULL,   -- random, returned to the sender
+  install_id  TEXT,               -- the sender's telemetry id, or null
+  version     TEXT    NOT NULL,
+  os          TEXT    NOT NULL,
+  agent       TEXT    NOT NULL,
+  payload     TEXT    NOT NULL    -- the validated report, as JSON
+);
+CREATE INDEX IF NOT EXISTS reports_day ON reports (day);
+CREATE INDEX IF NOT EXISTS reports_install_day ON reports (install_id, day);

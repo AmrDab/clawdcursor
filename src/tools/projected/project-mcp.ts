@@ -9,6 +9,7 @@ import { TOOL_META } from './tool-meta';
 import { expectRefusal, checkExpect } from '../../core/sense/reactive-check';
 import { getSmartTools } from '../smart';
 import { quoteScreenText } from '../../core/untrusted-screen-content';
+import { partialMatchNames } from '../../core/result-codes';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -147,6 +148,8 @@ async function pressVisibleLabel(params: Record<string, unknown>, miss: UnifiedT
     return { success: true, targetLabel: miss.targetLabel,
       text: `No element named ${quoteScreenText(name)} in the accessibility tree; pressed its visible label instead (OCR, no screenshot): ${r.text}` };
   }
+  // The tree has no such name and the screen only has text that partly matches it: that list is the answer (core/exact-names.ts).
+  if (notFound && partialMatchNames(r.text)) return { ...miss, text: r.text };
   // smart_click's failure is a JSON payload; only a plain "no match" says the label is not on screen (not a locked screen or a timeout).
   let error: unknown;
   try { error = (JSON.parse(r.text) as { error?: unknown }).error; } catch { /* not JSON: keep the miss as it was */ }

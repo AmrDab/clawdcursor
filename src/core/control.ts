@@ -16,6 +16,7 @@
  *    working in. A change right after the agent's own focus-moving input (a click, Return, a shortcut) or focus call is
  *    its own doing; a change after a gap — a wait, a pause between calls — is the user's.
  */
+import { readFront } from '../platform/front-read';
 import { AsyncLocalStorage } from 'async_hooks';
 import { fenceActive, fenceCheck, fenceInput, isFenceRefusal } from './fence';
 import { freshHostedAppOf, isFrameHost } from '../platform/frame-host';
@@ -24,10 +25,12 @@ import * as fs from 'fs';
 import { quoteScreenText } from './untrusted-screen-content';
 import * as path from 'path';
 import { DATA_DIR } from '../paths';
+import { HANDOFF_SLACK_MS, handoffAt } from './handoff';
 import { logger } from './observability/logger';
 import { setInputGuard, setAfterOwnInput, isOwnUiPid, ownInputAt, gestureInProgress, type WindowQuery } from '../platform/pointer-guard';
 import { inForegroundBurst, setUserTurns } from '../platform/foreground-burst';
 import { windowTextIncludes } from '../platform/window-text';
+import { getTarget, setTarget, clearTarget, resetTarget, type TargetWindow } from './target-window';
 import { aiHostKind, sameApp } from './ai-hosts';
 
 // The real data dir. Test code switches it off with __useTestDoublesForTests(): tests must not write into the user's real data dir.
@@ -238,6 +241,8 @@ async function userIsIdle(quietMs = turnTiming.idleMs): Promise<boolean> {
   if (!i || i.idleMs >= quietMs) return true;
   const last = Date.now() - i.idleMs;   // the latest the last input can have been
   if (last <= resumedAt + turnTiming.graceMs) return true;   // the click on Resume
+  const handed = handoffAt();   // `clawdcursor realtime`: the release of its own hotkey (handoff.ts); later input still counts
+  if (handed && last <= handed + HANDOFF_SLACK_MS) return true;
   const base = await ownBase;
   if (base !== null) return Math.abs(i.tick - base) <= TICK_SLACK_MS;
   return last <= ownInputAt() + OWN_SLACK_MS;
@@ -357,6 +362,9 @@ interface Foreground { processId: number; processName: string; appName?: string;
   hostedProcessName?: string;
   /** A surface of the desktop shell, not an app's window (WindowInfo.shell): the taskbar, the tray overflow, Start. */
   shell?: boolean;
+  /** Windows: the window class, and whether it is an owned window (a dialog): what tells a sibling main window from a dialog. */
+  className?: string;
+  owned?: boolean;
   /**
    * The process this act went to, VERIFIED when it was sent: the pid the fence allowed it by, else (no fence) the window's
    * own process, or for a Store app the process its frame hosts read fresh from the bridge. Never the display cache's
@@ -415,12 +423,13 @@ const OWN_MOVE_MS = 5_000;
 /** How long the next input waits for a window the agent just focused to come to the front. */
 const FOCUS_ARRIVAL_MS = 1_000;
 
-function resetBinding(): void { lease = undefined; acted = undefined; working = undefined; pending = null; pendingArrived = undefined; movedAt = 0; listedBefore = null; leaseExplicit = false; openedName = null; agentSet.length = 0; }
+function resetBinding(): void { resetTarget(); lease = undefined; acted = undefined; working = undefined; pending = null; pendingArrived = undefined; movedAt = 0; listedBefore = null; leaseExplicit = false; openedName = null; agentSet.length = 0; }
 
 const platformForeground = async (): Promise<Foreground | null> => {
   const { getPlatform } = await import('../platform');
-  const w = await (await getPlatform()).getActiveWindow();
-  return w && w.processId ? { processId: w.processId, processName: w.processName || `pid ${w.processId}`, appName: w.appName, title: w.title || undefined, handle: w.handle, guessed: w.guessed, hostedProcessId: w.hostedProcessId, hostedProcessName: w.hostedProcessName, bounds: w.bounds, shell: w.shell } : null;
+  // Identity only: the guard reads this on every input, and the full read (UIA name, bounds) waits on a busy app's UI thread.
+  const w = await readFront(await getPlatform());
+  return w && w.processId ? { processId: w.processId, processName: w.processName || `pid ${w.processId}`, appName: w.appName, title: w.title || undefined, handle: w.handle, guessed: w.guessed, hostedProcessId: w.hostedProcessId, hostedProcessName: w.hostedProcessName, bounds: w.bounds, shell: w.shell, className: w.className, owned: w.owned } : null;
 };
 let readForeground: () => Promise<Foreground | null> = platformForeground;
 type ListedWindow = { processId: number; handle?: number | string; processName: string; appName?: string; hostedProcessId?: number; hostedProcessName?: string; hostedAppName?: string };
@@ -442,6 +451,8 @@ export function __useTestDoublesForTests(): void {
 /** The window in front now, a fresh read; null when it cannot be read. */
 export const foregroundNow = (): Promise<Foreground | null> => readForeground().catch(() => null);
 
+/** For tests: the real reader (tests/vitest.setup.ts replaces it with one that reads nothing). */
+export const __platformForegroundForTests = (): Promise<Foreground | null> => platformForeground();
 export function __setForegroundReaderForTests(f: (() => Promise<Foreground | null>) | null, reset = true): void {
   if (f) readForeground = f;
   if (reset) resetBinding();
@@ -550,6 +561,62 @@ async function beforeMove(): Promise<void> {
   listedBefore = await readWindows().catch(() => null);
 }
 
+// ── The target window: one window by handle, not "any window of the app" ──
+let targetAnywhere = false;
+/** For tests: bind a target on any platform (the handle is a window handle only on Windows). */
+export function __targetAnywhereForTests(on: boolean): void { targetAnywhere = on; }
+type RestoreFront = (handle: number) => Promise<boolean>;
+const platformRestore: RestoreFront = async handle => {
+  const { getPlatform } = await import('../platform');
+  const p = await getPlatform();
+  return p.restoreForeground ? p.restoreForeground(handle) : false;
+};
+let restoreFront: RestoreFront = platformRestore;
+export function __setRestoreForegroundForTests(f: RestoreFront | null): void { restoreFront = f ?? platformRestore; }
+
+const handleOf = (f: { handle?: number | string }): number => { const h = Number(f.handle); return Number.isInteger(h) && h > 0 ? h : 0; };
+
+/** The agent brought this window up (open_app, window focus): the input after it goes to THIS window, not any window of its app. */
+function bindTarget(q: WindowQuery & { handle?: number | string }, now: Foreground): void {
+  if ((process.platform !== 'win32' && !targetAnywhere) || now.shell) return;
+  const h = q.handle !== undefined ? handleOf({ handle: q.handle }) : handleOf(now);
+  if (!h) return;
+  const same = handleOf(now) === h;
+  const t: TargetWindow = {
+    handle: h, processId: same ? now.processId : (q.processId ?? now.processId), processName: now.processName,
+    hostedProcessId: same ? now.hostedProcessId : undefined, title: same ? now.title : q.title, className: same ? now.className : undefined,
+  };
+  setTarget(t);
+}
+
+const asForeground = (t: TargetWindow): Foreground => ({ processId: t.processId, processName: t.processName, hostedProcessId: t.hostedProcessId, handle: t.handle, title: t.title });
+const describeWin = (f: { title?: string; processName?: string; processId?: number; handle?: number | string }) =>
+  `${quoteScreenText(f.title || 'untitled')} (${String(f.processName ?? 'unknown').replace(/\.exe$/i, '')}, pid ${f.processId}, window ${f.handle})`;
+
+/**
+ * Is the window in front another top-level window of the target's app, one that only shares its name (a second "Untitled - Paint")?
+ * Not an owned window (a dialog its own act opened) and not another class (a popup, a splash): those are the app working.
+ */
+function isSibling(t: TargetWindow, now: Foreground): boolean {
+  const h = handleOf(now);
+  if (!h || h === t.handle || now.owned || now.shell || !sameTarget(asForeground(t), now)) return false;
+  return t.className ? now.className === t.className : (!!t.title && now.title === t.title);
+}
+
+/** A sibling of the target is in front: put the target back (when it still exists), else refuse, naming both. */
+async function backToTarget(t: TargetWindow, now: Foreground): Promise<Foreground> {
+  const listed = await readWindows().catch(() => null);
+  const exists = listed ? listed.some(w => handleOf(w) === t.handle) : true;   // a list that cannot be read: try
+  if (exists && await restoreFront(t.handle).catch(() => false)) {
+    const again = await readForeground().catch(() => null);
+    if (again && handleOf(again) === t.handle) return again;
+  }
+  throw new Error(
+    `foreground changed: you were working in ${describeWin(t)}, but ${describeWin(now)} — another window of the same app — is in front, and ` +
+    `${exists ? 'the window you were working in could not be brought back' : 'the window you were working in is gone'}. Nothing was sent. ` +
+    'List the windows (window {"action":"list"}) and focus the one you mean, by its title and processId.');
+}
+
 /** One foreground read per input, before it. */
 async function before(): Promise<void> {
   stopCheck();
@@ -588,11 +655,13 @@ async function before(): Promise<void> {
       `foreground changed: you were working in ${name(lease)}, but ${name(now)} is in front now — the user may have switched. ` +
       'Nothing was sent. If you meant to work there, focus it with window {"action":"focus"} first; otherwise focus your own window again.');
   }
-  explicit = explicit || openedBy(now) || (leaseExplicit && !!lease && sameTarget(lease, now));
-  await refuseAiHost(now, explicit);
+  const tgt = getTarget();
+  const front = tgt && isSibling(tgt, now) ? await backToTarget(tgt, now) : now;
+  explicit = explicit || openedBy(front) || (leaseExplicit && !!lease && sameTarget(lease, front));
+  await refuseAiHost(front, explicit);
   openedName = null;
   leaseExplicit = explicit;
-  const at: Foreground = { ...now, actPid: await verifiedPid(now, decided) };
+  const at: Foreground = { ...front, actPid: await verifiedPid(front, decided) };
   lease = at;
   acted = at;
   working = at;
@@ -722,7 +791,7 @@ async function arrived(): Promise<void> {
   for (let tries = FOCUS_ARRIVAL_MS / 100; ; tries--) {
     const now = await readForeground().catch(() => null);
     if (!now) return;
-    if (mine(now) && !isOwnUiPid(now.processId)) { working = now; remember(now); if (q) pendingArrived = now; return; }
+    if (mine(now) && !isOwnUiPid(now.processId)) { working = now; remember(now); if (q) { pendingArrived = now; bindTarget(q, now); } return; }
     if (tries <= 0 || pending !== q) return;
     await new Promise(r => setTimeout(r, 100));
   }
@@ -744,12 +813,13 @@ async function focused(q: WindowQuery): Promise<void> {
  * the adapters report the title of the window that came up. When a launch reports neither, the next input binds to
  * whatever opens; an AI-assistant window is excused only if it is the app that was launched (`appName`).
  */
-async function launched(r?: { pid?: number; title?: string }, appName?: string): Promise<void> {
+async function launched(r?: { pid?: number; title?: string; handle?: number | string }, appName?: string): Promise<void> {
   movedAt = Date.now();
   await beforeMove();
   pendingArrived = undefined;
-  if (r?.pid || r?.title) pending = { processId: r.pid || undefined, title: r.title || undefined, opened: true };
+  if (r?.pid || r?.title) pending = { processId: r.pid || undefined, title: r.title || undefined, ...(handleOf(r) ? { handle: handleOf(r) } : {}), opened: true };
   else {
+    clearTarget();
     lease = undefined;
     working = undefined;
     pending = null;

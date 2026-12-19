@@ -74,7 +74,7 @@ import { e } from './format';
 
 // ── Single-instance pidfile lock ─────────────────────────────────────────────
 import { daemonPortForClient, sweepAllLocks, DAEMON_LOCK } from './pidfile';
-import { userArgs, parsePort } from './argv';
+import { userArgs, parsePort, withDefaultCommand } from './argv';
 import { setTelemetryEnabled, offReason, telemetryStatusText, STATE_FILE as TELEMETRY_FILE } from '../core/observability/telemetry';
 
 const program = new Command();
@@ -105,7 +105,9 @@ program
   .version(VERSION)
   .addHelpText('before', [
     'Start here:',
-    '  clawdcursor doctor          check and set up',
+    '  clawdcursor                 talk to your computer: hold a key, speak, release (realtime)',
+    '  clawdcursor doctor          check and set up (also: the realtime agent and model)',
+    '  clawdcursor hotkey          choose the keys you hold to talk',
     '  clawdcursor agent           run, with a live log of every action',
     '  clawdcursor task "<task>"   test an agent',
     '',
@@ -207,6 +209,40 @@ program
   .action(async (words: string[], opts: { with?: string; model?: string; granular?: boolean; yes?: boolean }) => {
     const { runTaskCommand } = await import('./addons');
     process.exit(await runTaskCommand(words.join(' '), opts));
+  });
+
+program
+  .command('realtime')
+  .description('🎙️  Realtime mode, push-to-talk: hold a hotkey, speak, release. Transcribed offline on this computer (no cloud, no key) and handed to your Claude Code or Codex, which does it with clawdcursor; the on-screen pill shows the work. Add-on: installed on first use in a terminal, with its speech model (a download of about 488 MB)')
+  .option('--agent <agent>', 'claude | codex (default: Claude Code when installed, else Codex)')
+  .option('--model <model>', 'Model for this run (Claude: sonnet, opus, haiku or a full name; Codex: its model name). The saved choice is set in `clawdcursor doctor --setup`')
+  .option('--hotkey <keys>', 'Hold-to-talk keys, modifiers held together or with a key, e.g. Ctrl+Win (default; macOS: Ctrl+Cmd, Linux: Ctrl+Super), Ctrl+Alt+Space or Ctrl+Shift+F9')
+  .option('--save-audio <dir>', 'Debugging only: also write each recording to this folder as a WAV (by default no audio is saved)')
+  .option('--no-instant', 'Send every request to the agent: no instant commands (open, close, scroll, back, type ... run directly with no model)')
+  .option('--yes', 'Download the add-on, speech packages and model without asking')
+  .action(async (opts: { agent?: string; model?: string; hotkey?: string; saveAudio?: string; yes?: boolean; instant?: boolean }) => {
+    // Install to talking is two commands (npm i -g clawdcursor, clawdcursor): a first start in a terminal asks the
+    // one-time consent here. With no terminal, realtime prints how to give it.
+    // An unsupported machine hears so before the consent question and before anything is downloaded.
+    const { voiceUnsupportedReason } = await import('./addons');
+    const unsupported = voiceUnsupportedReason();
+    if (unsupported) { console.log(unsupported); process.exit(1); return; }
+    const { hasConsent, runOnboarding } = await import('./onboarding');
+    if (!hasConsent() && process.stdin.isTTY && process.stdout.isTTY) {
+      if (!(await runOnboarding('realtime'))) { process.exit(1); return; }
+      await autoRegisterSkill();
+    }
+    const { runVoiceCommand } = await import('./addons');
+    process.exit(await runVoiceCommand(opts));
+  });
+
+program
+  .command('hotkey [keys]')
+  .description('⌨️  Choose the keys you hold to talk in realtime (default Ctrl+Win). Saved; `clawdcursor realtime --hotkey` overrides it for one run')
+  .option('--yes', 'Download the add-on without asking')
+  .action(async (keys: string | undefined, opts: { yes?: boolean }) => {
+    const { runHotkeyCommand } = await import('./addons');
+    process.exit(await runHotkeyCommand(keys, opts));
   });
 
 program
@@ -583,4 +619,4 @@ program
 
 // Explicit user args: commander's Electron auto-detection misreads argv in a
 // packaged Electron host (Claude Desktop's extension runtime) — see argv.ts.
-program.parse(userArgs(process.argv, __filename), { from: 'user' });
+program.parse(withDefaultCommand(userArgs(process.argv, __filename), process.stdin.isTTY === true && process.stdout.isTTY === true), { from: 'user' });

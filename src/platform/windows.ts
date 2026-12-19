@@ -15,6 +15,7 @@
 
 import { withHostedApp, withHostedApps, processNamesOf, isFrameHost } from './frame-host';
 import { beforePointerPress, isOwnUiPid } from './pointer-guard';
+import { dragPoints, DRAG_POINT_SLEEP_MS, DRAG_HOLD_MS, hoverSettled, pointerMoved } from './drag-path';
 import { resolveInstalledWindowsApp } from './win-app-resolve';
 import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
@@ -61,7 +62,8 @@ import { llmSize } from './coord-scale';
 import { setWorkingPoint, onAnyDisplay } from './display-target';
 import { wheelUnitsPerNotch } from './wheel';
 import { normalizeWindowText, windowTextIncludes } from './window-text';
-import { matchWindows, selectionProblem, describeWindow } from './window-match';
+import { matchWindows, selectionProblem, describeWindow, pickAmongSameTitle } from './window-match';
+import { getTarget, recentlyOpened } from '../core/target-window';
 import { sleep } from '../sleep';
 import { structuredMissFields, targetOf } from '../core/miss-text';
 import { psOpts, powershellExe, windowsDirExe } from './ps-spawn';
@@ -356,6 +358,29 @@ export class WindowsAdapter implements PlatformAdapter {
     return w ? withHostedApp(w) : null;
   }
 
+  /**
+   * Who is in front, by Win32 only (bridge get-foreground-id): process, window handle, class, caption, shell / owned / hosted
+   * app. No bounds and no minimized state (they are zero / false here): a caller that needs them asks getActiveWindow. The
+   * input guard reads this on every input; the UIA read behind getActiveWindow waits on the app's UI thread.
+   */
+  async getForegroundIdentity(): Promise<WindowInfo | null> {
+    try {
+      const fg = await psRunner.run({ cmd: 'get-foreground-id' }) as any;
+      if (!fg || fg.success === false) return null;
+      const w: WindowInfo = {
+        ...this.normalizeWindow({ title: fg.title ?? '', processName: fg.processName ?? '', processId: fg.processId ?? 0, handle: fg.handle,
+          bounds: { x: 0, y: 0, width: 0, height: 0 }, isMinimized: false }),
+        ...(typeof fg.className === 'string' && fg.className ? { className: fg.className } : {}),
+        ...(typeof fg.appName === 'string' && fg.appName ? { appName: fg.appName } : {}),
+        ...(fg.shell === true ? { shell: true } : {}),
+        ...(fg.owned === true ? { owned: true } : {}),
+        ...(Number.isInteger(fg.hostedProcessId) && fg.hostedProcessId > 0 ? { hostedProcessId: fg.hostedProcessId as number,
+          hostedProcessName: String(fg.hostedProcessName ?? ''), hostedAppName: typeof fg.hostedAppName === 'string' ? fg.hostedAppName : undefined } : {}),
+      };
+      return withHostedApp(w);
+    } catch { return null; }
+  }
+
   private async readActiveWindow(): Promise<WindowInfo | null> {
     try {
       const fg = await psRunner.run({ cmd: 'get-foreground-window' }) as any;
@@ -366,6 +391,7 @@ export class WindowsAdapter implements PlatformAdapter {
         ...(typeof fg.className === 'string' && fg.className ? { className: fg.className } : {}),
         ...(typeof fg.appName === 'string' && fg.appName ? { appName: fg.appName } : {}),
         ...(fg.shell === true ? { shell: true } : {}),
+        ...(fg.owned === true ? { owned: true } : {}),
         // The app a Store app's frame hosts, when the bridge says so (else it is looked up by the window's handle).
         ...(Number.isInteger(fg.hostedProcessId) && fg.hostedProcessId > 0 ? { hostedProcessId: fg.hostedProcessId as number,
           hostedProcessName: String(fg.hostedProcessName ?? ''), hostedAppName: typeof fg.hostedAppName === 'string' ? fg.hostedAppName : undefined } : {}),
@@ -440,6 +466,14 @@ export class WindowsAdapter implements PlatformAdapter {
       const matches = matchWindows(await this.listWindows(), sel);
       // A title that several windows hold is a guess, so it is an error that lists them. An app named alone (a pid or a
       // process name) means "bring that app up": its first window, as before, named in the reply. Close stays strict.
+      // Several windows with that title (Paint opens every "Untitled - Paint" in one process): the one the agent is working in,
+      // else the one it opened most recently, and the reply says which and why. Only when every one has a handle to focus by.
+      if (matches.length > 1 && title && matches.every(w => typeof w.handle === 'number' && w.handle > 0)) {
+        const { win, why } = pickAmongSameTitle(matches, getTarget(), recentlyOpened());
+        const ok = await this.focusWindow({ handle: win.handle as number });
+        if (ok) this.windowNote = `Focused window ${describeWindow(win)} handle:${win.handle}; ${matches.length} windows matched, chose ${why}.`;
+        return ok;
+      }
       if (matches.length > 1 && title) { this.focusFailure = selectionProblem(sel, matches); return false; }
       if (matches.length === 1 && typeof matches[0].handle === 'number' && matches[0].handle > 0) {
         const ok = await this.focusWindow({ handle: matches[0].handle });
@@ -591,6 +625,20 @@ export class WindowsAdapter implements PlatformAdapter {
       }
 
       if (showCmd !== null) {
+        // In the running bridge (set-window-state), not a fresh powershell.exe that compiles a helper type first (~1.5 s). A bridge
+        // that does not know the command or fails the call leaves the fresh PowerShell below to do it, as before.
+        try {
+          const reply = await psRunner.run({
+            cmd: 'set-window-state', state,
+            ...(hwnd !== undefined ? { handle: hwnd } : {}),
+            title: hwnd !== undefined && named ? '' : normalizeWindowText(query?.title),
+          }) as { result?: unknown } | null;
+          if (reply && (reply.result === 'ok' || reply.result === 'no-window')) {
+            const done = reply.result === 'ok';
+            if (done && named) this.windowNote = `${state === 'minimize' ? 'Minimized' : state === 'maximize' ? 'Maximized' : 'Restored'} window ${describeWindow(named)}.`;
+            return done;
+          }
+        } catch { /* fall through to the fresh PowerShell */ }
         // UWP windows hosted by ApplicationFrameHost ignore a cross-process
         // Win32 ShowWindow(SW_MINIMIZE) — it silently no-ops (#153: minimize
         // failed for Calculator/Settings while maximize/restore worked). Drive
@@ -1097,12 +1145,24 @@ export class WindowsAdapter implements PlatformAdapter {
     const px = Math.round(x), py = Math.round(y);
     try {
       const r = await psRunner.run({ cmd: 'move-cursor', x: px, y: py }) as { success?: boolean };
-      if (r?.success) { this.lastCursor = { x: px, y: py }; setWorkingPoint(px, py); return; }
+      if (r?.success) { this.lastCursor = { x: px, y: py }; setWorkingPoint(px, py); pointerMoved(); return; }
     } catch { /* bridge unavailable — fall back below */ }
     const p = this.physicalToLogical(px, py);
     await mouse.setPosition(new Point(p.x, p.y));
     this.lastCursor = { x: px, y: py };
     setWorkingPoint(px, py);
+    pointerMoved();
+  }
+
+  /**
+   * Press a button where the pointer is, as a hand does: the pointer has rested on the point (DRAG_HOVER_MS since its last
+   * move), and the button is held DRAG_HOLD_MS before anything else is sent, so the first move of a drag is not read as
+   * part of the press.
+   */
+  private async press(button: Button): Promise<void> {
+    await hoverSettled();
+    await mouse.pressButton(button);
+    await this.delay(DRAG_HOLD_MS);
   }
 
   /**
@@ -1202,6 +1262,17 @@ export class WindowsAdapter implements PlatformAdapter {
     await this.placeCursor(x, y);
   }
 
+  /** Through every PHYSICAL point in order as ONE bridge call; a failed call falls back to one move per point. */
+  async mouseMovePath(points: Array<{ x: number; y: number }>, sleepMs: number = DRAG_POINT_SLEEP_MS): Promise<void> {
+    if (!points.length) return;
+    const pts = points.map(p => [Math.round(p.x), Math.round(p.y)]);
+    try {
+      const r = await psRunner.run({ cmd: 'move-cursor-path', points: pts, sleepMs }) as { success?: boolean };
+      if (r?.success) { const l = pts[pts.length - 1]; this.lastCursor = { x: l[0], y: l[1] }; setWorkingPoint(l[0], l[1]); pointerMoved(); return; }
+    } catch { /* bridge unavailable — one move per point */ }
+    for (const [x, y] of pts) { await this.placeCursor(x, y); await this.delay(sleepMs); }
+  }
+
   async mouseMoveRelative(rawDx: number, rawDy: number): Promise<void> {
     // dx/dy arrive in PHYSICAL px like absolute coords (the MCP surface scales
     // image deltas by the mouse factor), but getPosition()/setPosition() live
@@ -1237,16 +1308,9 @@ export class WindowsAdapter implements PlatformAdapter {
     const a = { x: x1, y: y1 };
     const b = { x: x2, y: y2 };
     await this.placeCursor(a.x, a.y);
-    await this.delay(50);
-    await mouse.pressButton(Button.LEFT);
-    await this.delay(80);
-    const steps = Math.max(8, Math.floor(Math.hypot(b.x - a.x, b.y - a.y) / 18));
-    for (let i = 1; i <= steps; i++) {
-      const t = i / steps;
-      await this.placeCursor(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
-      await this.delay(10);
-    }
-    await mouse.releaseButton(Button.LEFT);
+    await this.press(Button.LEFT);
+    try { await this.mouseMovePath(dragPoints(a.x, a.y, b.x, b.y)); }
+    finally { await mouse.releaseButton(Button.LEFT); }
   }
 
   async mouseScroll(x: number, y: number, direction: ScrollDirection, amount: number = 3): Promise<void> {
@@ -1270,7 +1334,7 @@ export class WindowsAdapter implements PlatformAdapter {
 
   async mouseDown(button?: MouseButton): Promise<void> {
     await beforePointerPress(); // clawdcursor's own pill must not be under the click
-    await mouse.pressButton(this.toNutButton(button));
+    await this.press(this.toNutButton(button));
   }
 
   async mouseUp(button?: MouseButton): Promise<void> {
@@ -1465,15 +1529,20 @@ export class WindowsAdapter implements PlatformAdapter {
       const alreadyUp = await focusExisting();
       if (alreadyUp) return via('already-running', alreadyUp);
       let started: boolean | undefined;
+      let activatedPid: number | undefined;
       if (found.path) {
         started = await this.startProcess({ ...process.env, CLAWD_PS_FILE: found.path },
-          'Start-Process -FilePath $env:CLAWD_PS_FILE -WorkingDirectory $env:USERPROFILE');
+          'Start-Process -FilePath $env:CLAWD_PS_FILE -WorkingDirectory $env:USERPROFILE', { file: found.path });
       } else {
         // explorer's exit status says nothing about the app it activates: only a spawn that could not happen is known.
-        try {
-          spawn(windowsDirExe('explorer.exe'), [`shell:AppsFolder\\${found.appId}`], { stdio: 'ignore', windowsHide: true, cwd: os.homedir() }).unref();
-        } catch {
-          started = false;
+        // (An id that is not a packaged app's goes to explorer, as before: the activation manager takes only those.)
+        if (PACKAGED_APP_ID.test(found.appId ?? '')) activatedPid = await this.startPackaged(found.appId as string);
+        else {
+          try {
+            spawn(windowsDirExe('explorer.exe'), [`shell:AppsFolder\\${found.appId}`], { stdio: 'ignore', windowsHide: true, cwd: os.homedir() }).unref();
+          } catch {
+            started = false;
+          }
         }
       }
       // A launch Windows refused is a failure, said as one — never "started" on the strength of a process that was
@@ -1482,7 +1551,7 @@ export class WindowsAdapter implements PlatformAdapter {
       // Name-only: only a process begun by THIS launch counts — the name was typed by an agent, and a process that was
       // already there (a tray app) says nothing about what this launch did.
       return this.foregroundLaunched(via(found.path ? 'start-process' : 'uwp',
-        await this.findLaunchedWindow(app, windowsBefore, 8_000, { since: launchedAt })));
+        await this.findLaunchedWindow(app, windowsBefore, 8_000, { since: launchedAt, activatedPid })));
     }
 
     // Route 1: UWP apps via explorer shell:AppsFolder\<id>. This is the Windows-
@@ -1496,17 +1565,10 @@ export class WindowsAdapter implements PlatformAdapter {
       if (!/^[A-Za-z0-9_.-]+![A-Za-z0-9_.-]+$/.test(id)) {
         throw new Error(`launchApp: illegal uwpAppId "${id}"`);
       }
-      try {
-        const child = spawn(windowsDirExe('explorer.exe'), [`shell:AppsFolder\\${id}`], {
-          stdio: 'ignore', windowsHide: true, cwd: os.homedir(),
-        });
-        child.unref();
-      } catch {
-        // Non-fatal — continue and look for the window anyway.
-      }
+      const activatedPid = await this.startPackaged(id);   // non-fatal when it fails: the window is looked for anyway
       // Shorter primary budget so we have headroom for the Start-Menu
       // fallback if shell:AppsFolder didn't surface a window.
-      const uwpResult = await this.findLaunchedWindow(app, windowsBefore, 4_000, { since: launchedAt });
+      const uwpResult = await this.findLaunchedWindow(app, windowsBefore, 4_000, { since: launchedAt, activatedPid });
       // Its process is up and the window is not (a slow starter): started. Searching the Start menu would launch it twice.
       if (uwpResult.title || uwpResult.pid) return this.foregroundLaunched(via('uwp', uwpResult));
       if (opts?.noStartMenuFallback) return uwpResult; // {} — caller verifies
@@ -1540,7 +1602,9 @@ export class WindowsAdapter implements PlatformAdapter {
     }
 
     // Not awaited here: the window poll starts at once. Whether Start-Process succeeded is read after it.
-    const started = this.startProcess(env, cmdParts.join(' '));
+    const started = this.startProcess(env, cmdParts.join(' '), {
+      file: name, ...(env.CLAWD_PS_ARGS ? { args: env.CLAWD_PS_ARGS } : {}), ...(env.CLAWD_PS_CWD ? { cwd: env.CLAWD_PS_CWD } : {}),
+    });
 
     // Try the primary Start-Process result with a shorter budget so we have
     // time for the Start-Menu fallback if it returns empty. Edge / VS Code /
@@ -1549,7 +1613,11 @@ export class WindowsAdapter implements PlatformAdapter {
     if (opts?.viaLauncher && app.identity.processNames.size === 0) return {};
     // Through a launcher (open_file), the Start-Process that succeeded is explorer.exe's: it says nothing about the
     // file. Only a process begun by this launch counts there — never an older one of the same name.
-    const direct = await this.findLaunchedWindow(app, windowsBefore, 4_000, { since: launchedAt, started: opts?.viaLauncher ? undefined : started });
+    const direct = await this.findLaunchedWindow(app, windowsBefore, 4_000, {
+      since: launchedAt, started: opts?.viaLauncher ? undefined : started,
+      // A web page given to a browser that is already open arrives as a tab of its window: that window's title changing is the launch.
+      acceptTitleChange: !opts?.viaLauncher && !opts?.alwaysNewInstance && /^https?:\/\//i.test(opts?.url ?? ''),
+    });
     if (direct.title || direct.pid) return this.foregroundLaunched(via('start-process', direct));
     if (opts?.noStartMenuFallback || opts?.viaLauncher) return direct; // {} — caller verifies (open_file)
 
@@ -1570,7 +1638,14 @@ export class WindowsAdapter implements PlatformAdapter {
   private async foregroundLaunched(result: LaunchResult): Promise<LaunchResult> {
     // Only a window can be brought forward: a process that has shown none yet is left to start.
     if (result?.pid && result.title) {
-      await this.focusWindow({ processId: result.pid, title: result.title }).catch(() => {});
+      // By the window's handle when the launch found it: pid + title is every same-titled window of that process (a second Paint).
+      const h = typeof result.handle === 'number' && result.handle > 0 ? result.handle : undefined;
+      // Already in front (the launch brought it up itself): read once, and nothing is raised. Otherwise the full verified focus.
+      if (h) {
+        const front = await this.getActiveWindow().catch(() => null);
+        if (front && Number(front.handle) === h) { markStep('launch in front'); return result; }
+      }
+      await this.focusWindow(h ? { handle: h } : { processId: result.pid, title: result.title }).catch(() => {});
     }
     return result;
   }
@@ -1651,8 +1726,12 @@ export class WindowsAdapter implements PlatformAdapter {
     app: AppWindows,
     windowsBefore: readonly WindowInfo[],
     timeoutMs?: number,
-    launch?: { since?: number; started?: boolean | Promise<boolean | undefined> },
+    launch?: { since?: number; started?: boolean | Promise<boolean | undefined>; activatedPid?: number; acceptTitleChange?: boolean },
   ): Promise<LaunchResult> {
+    // The activation manager named the process it started: its window (or the frame window that hosts it) is the app's, whatever
+    // its identity says, as well as the windows the identity names.
+    const pid = launch?.activatedPid;
+    const owns = pid ? (w: WindowInfo) => app.owns(w) || w.processId === pid || w.hostedProcessId === pid : app.owns;
     const win = await waitForLaunchedWindow(
       windowsBefore,
       async () => {
@@ -1660,8 +1739,26 @@ export class WindowsAdapter implements PlatformAdapter {
         await app.learn(windows);
         return windows;
       },
-      app.owns,
-      timeoutMs ? { timeoutMs } : undefined,
+      owns,
+      {
+        ...(timeoutMs ? { timeoutMs } : {}),
+        ...(launch?.acceptTitleChange ? { acceptTitleChange: true } : {}),
+        // The wait runs in the bridge, which reads the window list every 40 ms and answers when it changes (launch-poll.ts).
+        // A bridge that does not know the command, or fails, is read the old way for this tick (after a pause: no hot loop).
+        waitForChange: async (known, maxMs) => {
+          let windows: WindowInfo[];
+          try {
+            const reply = await psRunner.run({ cmd: 'wait-window-change', known, timeoutMs: Math.round(maxMs) }) as { windows?: unknown } | null;
+            if (!Array.isArray(reply?.windows)) throw new Error('no window list');
+            windows = this.launchWindowsFrom(reply as { windows: unknown[] });
+          } catch {
+            await sleep(300);
+            windows = await this.launchWindows();
+          }
+          await app.learn(windows);
+          return windows;
+        },
+      },
     );
     if (win) return { pid: win.processId, title: win.title, handle: win.handle };
     const started = await launch?.started;
@@ -1669,13 +1766,57 @@ export class WindowsAdapter implements PlatformAdapter {
     // The desktop shell (explorer.exe, always running) is never the app a launch started or handed off to: claimed as one,
     // `open_app "File Explorer"` that opened nothing read "handed off to the running explorer.exe, which has no window
     // up yet", and its window, never coming, could not be focused (live 2026-11-14).
-    const procs = (await findWindowsProcesses([...app.identity.processNames]))
+    const procs = (await this.findProcesses([...app.identity.processNames]))
       .filter(p => !isOwnUiPid(p.pid) && p.pid !== this.shellPid)
       .sort((x, y) => y.started - x.started);
+    // The windows once more, after the process lookup: a slow shell (explorer.exe's window on a loaded machine) shows its
+    // window while the lookup runs, and a window that is there must not send the launch to the Start menu.
+    const late = await within(this.launchWindows(), 800);
+    if (late !== TIMED_OUT && late !== null) {
+      const known = new Set(windowsBefore.map(w => (w.handle !== undefined ? String(w.handle) : `pid:${w.processId}`)));
+      const arrived = late.find(w => !w.isMinimized && !known.has(w.handle !== undefined ? String(w.handle) : `pid:${w.processId}`)
+        && (owns(w) || w.processId === pid));
+      if (arrived) return { pid: arrived.processId, title: arrived.title, handle: arrived.handle };
+    }
     const begun = procs.find(p => launch?.since === undefined || p.started >= launch.since);
     if (begun) return { pid: begun.pid, processName: begun.processName };
     // Start-Process succeeded and only an older process exists: the app handed the launch to it. Running, not started.
     return started === true && procs[0] ? { pid: procs[0].pid, processName: procs[0].processName, alreadyRunning: true } : {};
+  }
+
+  /**
+   * The running processes with these names. In the bridge that is already running (`find-processes`): the one-shot PowerShell
+   * of win-processes.ts costs 2-6 s to start on a loaded machine. That one answers when the bridge does not know the command,
+   * fails, or is busy past a short wait (a stuck accessibility read on the app that is starting: the reason it is a separate
+   * process at all).
+   */
+  private async findProcesses(names: readonly string[]): Promise<Array<{ pid: number; processName: string; started: number }>> {
+    const reply = await within(Promise.resolve().then(() => psRunner.run({ cmd: 'find-processes', names: [...names] })), 1_500);
+    const rows = reply !== TIMED_OUT && reply !== null ? (reply as { processes?: unknown }).processes : undefined;
+    if (Array.isArray(rows)) {
+      return rows
+        .map((r: any) => ({ pid: Number(r?.pid), processName: String(r?.name ?? ''), started: Number(r?.started) || 0 }))
+        .filter(r => Number.isInteger(r.pid) && r.pid > 0);
+    }
+    return findWindowsProcesses(names);
+  }
+
+  /**
+   * Start a packaged app by its AppUserModelID (the caller has checked the id's shape). The bridge's `activate-app` asks the shell's
+   * IApplicationActivationManager, which answers with the app's process id at once; without that (a bridge that lacks the command, a
+   * failed activation) explorer.exe shell:AppsFolder\<id> starts it, as before. Resolves the pid, or undefined when explorer did.
+   */
+  private async startPackaged(id: string): Promise<number | undefined> {
+    try {
+      const reply = await psRunner.run({ cmd: 'activate-app', appId: id }) as { success?: unknown; pid?: unknown } | null;
+      if (reply?.success === true && Number.isInteger(reply.pid) && (reply.pid as number) > 0) { markStep('activate app'); return reply.pid as number; }
+    } catch { /* explorer below */ }
+    try {
+      spawn(windowsDirExe('explorer.exe'), [`shell:AppsFolder\\${id}`], {
+        stdio: 'ignore', windowsHide: true, cwd: os.homedir(),
+      }).unref();
+    } catch { /* non-fatal: the window is looked for anyway */ }
+    return undefined;
   }
 
   /**
@@ -1688,7 +1829,19 @@ export class WindowsAdapter implements PlatformAdapter {
    * Attached, the window is up in 1.2–1.6 s. The app is PowerShell's child, not ours, and keeps running after
    * clawdcursor exits. unref() keeps a PowerShell that has not exited yet from holding the MCP process open.
    */
-  private startProcess(env: NodeJS.ProcessEnv, command: string): Promise<boolean | undefined> {
+  private async startProcess(env: NodeJS.ProcessEnv, command: string, viaBridge?: { file: string; args?: string; cwd?: string }): Promise<boolean | undefined> {
+    // In the bridge that is already running (`start-app`), not a cold powershell.exe (~3.5 s before the app even starts). A
+    // bridge that does not know the command, or fails the call, leaves the fresh PowerShell below to do it.
+    if (viaBridge) {
+      try {
+        const reply = await psRunner.run({ cmd: 'start-app', ...viaBridge }) as { success?: unknown } | null;
+        if (reply && typeof reply.success === 'boolean') return reply.success;
+      } catch { /* fall through */ }
+    }
+    return this.startProcessFresh(env, command);
+  }
+
+  private startProcessFresh(env: NodeJS.ProcessEnv, command: string): Promise<boolean | undefined> {
     return new Promise(resolve => {
       let child: ReturnType<typeof spawn>;
       try {
@@ -1722,6 +1875,11 @@ export class WindowsAdapter implements PlatformAdapter {
       return [];
     }
     if (!Array.isArray(reply?.windows)) return this.listWindows();
+    return this.launchWindowsFrom(reply as { windows: unknown[] });
+  }
+
+  /** The windows of a bridge `list-windows` / `wait-window-change` reply. */
+  private launchWindowsFrom(reply: { windows: unknown[] }): WindowInfo[] {
     const shell = (reply as { shellProcessId?: unknown }).shellProcessId;
     if (Number.isInteger(shell) && (shell as number) > 0) this.shellPid = shell as number;
     return reply.windows
@@ -1866,6 +2024,8 @@ export class WindowsAdapter implements PlatformAdapter {
 
 /** How long the before-launch window snapshot may take. */
 const LAUNCH_SNAPSHOT_MS = 5_000;
+/** A packaged app's AppUserModelID: `<PackageFamily>!<AppId>`. The one shape launchApp hands to the shell or the activation manager. */
+const PACKAGED_APP_ID = /^[A-Za-z0-9_.-]+![A-Za-z0-9_.-]+$/;
 
 /**
  * One argument for `Start-Process -ArgumentList`, which hands its string to the program's command line AS WRITTEN:
@@ -1924,6 +2084,10 @@ const WIN_KEY_MAP: Record<string, Key> = {
   right: Key.Right, Right: Key.Right,
   up: Key.Up, Up: Key.Up,
   down: Key.Down, Down: Key.Down,
+
+  // Media keys (keys.ts names)
+  AudioPlay: Key.AudioPlay, AudioNext: Key.AudioNext, AudioPrev: Key.AudioPrev,
+  AudioMute: Key.AudioMute, AudioVolUp: Key.AudioVolUp, AudioVolDown: Key.AudioVolDown,
 
   // F-keys
   f1: Key.F1, F1: Key.F1, f2: Key.F2, F2: Key.F2, f3: Key.F3, F3: Key.F3,

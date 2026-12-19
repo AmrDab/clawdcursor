@@ -32,6 +32,7 @@ vi.mock('sharp', () => ({
 // ── Import after mocks ────────────────────────────────────────────────────────
 
 import { getShortcutTools } from '../tools/shortcuts';
+import { findShortcut } from '../shortcuts';
 import type { ToolContext } from '../tools/types';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -193,15 +194,28 @@ describe('shortcuts_execute', () => {
     expect(data.intent).toBe('scroll down');
   });
 
-  it('executes a fuzzy match shortcut', async () => {
+  it('executes an alias of the intent ("page down" is scroll down)', async () => {
     const tool = getExecuteTool();
     const ctx = createMockContext();
-    // "scrll down" is close enough for fuzzy match (Levenshtein distance 1 from "scrolldown")
     const result = await tool.handler({ intent: 'page down' }, ctx);
 
     expect(mockKeyPress).toHaveBeenCalledWith('PageDown');
     const data = JSON.parse(result.text);
     expect(data.executed).toBe('PageDown');
+  });
+
+  // Was: an intent one edit away ran the closest shortcut, reported as matchType "fuzzy" ("redoo" pressed redo's keys).
+  it('a near-miss intent presses nothing and asks "did you mean"', async () => {
+    const result = await getExecuteTool().handler({ intent: 'scrll down' }, createMockContext());
+    expect(result.isError).toBe(true);
+    expect(mockKeyPress).not.toHaveBeenCalled();
+    expect(result.text).toMatch(/nothing was pressed\. Did you mean "scroll down" \(PageDown\)\?/);
+  });
+
+  it('the app\'s own shortcut wins over a generic one of the same intent', async () => {
+    await getExecuteTool().handler({ intent: 'forward', context: 'outlook' }, createMockContext());
+    expect(mockKeyPress).toHaveBeenLastCalledWith(findShortcut('forward', process.platform, { contextHint: 'outlook' })!.combo);
+    expect(findShortcut('forward', process.platform, { contextHint: 'outlook' })!.canonicalIntent).toBe('forward email');
   });
 
   it('uses provided context for context-specific shortcuts', async () => {

@@ -17,6 +17,11 @@ name: Publish release
 #
 # 2. `npm publish` runs BEFORE the GitHub Release, so a Release can never again
 #    exist for a version npm does not have.
+#
+# 3. The add-ons (clawdcursor-agent, clawdcursor-doctor) are published BEFORE
+#    core: bare `clawdcursor` starts realtime, which installs
+#    clawdcursor-agent@<core version> from npm, so a core on npm without its
+#    add-on is a broken release for everyone who updates.
 
 on:
   push:
@@ -36,8 +41,79 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The add-ons core installs from npm at its own version (`<pkg>@<core version>`):
+  # `clawdcursor-agent` for realtime (bare `clawdcursor` starts it), and the
+  # developer add-ons for `task`, `logs` and `doctor --setup`. Core needs them on
+  # npm BEFORE it is there for anyone to update to, so this job runs first and
+  # `publish` depends on it: a failure here holds the release (nothing reaches
+  # users until the add-ons do). Re-running is safe: a version already on npm is
+  # skipped. Trusted publishing only works for a package that already exists on npm, so
+  # each add-on's very first version is published by hand, then its trusted
+  # publisher (this repo, publish.yml) is set on npmjs.com.
+  addons:
+    name: npm publish add-ons
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: npm
+          registry-url: 'https://registry.npmjs.org'
+      # Same guard as `publish`: this job now runs before it, so a tag that
+      # disagrees with package.json must not publish add-ons for a wrong version.
+      - name: Tag must match package.json version
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          PKG="v$(node -p "require('./package.json').version")"
+          echo "tag=$TAG packageJson=$PKG"
+          if [ "$TAG" != "$PKG" ]; then
+            echo "::error::Tag $TAG does not match package.json $PKG. Refusing to publish."
+            exit 1
+          fi
+      - run: npm ci
+      - run: npm run build:addons
+      - name: npm publish (trusted publishing, OIDC)
+        run: |
+          for p in clawdcursor-agent clawdcursor-doctor; do
+            VER="$(node -p "require('./packages/$p/package.json').version")"
+            if npm view "$p@$VER" version >/dev/null 2>&1; then
+              echo "$p@$VER is already on npm, skipped."
+            elif ! npm view "$p" name >/dev/null 2>&1; then
+              # Trusted publishing works only for a package that exists: its first version is published by hand.
+              echo "::warning::$p is not on npm yet, so it was not published. Publish its first version by hand (npm publish --access public in packages/$p), then add this workflow as its trusted publisher."
+            else
+              (cd "packages/$p" && npm publish --access public)
+            fi
+          done
+      # Core installs clawdcursor-agent@<core version>: do not let `publish` run
+      # unless both add-ons are on npm at that version (a package that is not on
+      # npm yet is only a warning above). Registry reads can lag a publish by a
+      # minute or two, hence the retries.
+      - name: Both add-ons are on npm at the core version
+        run: |
+          VER="$(node -p "require('./package.json').version")"
+          for p in clawdcursor-agent clawdcursor-doctor; do
+            ok=0
+            for i in 1 2 3 4 5 6 7 8; do
+              if npm view "$p@$VER" version >/dev/null 2>&1; then ok=1; break; fi
+              sleep 15
+            done
+            if [ "$ok" != 1 ]; then
+              echo "::error::$p@$VER is not on npm, so clawdcursor@$VER is not published: its realtime and developer commands would be broken."
+              exit 1
+            fi
+          done
+
   publish:
     name: npm publish + GitHub Release
+    needs: addons                   # core installs the add-ons at its own version: they go first
     runs-on: ubuntu-latest          # trusted publishing does NOT work on self-hosted runners
     timeout-minutes: 20
     permissions:
@@ -113,45 +189,6 @@ jobs:
           else
             gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
           fi
-
-  # The developer add-ons core fetches on first use of `task`, `logs` and
-  # `doctor --setup` (`<pkg>@<core version>`), so each release publishes them at
-  # core's version. A separate job: a failure here must not hold the Release.
-  # Trusted publishing only works for a package that already exists on npm, so
-  # each add-on's very first version is published by hand, then its trusted
-  # publisher (this repo, publish.yml) is set on npmjs.com.
-  addons:
-    name: npm publish add-ons
-    needs: publish
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24.x
-          cache: npm
-          registry-url: 'https://registry.npmjs.org'
-      - run: npm ci
-      - run: npm run build:addons
-      - name: npm publish (trusted publishing, OIDC)
-        run: |
-          for p in clawdcursor-agent clawdcursor-doctor; do
-            VER="$(node -p "require('./packages/$p/package.json').version")"
-            if npm view "$p@$VER" version >/dev/null 2>&1; then
-              echo "$p@$VER is already on npm, skipped."
-            elif ! npm view "$p" name >/dev/null 2>&1; then
-              # Trusted publishing works only for a package that exists: its first version is published by hand.
-              echo "::warning::$p is not on npm yet, so it was not published. Publish its first version by hand (npm publish --access public in packages/$p), then add this workflow as its trusted publisher."
-            else
-              (cd "packages/$p" && npm publish --access public)
-            fi
-          done
 
   # Claude Desktop extension: one .mcpb per OS, each built natively on that OS
   # (sharp's native build is per platform; the macOS helper needs a Mac).

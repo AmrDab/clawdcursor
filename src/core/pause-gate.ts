@@ -39,6 +39,7 @@
 
 import { AsyncLocalStorage } from 'async_hooks';
 import { controlBanner } from './banner';
+import { MIN_CHOICES, MAX_CHOICES, MAX_CHOICE_LEN, MAX_PLACEHOLDER_LEN } from './stated-limits';
 import { foreignOverlayState, untilNoForeignPause } from './overlay-state';
 import { isStopped, releaseHold, resumeControl } from './control';
 import { unguarded } from '../platform/pointer-guard';
@@ -150,10 +151,7 @@ const RECENT_TTL_MS = 5 * 60_000;
 /** A kept outcome still wanted: one for the owner's next call lasts until delivered; the rest for RECENT_TTL_MS. */
 const live = (s: Settled, now = Date.now()): boolean => s.deliver || now - s.at < RECENT_TTL_MS;
 
-export const MIN_CHOICES = 2;
-export const MAX_CHOICES = 6;
-export const MAX_CHOICE_LEN = 40;
-export const MAX_PLACEHOLDER_LEN = 80;
+export { MIN_CHOICES, MAX_CHOICES, MAX_CHOICE_LEN, MAX_PLACEHOLDER_LEN };   // core/stated-limits.ts: the descriptions are built from the same ones
 /**
  * Would this choice pose as one of the card's own buttons? Compared case-insensitively with punctuation and emoji
  * dropped ("Resume!", "End-task", "✅ Resume now"): "resume" as the first word, "send" as the whole label (a longer
@@ -233,8 +231,20 @@ function timeoutMs(): number {
   return (Number.isFinite(min) && min > 0 ? min : 15) * 60_000;
 }
 
+export type PauseEvent = { type: 'start'; info: PauseInfo } | { type: 'end'; id: number };
+
 class PauseGate {
   private pending: Pending | null = null;
+  private listeners = new Set<(e: PauseEvent) => void>();
+
+  /** A card went up or came down (the realtime link tells the person's voice session; realtime-link.ts). Returns the unsubscribe. */
+  subscribe(fn: (e: PauseEvent) => void): () => void {
+    this.listeners.add(fn);
+    return () => { this.listeners.delete(fn); };
+  }
+  private emit(e: PauseEvent): void {
+    for (const fn of this.listeners) { try { fn(e); } catch { /* a listener never breaks the gate */ } }
+  }
   private nextId = 1;
   private settled: Settled[] = [];
   /** Keys whose caller was answered "waiting": their outcome is kept for a re-call even with no session to hand it to. */
@@ -336,6 +346,7 @@ class PauseGate {
     this.startWindow = null;
     void this.focusTracker.capture().then(w => { if (this.pending === entry) this.startWindow = w; }, () => { /* unknown */ });
     controlBanner.showPaused(info, (answer, reply, choice) => { this.answer(answer, 'pill', reply, choice); }, pid => { this.refocus(pid); });
+    this.emit({ type: 'start', info: { ...info } });
     return attach(entry);
   }
 
@@ -443,6 +454,7 @@ class PauseGate {
       else releaseHold('pause_resume');
     }
     controlBanner.showRunning();
+    this.emit({ type: 'end', id: p.info.id });
     p.settle(result);
   }
 

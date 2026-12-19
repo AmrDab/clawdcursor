@@ -12,12 +12,15 @@
  * rank-before-truncate sense layer surface its buttons.
  */
 
+import { readFront } from '../../platform/front-read';
+import { CLICK_PATH_MAX_POINTS, CLICK_PATH_MAX_MS, CLICK_INTERVAL_DEFAULT_MS, CLICK_INTERVAL_MAX_MS, KEY_REPEAT_MAX, WAIT_ELEMENT_DEFAULT_MS, WAIT_ELEMENT_MAX_MS } from '../../core/stated-limits';
 import type { UnifiedTool, AgentToolContext } from './types';
 import { imageScale, scaleCoord, screenCenter, mapImagePoint, mapImageLength } from '../../platform/coord-scale';
 import type { InvokeAction, UiElement } from '../../platform/types';
 import { ocrEngine } from '../../platform/ocr-engine';
 import { selectOption, selectedResult } from '../../platform/select-option';
 import { comboSequence } from '../../platform/keys';
+import { pathMoves } from '../../platform/drag-path';
 import { ownsPoint } from '../click-owner';
 import { SCREEN_COORDS_NOTE, shownValue, shownHelp, opaqueArea, opaqueAreaLine, drawnControlsLine, SPARSE_NEXT_STEP, isSparseTree, CUT_VALUE_NEXT_STEP, cdpStepFor, cdpBrowserPid } from '../blind-hints';
 import { getUiTreeWithWake } from '../../platform/a11y-wake';
@@ -41,6 +44,7 @@ import { preferControl, notSelectableReason, failReason, sameElement, inside } f
 import { viaLadder } from '../../platform/ladder';
 import { effectLine, windowChange, type WindowRead } from '../../core/effect';
 import { missText, structuredMissFields, untrusted, targetOf, targetText } from '../../core/miss-text';
+import { sameName } from '../../core/exact-names';
 import { sleep } from '../../sleep';
 import { withGuideHint } from '../../core/guides/hint';
 
@@ -453,6 +457,11 @@ export function buildUnifiedTools(): UnifiedTool[] {
             { before, type: () => typeIntoField(ctx, value, name, controlType, processId) },
             focusBefore ? { name: focusBefore.name, value: focusBefore.value, secure: focusBefore.secure } : null);
         }
+        // No field is named exactly that, or several are (core/exact-names.ts): the list is the answer, and the keyboard
+        // fallback below must not type into one of them.
+        if (res.data?.reason === 'ambiguous') {
+          return { success: false, text: `Set ${quoteScreenText(name)} failed: ${missText(res.data)}.`, targetLabel: name };
+        }
         // A refusal is final: "nothing settable here" falls through to typing below, "I will not pick a field for you" must not.
         if ((res.data as { refused?: unknown } | undefined)?.refused === true) {
           const why = typeof res.data?.error === 'string' ? res.data.error : 'the platform declined to act on it';
@@ -727,10 +736,10 @@ export function buildUnifiedTools(): UnifiedTool[] {
           y: { type: 'number' },
           path: {
             type: 'array',
-            description: 'Instead of x,y: an array of {x,y} points (same space) clicked one after another, e.g. the points of a pen path. Each click is checked against the Stop button. At most 100 points and 30 s (points × interval_ms) per call.',
+            description: 'Instead of x,y: an array of {x,y} points (same space) clicked one after another, e.g. the points of a pen path. Each click is checked against the Stop button. At most ' + CLICK_PATH_MAX_POINTS + ' points and ' + CLICK_PATH_MAX_MS / 1000 + ' s (points × interval_ms) per call.',
             items: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } }, required: ['x', 'y'] },
           },
-          interval_ms: { type: 'number', description: 'With path: milliseconds between clicks (default 100, max 5000).' },
+          interval_ms: { type: 'number', description: 'With path: milliseconds between clicks (default ' + CLICK_INTERVAL_DEFAULT_MS + ', max ' + CLICK_INTERVAL_MAX_MS + ').' },
           button: { type: 'string', enum: ['left', 'right', 'middle'] },
           count: { type: 'number', description: '1=single (default), 2=double, 3=triple' },
           space: COORD_SPACE_SCHEMA,
@@ -752,10 +761,10 @@ export function buildUnifiedTools(): UnifiedTool[] {
         const scale = space === 'image' ? imageScale(ctx) : 1;
         // Image coords go through the last frame (any monitor); screen coords pass through.
         const { x, y } = space === 'image' ? mapImagePoint(ix, iy, scale) : { x: scaleCoord(ix, 1), y: scaleCoord(iy, 1) };
-        const before = await ctx.platform.getActiveWindow().catch(() => null);
+        const before = await readFront(ctx.platform).catch(() => null);
         const activation = await ctx.platform.mouseClick(x, y, { button, count });
         await sleep(150);
-        const after = await ctx.platform.getActiveWindow().catch(() => null);
+        const after = await readFront(ctx.platform).catch(() => null);
         const note = warning ? ` (${warning})` : '';
         // Another app in front after the click is the click WORKING when that app owns the point: ask only then.
         const atPoint = windowChange(before, after) === 'other-app'
@@ -800,11 +809,12 @@ export function buildUnifiedTools(): UnifiedTool[] {
           const scaled = pts.map(p => space === 'image'
             ? mapImagePoint(Number(p.x), Number(p.y), scale)
             : { x: scaleCoord(Number(p.x), 1), y: scaleCoord(Number(p.y), 1) });
-          const beforeP = await ctx.platform.getActiveWindow().catch(() => null);
+          const beforeP = await readFront(ctx.platform).catch(() => null);
           await ctx.platform.mouseMove(scaled[0].x, scaled[0].y);
           await ctx.platform.mouseDown('left');
           try {
-            for (let i = 1; i < scaled.length; i++) {
+            if (ctx.platform.mouseMovePath) await ctx.platform.mouseMovePath(pathMoves(scaled));   // one bridge call on Windows
+            else for (let i = 1; i < scaled.length; i++) {
               await ctx.platform.mouseMove(scaled[i].x, scaled[i].y);
               await sleep(16);   // let the app register the motion between segments
             }
@@ -812,7 +822,7 @@ export function buildUnifiedTools(): UnifiedTool[] {
             await ctx.platform.mouseUp('left');
           }
           await sleep(200);
-          const afterP = await ctx.platform.getActiveWindow().catch(() => null);
+          const afterP = await readFront(ctx.platform).catch(() => null);
           return { success: true, text: `Stepped-drag through ${pts.length} ${space} points → screen (${scaled[0].x},${scaled[0].y})…(${scaled[scaled.length - 1].x},${scaled[scaled.length - 1].y}) [×${scale}]${focusBreadcrumb(beforeP, afterP)}` };
         }
 
@@ -824,10 +834,10 @@ export function buildUnifiedTools(): UnifiedTool[] {
         const toDrv = (px: number, py: number) => space === 'image' ? mapImagePoint(px, py, scale) : { x: scaleCoord(px, 1), y: scaleCoord(py, 1) };
         const { x: sx, y: sy } = toDrv(start.x, start.y);
         const { x: ex, y: ey } = toDrv(end.x, end.y);
-        const before = await ctx.platform.getActiveWindow().catch(() => null);
+        const before = await readFront(ctx.platform).catch(() => null);
         await ctx.platform.mouseDrag(sx, sy, ex, ey);
         await sleep(200);
-        const after = await ctx.platform.getActiveWindow().catch(() => null);
+        const after = await readFront(ctx.platform).catch(() => null);
         return { success: true, text: `Dragged ${space} (${start.x},${start.y})→(${end.x},${end.y}) → screen (${sx},${sy})→(${ex},${ey}) [×${scale}]${focusBreadcrumb(before, after)}` };
       },
     },
@@ -988,7 +998,7 @@ export function buildUnifiedTools(): UnifiedTool[] {
           // `key_press.key` and the compound surface alias.
           combo: { type: 'string', description: 'Key/combo to press (e.g. "Return", "mod+s"). Space-separate for a sequence.' },
           key: { type: 'string', description: 'Alias for combo — accepted for MCP/compound backward-compatibility.' },
-          repeat: { type: 'number', minimum: 1, maximum: 100, description: 'Press it this many times (default 1).' },
+          repeat: { type: 'number', minimum: 1, maximum: KEY_REPEAT_MAX, description: 'Press it this many times (default 1).' },
           expect: EXPECT_SCHEMA,
         },
         // Neither is required at the JSON-Schema level so the validator passes
@@ -1012,8 +1022,8 @@ export function buildUnifiedTools(): UnifiedTool[] {
         }
         // A batch step skips schema validation: the bound is checked here too.
         const times = args.repeat ?? 1;
-        if (typeof times !== 'number' || !Number.isInteger(times) || times < 1 || times > 100) {
-          return { success: false, isError: true, text: 'key: "repeat" must be a whole number from 1 to 100.' };
+        if (typeof times !== 'number' || !Number.isInteger(times) || times < 1 || times > KEY_REPEAT_MAX) {
+          return { success: false, isError: true, text: `key: "repeat" must be a whole number from 1 to ${KEY_REPEAT_MAX}.` };
         }
         const input = raw.trim();
         // "+" joins a chord (spaces around it are part of it: "ctrl + s" is ctrl+s); whitespace separates combos pressed in sequence.
@@ -1224,14 +1234,14 @@ export function buildUnifiedTools(): UnifiedTool[] {
           name: { type: 'string' },
           controlType: { type: 'string' },
           processId: { type: 'number' },
-          timeoutMs: { type: 'number', description: 'Default 5000', maximum: 30000 },
+          timeoutMs: { type: 'number', description: 'Default ' + WAIT_ELEMENT_DEFAULT_MS, maximum: WAIT_ELEMENT_MAX_MS },
           intervalMs: { type: 'number', description: 'Default 250' },
         },
         additionalProperties: false,
       },
       changesScreen: false,
       async execute(args, ctx) {
-        const timeout = typeof args.timeoutMs === 'number' ? Math.min(30000, args.timeoutMs) : 5000;
+        const timeout = typeof args.timeoutMs === 'number' ? Math.min(WAIT_ELEMENT_MAX_MS, args.timeoutMs) : WAIT_ELEMENT_DEFAULT_MS;
         const element = await timeWait(() => ctx.platform.waitForElement(
           {
             name: typeof args.name === 'string' ? args.name : undefined,
@@ -1269,33 +1279,38 @@ export function buildUnifiedTools(): UnifiedTool[] {
 
     {
       name: 'mouse_down',
-      description: 'Press a mouse button without releasing. Pair with mouse_up. Enables hold-and-drag + modifier clicks.',
+      description: 'Press a mouse button without releasing, where the pointer is or at (x,y) when given. Pair with mouse_up. Enables hold-and-drag + modifier clicks.',
       inputSchema: {
         type: 'object',
-        properties: { button: { type: 'string', enum: ['left', 'right', 'middle'] } },
+        properties: { button: { type: 'string', enum: ['left', 'right', 'middle'] }, ...HELD_POINT_SCHEMA },
         additionalProperties: false,
       },
       changesScreen: true,
       async execute(args, ctx) {
         const b = (args.button as 'left' | 'right' | 'middle') ?? 'left';
+        const at = await moveToHeldPoint('mouse_down', args, ctx);
+        if (typeof at !== 'string') return at;
         await ctx.platform.mouseDown(b);
-        return { success: true, text: `Mouse ${b} down.` };
+        return { success: true, text: `Mouse ${b} down${at}.` };
       },
     },
 
     {
       name: 'mouse_up',
-      description: 'Release a mouse button previously pressed with mouse_down.',
+      description: 'Release a mouse button previously pressed with mouse_down, where the pointer is or at (x,y) when given.',
       inputSchema: {
         type: 'object',
-        properties: { button: { type: 'string', enum: ['left', 'right', 'middle'] } },
+        properties: { button: { type: 'string', enum: ['left', 'right', 'middle'] }, ...HELD_POINT_SCHEMA },
         additionalProperties: false,
       },
       changesScreen: true,
       async execute(args, ctx) {
         const b = (args.button as 'left' | 'right' | 'middle') ?? 'left';
+        // A held button is always let go: a bad point, or a move that is refused, releases where the pointer is.
+        const at = await moveToHeldPoint('mouse_up', args, ctx).catch(() => '');
         await ctx.platform.mouseUp(b);
-        return { success: true, text: `Mouse ${b} up.` };
+        if (typeof at !== 'string') return { ...at, text: `${at.text} The ${b} button was released where the pointer is.` };
+        return { success: true, text: `Mouse ${b} up${at}.` };
       },
     },
 
@@ -1513,6 +1528,8 @@ export function buildUnifiedTools(): UnifiedTool[] {
         if (!text && !selector) return { success: false, isError: true, text: 'cdp_click: provide text or selector.' };
         const frame = frameArg(args);
         const r = text ? await ctx.cdp.clickByText(text, Infinity, frame) : await ctx.cdp.click(selector, frame);
+        // Nothing on the page has exactly that text: the partial matches are listed, none was clicked (core/exact-names.ts).
+        if (r.near?.length) return { success: false, text: `cdp_click ${quoteScreenText(text)}: ${missText({ reason: 'ambiguous', inexact: true, candidates: r.near })}` };
         return r.success ? { success: true, text: `cdp_click: clicked ${text ? `"${text}"` : selector} (${r.method})${r.clicked ? `: hit ${quoteScreenText(r.clicked)}` : ''}${r.frame ? ` in iframe ${quoteScreenText(r.frame)}` : ''}` } : { success: false, text: `cdp_click failed: ${r.error}. Call cdp_page_context to see the actual elements, then retry.` };
       },
     },
@@ -1542,6 +1559,8 @@ export function buildUnifiedTools(): UnifiedTool[] {
         if (!selector && !label) return { success: false, isError: true, text: 'cdp_type: provide selector or label.' };
         const frame = frameArg(args);
         const r = label ? await ctx.cdp.typeByLabel(label, text, frame) : await ctx.cdp.typeInField(selector, text, frame);
+        // No field is labelled exactly that: the partial matches are listed, nothing was typed (core/exact-names.ts).
+        if (r.near?.length) return { success: false, text: `cdp_type ${quoteScreenText(label)}: ${missText({ reason: 'ambiguous', inexact: true, candidates: r.near })}` };
         if (!r.success) return { success: false, text: `cdp_type failed: ${r.error}` };
         // The fill replaced the field's text: read it back, as every set is (#399).
         const where = ` (browser)${r.frame ? ` in iframe ${quoteScreenText(r.frame)}` : ''}`;
@@ -1720,6 +1739,27 @@ const COORD_SPACE_SCHEMA = {
     'Coordinate space. Omit (default) → image-space coords from the latest screenshot (the tool scales them to the screen). Pass "screen" → the positions an accessibility tree / find reports (@x,y), passed as reported, unscaled: physical pixels on Windows and Linux, POINTS on macOS (a Retina screenshot\'s "real" size is twice the point size).',
 } as const;
 
+/** The optional point of mouse_down / mouse_up: x,y in the same spaces as click. */
+const HELD_POINT_SCHEMA = {
+  x: { type: 'number', description: 'Optional: move the pointer here first (with y).' },
+  y: { type: 'number' },
+  space: COORD_SPACE_SCHEMA,
+} as const;
+
+/** mouse_down / mouse_up with x,y: move the pointer there first. Returns the " at …" text ('' with no point), or the refusal. */
+async function moveToHeldPoint(tool: string, args: Record<string, unknown>, ctx: AgentToolContext): Promise<string | { success: false; isError: true; text: string }> {
+  if (args.x === undefined && args.y === undefined) return '';
+  const { x: ix, y: iy } = coerceCoord(args.x, args.y);
+  if (!Number.isFinite(ix) || !Number.isFinite(iy)) {
+    return { success: false, isError: true, text: `${tool}: x and y must both be finite numbers (or leave both out), got x=${JSON.stringify(args.x)} y=${JSON.stringify(args.y)}.` };
+  }
+  const space = pointerSpace(args);
+  const scale = space === 'image' ? imageScale(ctx) : 1;
+  const { x, y } = space === 'image' ? mapImagePoint(ix, iy, scale) : { x: scaleCoord(ix, 1), y: scaleCoord(iy, 1) };
+  await ctx.platform.mouseMove(x, y);
+  return ` at ${space} (${ix},${iy})${scale !== 1 ? ` → screen (${x},${y})` : ''}`;
+}
+
 /** The space of click / drag / scroll coordinates: image space (the screenshot's) unless the caller passes "screen". */
 function pointerSpace(args: Record<string, unknown>): 'image' | 'screen' {
   return args.space === undefined || args.space === 'image' ? 'image' : 'screen';
@@ -1746,8 +1786,8 @@ function focusBreadcrumb(before: WindowRead, after: WindowRead): string {
   return line ? `\n${line}` : '';
 }
 
-const PATH_MAX_POINTS = 100;
-const PATH_MAX_MS = 30_000;
+const PATH_MAX_POINTS = CLICK_PATH_MAX_POINTS;
+const PATH_MAX_MS = CLICK_PATH_MAX_MS;
 /** The button and click count a click was asked for; one the adapters cannot send is refused, not turned into a left single click. */
 function clickHow(args: Record<string, unknown>): { button: 'left' | 'right' | 'middle'; count: 1 | 2 | 3 } | { error: string } {
   const button = args.button ?? 'left';
@@ -1771,7 +1811,7 @@ async function clickPath(args: Record<string, unknown>, ctx: AgentToolContext) {
   const how = clickHow(args);
   if ('error' in how) return { success: false, isError: true, text: how.error };
   const { button, count } = how;
-  const interval = typeof args.interval_ms === 'number' && args.interval_ms >= 0 ? Math.min(5000, args.interval_ms) : 100;
+  const interval = typeof args.interval_ms === 'number' && args.interval_ms >= 0 ? Math.min(CLICK_INTERVAL_MAX_MS, args.interval_ms) : CLICK_INTERVAL_DEFAULT_MS;
   // One call must end well inside a client's request timeout, or the client gives up while clicks keep landing.
   if (points.length > PATH_MAX_POINTS || points.length * interval > PATH_MAX_MS) {
     return { success: false, isError: true, text: `click: a path is at most ${PATH_MAX_POINTS} points and ${PATH_MAX_MS / 1000} s (points × interval_ms); got ${points.length} points × ${interval} ms. Split it into several calls.` };
@@ -1781,7 +1821,7 @@ async function clickPath(args: Record<string, unknown>, ctx: AgentToolContext) {
   const scaled = points.map(p => space === 'image'
     ? mapImagePoint(Number(p.x), Number(p.y), scale)
     : { x: scaleCoord(Number(p.x), 1), y: scaleCoord(Number(p.y), 1) });
-  const before = await ctx.platform.getActiveWindow().catch(() => null);
+  const before = await readFront(ctx.platform).catch(() => null);
   for (let i = 0; i < scaled.length; i++) {
     if (i > 0 && await timeWait(() => sleepUnlessStopped(interval))) throw new Error(`${STOPPED_TEXT} (${i} of ${scaled.length} points were clicked first)`);
     try { await ctx.platform.mouseClick(scaled[i].x, scaled[i].y, { button, count }); }
@@ -1791,7 +1831,7 @@ async function clickPath(args: Record<string, unknown>, ctx: AgentToolContext) {
     }
   }
   await sleep(150);
-  const after = await ctx.platform.getActiveWindow().catch(() => null);
+  const after = await readFront(ctx.platform).catch(() => null);
   const last = scaled[scaled.length - 1];
   return { success: true, text: `Clicked ${button} x${count} at ${scaled.length} ${space} points → screen (${scaled[0].x},${scaled[0].y})…(${last.x},${last.y}) [×${scale}]${focusBreadcrumb(before, after)}` };
 }
@@ -1809,7 +1849,9 @@ async function editableTarget(
   ctx: AgentToolContext, name: string, controlType: string | undefined, processId: number | undefined, noSecure = false,
 ): Promise<{ x: number; y: number; el: UiElement } | null> {
   const found = await ctx.platform.findElements({ name, controlType, processId }).catch(() => []);
-  const onScreen = found.filter(el => el.bounds && el.bounds.width > 0 && el.bounds.height > 0 && !el.offscreen);
+  const onScreen = found.filter(el => el.bounds && el.bounds.width > 0 && el.bounds.height > 0 && !el.offscreen)
+    // find also matches a name that only contains the one asked for: nothing is typed into one of those (core/exact-names.ts).
+    .filter(el => !name.trim() || sameName(el.name, name));
   // Types are normalized per platform: a label is "Text" everywhere (UIA Text,
   // AT-SPI label) and an editable text view is "Edit" (AT-SPI "text"/"entry").
   const editable = onScreen.filter(el => EDITABLE_ROLE.test(String(el.controlType ?? '')) && !/^text$/i.test(String(el.controlType ?? '')));

@@ -7,9 +7,8 @@
  * reads as "fully transparent", so resize/flatten produced a black image.
  * Screen captures carry no meaningful alpha, so we force it opaque.
  *
- * `normalizeGrab` fixes both IN PLACE (the callers drop the buffer right
- * after sharp consumes it) and returns the raw descriptor sharp needs.
- * `sharpFromGrab` is the one-liner every capture path should use.
+ * `sharpFromGrab` is the one-liner every capture path should use: it fixes both in the pipeline, without touching the buffer.
+ * `normalizeGrab` is the same fix applied IN PLACE in JS, kept for callers that need the pixels themselves.
  */
 
 import sharp from 'sharp';
@@ -50,9 +49,36 @@ export function normalizeGrab(img: GrabImage): RawSpec {
   return { data, width: img.width, height: img.height, channels };
 }
 
+/** BGR(A) -> RGB(A): the first and third channel trade places. */
+const BGR_TO_RGB: [[number, number, number], [number, number, number], [number, number, number]] = [[0, 0, 1], [0, 1, 0], [1, 0, 0]];
+
+/**
+ * Is the alpha byte of this 4-channel grab 255 everywhere? A grab's alpha is one value for the whole frame (255 from GDI /
+ * libnut on Windows, 0 on 24-bit X11), so a spread of samples tells; any other value means the frame needs normalizeGrab.
+ */
+function alphaIsOpaque(img: GrabImage): boolean {
+  const px = img.width * img.height;
+  if (px <= 0 || img.data.length < px * 4) return false;
+  const step = Math.max(1, Math.floor(px / 2048));
+  for (let i = 0; i < px; i += step) if (img.data[i * 4 + 3] !== 255) return false;
+  return img.data[px * 4 - 1] === 255;
+}
+
+/**
+ * The grab as a sharp pipeline with true, opaque RGB. An opaque grab (Windows) is fixed by libvips in the (usually downscaled)
+ * output, where normalizeGrab's JS loop walked every pixel of a 4K frame (~35 ms); the pixels are the same, and the buffer is
+ * not modified. A grab with a non-opaque alpha byte (X11) goes through normalizeGrab as before: libvips would premultiply it.
+ */
 export function sharpFromGrab(img: GrabImage): ReturnType<typeof sharp> {
-  const raw = normalizeGrab(img);
-  return sharp(raw.data, { raw: { width: raw.width, height: raw.height, channels: raw.channels } });
+  if (img.channels !== 3 && !alphaIsOpaque(img)) {
+    const raw = normalizeGrab(img);
+    return sharp(raw.data, { raw: { width: raw.width, height: raw.height, channels: raw.channels } });
+  }
+  const channels = img.channels === 3 ? 3 : 4;
+  let pipeline = sharp(img.data, { raw: { width: img.width, height: img.height, channels } });
+  if (channels === 4) pipeline = pipeline.removeAlpha();
+  if (img.colorMode !== COLOR_MODE_RGB) pipeline = pipeline.recomb(BGR_TO_RGB);
+  return pipeline;
 }
 
 /**

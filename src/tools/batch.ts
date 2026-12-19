@@ -16,10 +16,14 @@
  *   - Between steps the executor RE-PERCEIVES to check each step's `expect`
  *     guard; on any guard miss / refusal / step error it HALTS and returns
  *     a structured trace so the caller re-plans from real state.
+ *   - A step that acts on an element BY NAME acts only on an exact match, as a single call does (core/exact-names.ts):
+ *     a partial match halts the batch before that step, and the halt line names the closest elements.
  *
  * This is the "batched planning" middle path: most of Code Mode's efficiency,
  * none of the sandbox's hard problems (see the architecture review).
  */
+import { readFront } from '../platform/front-read';
+import { BATCH_MAX_STEPS } from '../core/stated-limits';
 import { getTool, getCompactTools } from './registry';
 import { windowTextIncludes } from '../platform/window-text';
 import type { ToolContext, ToolResult, ToolDefinition } from './types';
@@ -29,7 +33,7 @@ import { clipScreenText, quoteScreenText } from '../core/untrusted-screen-conten
 import { actedIn, actRecord } from '../core/control';
 import { effectLine } from '../core/effect';
 import { compactCall } from './compact-routes';
-import { classifyResult, renderResultLine, isActingAction } from '../core/result-codes';
+import { classifyResult, renderResultLine, isActingAction, partialMatchNames } from '../core/result-codes';
 
 /** Resolve a step's tool by name from EITHER surface — a granular tool
  *  (`mouse_click`, `open_app`, …) or a compound tool (`computer`, `window`, …)
@@ -89,7 +93,7 @@ export interface BatchResult {
   imageStep?: number;
 }
 
-const DEFAULT_MAX_STEPS = 12;
+export const DEFAULT_MAX_STEPS = BATCH_MAX_STEPS;
 
 /** A halting step's text whole, ending with the `[failed · CODE · hint · next]` line the same call made directly would have. */
 function withResultLine(text: string, isError: boolean, acting: boolean): string {
@@ -203,6 +207,12 @@ export async function executeBatch(
     if (res.isError) {
       forgetScreenIfActed(call);   // the halt skips afterCall
       outcomes.push({ i, label, status: 'error', text: withResultLine(res.text || '', true, acts), pressedKeys: res.pressedKeys, ...target });
+      // A partial match the step refused to act on (core/exact-names.ts): the halt line names what is there.
+      const near = partialMatchNames(res.text || '');
+      if (near) {
+        const closest = near.length ? `; closest ${near.slice(0, 3).map(quoteScreenText).join(', ')}` : '';
+        return halt(i, `step ${i + 1} (${label}): no element is named exactly that${closest}. Nothing from step ${i + 1} on ran: re-send with the exact name.`);
+      }
       return halt(i, `step ${i + 1} (${label}) errored`);
     }
 
@@ -241,7 +251,8 @@ export function getBatchTools(): ToolDefinition[] {
         'is a precondition checked by RE-PERCEIVING before the step runs: {"window":"notepad"} (foreground ' +
         'window must match) or {"element":"Send"} (a11y element must be present). The batch HALTS on the first ' +
         'failed precondition, refusal, or step error and returns a per-step trace so you re-plan from real ' +
-        'state. A step is refused exactly as a direct call would be (the user has stopped or paused clawdcursor, a dangerous key combo, an AI assistant window in front). ' +
+        'state. A step that names its element acts only on an EXACT name match (case, spacing aside): a partial one halts the batch, naming the closest. ' +
+        'A step is refused exactly as a direct call would be (the user has stopped or paused clawdcursor, a dangerous key combo, an AI assistant window in front). ' +
         'Do not batch past an irreversible step the user did not ask for: ask first with system pause_for_user.',
       parameters: {
         steps: {
@@ -285,8 +296,8 @@ export function getBatchTools(): ToolDefinition[] {
         }
 
         // Once per batch: what the window in front did across all its steps (#357), by identity, never by title.
-        const window = () => ctx.platform?.getActiveWindow().catch(() => null) ?? Promise.resolve(null);
-        // Refused before step 1, not after twelve steps have run.
+        const window = () => ctx.platform ? readFront(ctx.platform).catch(() => null) : Promise.resolve(null);
+        // Refused before step 1, not after the first steps have run.
         const cap = typeof params.maxSteps === 'number' ? params.maxSteps : DEFAULT_MAX_STEPS;
         if (steps.length > cap) {
           return { text: `batch: ${steps.length} steps is over the cap of ${cap} steps per batch, so none ran. Split it into batches of at most ${cap} steps.`, isError: true };

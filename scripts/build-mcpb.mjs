@@ -61,6 +61,7 @@ fs.mkdirSync(stage, { recursive: true });
 // 1. Runtime files only — the same set npm publishes, minus install scripts.
 for (const rel of ['dist/surface/cli.js', 'dist/index.js', 'dist/guides', 'scripts/mac', 'scripts/linux', 'README.md', 'LICENSE', 'SECURITY.md', 'SKILL.md']) copy(rel);
 for (const f of fs.readdirSync(path.join(root, 'scripts')).filter(f => f.endsWith('.ps1'))) copy(`scripts/${f}`);
+copy('scripts/THIRD_PARTY_NOTICES.md');
 copy('native/ClawdCursor.app');
 
 // 2. Production dependencies, no install scripts (the bundle must not build or

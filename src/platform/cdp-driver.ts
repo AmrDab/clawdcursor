@@ -31,14 +31,15 @@
  *   const results = await cdp.querySelectorAll('button');
  */
 
-import { chromium, type Browser, type ElementHandle, type Frame, type Locator, type Page } from 'playwright-core';
+import type { Browser, ElementHandle, Frame, Locator, Page } from 'playwright-core';   // the runtime import is lazy (connect): ~0.4 s off every server start
 import { spawn } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
-import { AGENT_CDP_PORT } from './browser-config';
+import { NAMED_AGENT_CDP_PORT } from './browser-config';
 import { recordAgentBrowserOwner, closeOwnedAgentBrowser } from './agent-browser-life';
-import { fenceCdpOnly } from '../core/fence';
+import { agentProfileDir, proveAgentBrowser, waitForAgentBrowser } from './agent-browser-proof';
+import { fenceActive } from '../core/fence';
 import { quoteScreenText } from '../core/untrusted-screen-content';
 import { guardInputMethods } from './pointer-guard';
 
@@ -89,6 +90,8 @@ export function freeDownloadPath(dir: string, suggested: string): string {
 const DEFAULT_CDP_PORT = 9223;
 /** How long an attach-only connect waits for the user's browser to open its port: a host may start it seconds before (#378). */
 const ATTACH_WAIT_MS = 10_000;
+/** How long a browser this server just started has to come up. */
+const LAUNCH_WAIT_MS = 12_000;
 /** How long one iframe may take to answer a probe before it is skipped (#398). */
 const CHILD_FRAME_MS = 1500;
 /** How long a selector action waits for the page's own element before taking an iframe's match (#398). */
@@ -212,7 +215,15 @@ export interface CDPInteractionResult {
   frame?: string;
   /** What a click by text hit, as the page names it (e.g. `<button> "Search"`), so the reply says which element took it. */
   clicked?: string;
+  /**
+   * A click by text / type by label found no element named exactly that (core/exact-names.ts): the partial matches, by name
+   * and tag. Nothing was acted on; the tool lists them as the structured miss (core/miss-text.ts).
+   */
+  near?: NearMatch[];
 }
+
+/** An element whose text or label only starts with or contains the one asked for. Its name is page text. */
+export interface NearMatch { name: string; controlType: string }
 
 /** Elements a type goes into: a text input, a textarea, or an editable element. A wrapper around one is not itself typeable. */
 const EDITABLE = 'input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=file]), textarea, [contenteditable]:not([contenteditable=false])';
@@ -253,10 +264,12 @@ function readerOf(locator: Locator): () => Promise<FieldShown | null> {
  * asks, and read_tree / find saw only the window's toolbar and tab strip.
  * Windows is left on demand: Chromium turns its UIA tree on when a UIA client
  * asks for it, so every page doesn't pay for a tree nobody reads.
+ * Port 0: the browser picks a free port and writes it into its profile, which is how it is later proved to be the
+ * agent's own (agent-browser-proof.ts). A fixed port is passed only when whoever started the server named one.
  */
-export function agentBrowserArgs(profileDir: string, platform: NodeJS.Platform = process.platform): string[] {
+export function agentBrowserArgs(profileDir: string, platform: NodeJS.Platform = process.platform, port = 0): string[] {
   return [
-    `--remote-debugging-port=${AGENT_CDP_PORT}`,
+    `--remote-debugging-port=${port}`,
     `--user-data-dir=${profileDir}`,
     '--no-first-run',
     '--no-default-browser-check',
@@ -383,29 +396,50 @@ export class CDPDriver {
    *   chrome.exe --remote-debugging-port=9223
    *
    * @param port Override the port for this attempt (defaults to the
-   *   constructor port). Ownership is encoded in the port: AGENT_CDP_PORT is
-   *   only ever used by our own dedicated-profile launcher, so connecting
-   *   there means 'dedicated'; any other port means we attached to a browser
-   *   someone else put on the wire → 'attached'.
+   *   constructor port). A port is a browser someone else put on the wire →
+   *   'attached'. A port number never makes a browser the agent's own: that is
+   *   connectOwn's proof. The one exception is the port whoever started the
+   *   server named as the agent's (CLAWD_AGENT_CDP_PORT) → 'dedicated'.
    * @param opts.quiet Do not log a failed attempt (a probe made on every browser read).
    * @param opts.timeoutMs How long to wait for the browser to answer (default 15 s).
    * @returns true if connected successfully
    */
   async connect(port?: number, opts: { quiet?: boolean; timeoutMs?: number } = {}): Promise<boolean> {
     const targetPort = port ?? this.cdpPort;
-    // The test fence (core/fence.ts): only the agent's own port, never a browser the user put on the wire.
-    const only = fenceCdpOnly(AGENT_CDP_PORT);
-    if (only !== undefined && targetPort !== only) {
-      this.connectError = `port ${targetPort} is closed to clawdcursor by the test fence (only the agent's own browser on port ${only} may be driven)`;
+    const named = targetPort === NAMED_AGENT_CDP_PORT;
+    // The test fence (core/fence.ts): only the agent's own browser, never one the user put on the wire.
+    if (fenceActive() && !named) {
+      this.connectError = `port ${targetPort} is closed to clawdcursor by the test fence (only the agent's own browser may be driven)`;
       return false;
     }
+    return this.open(`http://127.0.0.1:${targetPort}`, targetPort, named ? 'dedicated' : 'attached', opts);
+  }
+
+  /**
+   * Connect to the agent's OWN browser, if one is running: the browser on the agent's profile, proved by what that
+   * browser wrote there (agent-browser-proof.ts), on whatever port it picked. Nothing else is attached to, whatever
+   * port it listens on. With a port named by whoever started the server, that port is the agent's browser instead.
+   */
+  async connectOwn(opts: { quiet?: boolean; timeoutMs?: number } = {}): Promise<boolean> {
+    if (NAMED_AGENT_CDP_PORT !== undefined) return this.connect(NAMED_AGENT_CDP_PORT, opts);
+    const own = await proveAgentBrowser();
+    if (!own) {
+      this.connectError = "the agent's own browser is not running";
+      return false;
+    }
+    return this.open(own.wsUrl, own.port, 'dedicated', opts);
+  }
+
+  /** Attach over CDP to `endpoint` (an http address, or the browser's own socket) and pick the page to work in. */
+  private async open(endpoint: string, targetPort: number, mode: 'dedicated' | 'attached', opts: { quiet?: boolean; timeoutMs?: number }): Promise<boolean> {
     try {
+      const { chromium } = await import('playwright-core');
       this.browser = await chromium.connectOverCDP(
-        `http://127.0.0.1:${targetPort}`,
+        endpoint,
         { timeout: opts.timeoutMs ?? 15000 },
       );
       this.ownsBrowser = true;
-      this.connectionMode = targetPort === AGENT_CDP_PORT ? 'dedicated' : 'attached';
+      this.connectionMode = mode;
       this.agentTab = null;   // fresh connection → no agent tab claimed yet
 
       // Get the most relevant tab — search ALL browser contexts (not just the first)
@@ -489,19 +523,19 @@ export class CDPDriver {
   /**
    * Ensure a CDP connection exists WITHOUT disturbing the user's own browser.
    *
-   * Ownership is encoded in the PORT (root-cause fix 2026-06-11 — a single
-   * shared port meant the driver could not tell its own dedicated instance
-   * from the user's browser, and a lingering agent instance the user had
-   * adopted got its tabs hijacked):
+   * The agent's own browser and the user's are told apart by proof, never by
+   * a port number (the agent's browser is used only when clawdcursor can prove
+   * it is its own):
    *
    *   1. Already connected → done.
-   *   2. Attach on AGENT_CDP_PORT — only our own dedicated-profile launcher
-   *      ever uses that port, so this is OUR instance → 'dedicated'.
+   *   2. Attach to our own dedicated instance (connectOwn): the browser running
+   *      on the agent's profile, proved by what it wrote there → 'dedicated'.
    *   3. Attach on the user port (constructor port, default 9223) — a browser
    *      the USER put on the wire (their own flags, relaunch_with_cdp, the
    *      relay) → 'attached'; navigation gets new-tab discipline.
-   *   4. If `launch` is allowed, spawn the SYSTEM browser on AGENT_CDP_PORT
-   *      with a dedicated `--user-data-dir`. Chromium keys its single-instance
+   *   4. If `launch` is allowed, spawn the SYSTEM browser with a dedicated
+   *      `--user-data-dir`, on a free port it picks itself, and attach once it
+   *      is proved. Chromium keys its single-instance
    *      lock on the profile directory, so this starts a SEPARATE process that
    *      never closes or reuses the user's windows. The blank tab is labeled
    *      "ClawdCursor — agent browser" so the window is recognizable and
@@ -516,10 +550,10 @@ export class CDPDriver {
   async ensureConnected(opts: { launch?: boolean; exePaths?: string[] } = {}): Promise<boolean> {
     if (await this.isConnected()) return true;
     // 2. Our own dedicated instance from a previous run, if it's still alive.
-    if (await this.connect(AGENT_CDP_PORT)) return true;       // → 'dedicated'
+    if (await this.connectOwn()) return true;                  // → 'dedicated'
     // 3. A browser the user put on the debug port. Attach-only has nothing to fall back to, and the host may have
     //    started that browser seconds ago: give its port a bounded wait before giving up (#378).
-    const fenced = fenceCdpOnly(AGENT_CDP_PORT) !== undefined;
+    const fenced = fenceActive();
     if (!opts.launch && !fenced) await waitForCdp(this.cdpPort, ATTACH_WAIT_MS);
     if (await this.connect(this.cdpPort)) return true;         // → 'attached'
     if (!opts.launch || fenced) return false;   // fenced: launch nothing
@@ -535,23 +569,37 @@ export class CDPDriver {
 
     // Dedicated profile dir → a separate Chromium instance that won't touch
     // the user's running browser.
-    const profileDir = path.join(os.homedir(), '.clawdcursor', 'cdp-profile');
+    const profileDir = agentProfileDir();
     try { fs.mkdirSync(profileDir, { recursive: true }); } catch { /* best-effort */ }
     seedAgentProfile(profileDir);
 
+    let browserPid: number | undefined;
+    const started = Date.now();
     try {
-      const child = spawn(exe, agentBrowserArgs(profileDir), { stdio: 'ignore', detached: true });
+      const child = spawn(exe, agentBrowserArgs(profileDir, process.platform, NAMED_AGENT_CDP_PORT ?? 0), { stdio: 'ignore', detached: true });
       child.unref();
-      recordAgentBrowserOwner(AGENT_CDP_PORT, child.pid);   // this server launched it: it closes it when the session ends
+      browserPid = child.pid;
     } catch (err) {
       console.log(`   ❌ CDPDriver: failed to spawn browser with CDP: ${err}`);
       this.connectError = `could not start ${exe}: ${err}`;
       return false;
     }
 
-    await waitForCdp(AGENT_CDP_PORT, 12_000);
-    // We spawned a dedicated --user-data-dir instance — the agent owns it.
-    const ok = await this.connect(AGENT_CDP_PORT);
+    // This server launched it: it closes it when the session ends. The record names the port the browser really took.
+    if (NAMED_AGENT_CDP_PORT !== undefined) {
+      recordAgentBrowserOwner(NAMED_AGENT_CDP_PORT, browserPid, started);
+      await waitForCdp(NAMED_AGENT_CDP_PORT, LAUNCH_WAIT_MS);
+    } else {
+      const own = await waitForAgentBrowser(LAUNCH_WAIT_MS, profileDir);
+      recordAgentBrowserOwner(own?.port ?? 0, browserPid, started);
+      if (!own) {
+        console.log('   ❌ CDPDriver: the agent browser was started but did not come up as the agent\'s own');
+        this.connectError = `the agent browser was started, but within ${LAUNCH_WAIT_MS / 1000} s no browser running on its profile (${profileDir}) answered as its own. If an agent browser window from an earlier session is still open, close it and connect again`;
+        return false;
+      }
+    }
+    // We spawned a dedicated --user-data-dir instance, and it proved itself: the agent owns it.
+    const ok = await this.connectOwn();
     if (ok) await this.labelAgentBrowser();
     return ok;
   }
@@ -656,14 +704,14 @@ export class CDPDriver {
   }
 
   /**
-   * A browser read's way in when nothing is attached: one quiet attempt on AGENT_CDP_PORT, the agent's OWN browser (the
-   * startup connect tries the user's port, so a browser already up on ours stays unattached until now). Never the user's
-   * port and never a launch, which is why attaching without being asked is safe. A local browser answers in milliseconds:
-   * the short wait keeps a port held by something else from stalling every read for connect's full 15 s.
+   * A browser read's way in when nothing is attached: one quiet attempt on the agent's OWN browser, proved as its own (the
+   * startup connect tries the user's port, so the agent's browser, already up, stays unattached until now). Never the user's
+   * port, never another program's and never a launch, which is why attaching without being asked is safe. A local browser
+   * answers in milliseconds: the short wait keeps a slow endpoint from stalling every read for connect's full 15 s.
    */
   async attachOwn(): Promise<boolean> {
     if (await this.isConnected()) return true;
-    return this.connect(AGENT_CDP_PORT, { quiet: true, timeoutMs: 3_000 });
+    return this.connectOwn({ quiet: true, timeoutMs: 3_000 });
   }
 
   /** Check if we're connected and the page is still alive */
@@ -795,103 +843,6 @@ export class CDPDriver {
     return results.length > 0 ? results[0] : null;
   }
 
-  /**
-   * Find form fields by their associated label text.
-   * Handles both <label for="..."> and label wrapping the input.
-   */
-  async findFieldByLabel(labelText: string, frame: Frame = this.requirePage().mainFrame()): Promise<DOMElementInfo | null> {
-    const result: DOMElementInfo | null = await frame.evaluate(
-      (searchLabel: string) => {
-        const lower = searchLabel.toLowerCase();
-
-        // Strategy 1: <label for="inputId">Label Text</label>
-        const labels = document.querySelectorAll('label');
-        for (const label of labels) {
-          if ((label.textContent || '').trim().toLowerCase().includes(lower)) {
-            const forId = label.getAttribute('for');
-            if (forId) {
-              const input = document.getElementById(forId);
-              if (input) {
-                const rect = input.getBoundingClientRect();
-                return {
-                  selector: `#${input.id}`,
-                  tagName: input.tagName.toLowerCase(),
-                  text: '',
-                  id: input.id || '',
-                  className: typeof input.className === 'string' ? input.className : '',
-                  role: input.getAttribute('role') || '',
-                  ariaLabel: input.getAttribute('aria-label') || '',
-                  type: (input as HTMLInputElement).type || '',
-                  placeholder: (input as HTMLInputElement).placeholder || '',
-                  name: input.getAttribute('name') || '',
-                  bounds: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
-                  isVisible: rect.width > 0 && rect.height > 0,
-                  isEnabled: !(input as HTMLInputElement).disabled,
-                };
-              }
-            }
-            // Strategy 2: label wraps input
-            const input = label.querySelector('input, textarea, select');
-            if (input) {
-              const htmlInput = input as HTMLElement;
-              const rect = input.getBoundingClientRect();
-              return {
-                selector: htmlInput.id ? `#${htmlInput.id}` : '',
-                tagName: input.tagName.toLowerCase(),
-                text: '',
-                id: htmlInput.id || '',
-                className: typeof htmlInput.className === 'string' ? htmlInput.className : '',
-                role: input.getAttribute('role') || '',
-                ariaLabel: input.getAttribute('aria-label') || '',
-                type: (input as HTMLInputElement).type || '',
-                placeholder: (input as HTMLInputElement).placeholder || '',
-                name: input.getAttribute('name') || '',
-                bounds: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
-                isVisible: rect.width > 0 && rect.height > 0,
-                isEnabled: !(input as HTMLInputElement).disabled,
-              };
-            }
-          }
-        }
-
-        // Strategy 3: aria-label match on input/textarea
-        const inputs = document.querySelectorAll('input, textarea, select, [contenteditable="true"]');
-        for (const input of inputs) {
-          const ariaLabel = (input.getAttribute('aria-label') || '').toLowerCase();
-          const placeholder = ((input as HTMLInputElement).placeholder || '').toLowerCase();
-          const name = (input.getAttribute('name') || '').toLowerCase();
-
-          if (ariaLabel.includes(lower) || placeholder.includes(lower) || name.includes(lower)) {
-            const htmlInput = input as HTMLElement;
-            const rect = input.getBoundingClientRect();
-            if (rect.width > 0 && rect.height > 0) {
-              return {
-                selector: htmlInput.id ? `#${htmlInput.id}` : '',
-                tagName: input.tagName.toLowerCase(),
-                text: '',
-                id: htmlInput.id || '',
-                className: typeof htmlInput.className === 'string' ? htmlInput.className : '',
-                role: input.getAttribute('role') || '',
-                ariaLabel: input.getAttribute('aria-label') || '',
-                type: (input as HTMLInputElement).type || '',
-                placeholder: (input as HTMLInputElement).placeholder || '',
-                name: input.getAttribute('name') || '',
-                bounds: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
-                isVisible: true,
-                isEnabled: !(input as HTMLInputElement).disabled,
-              };
-            }
-          }
-        }
-
-        return null;
-      },
-      labelText,
-    );
-
-    return result;
-  }
-
   // ════════════════════════════════════════════════════════════════════
   // ELEMENT INTERACTION
   // ════════════════════════════════════════════════════════════════════
@@ -928,26 +879,28 @@ export class CDPDriver {
   }
 
   /**
-   * Click an element by its visible text content. A visible, enabled control whose text or label IS `text` wins; then one
-   * that starts with it; then one that holds it. Several of the last two kinds are refused with a short list, since the
-   * first of them is a guess. The reply says which element took the click.
+   * Click an element by its visible text content: a visible, enabled control whose text or label IS `text` (case and
+   * spacing aside), on the page before its iframes. One that only starts with it or holds it is never clicked ("Save" is
+   * not "Save as", core/exact-names.ts): those come back in `near`. The reply says which element took the click.
    */
   async clickByText(text: string, deadline = Infinity, inFrame?: string): Promise<CDPInteractionResult> {
     this.requirePage();
     try {
       // Per frame, both passes (named controls, then locators) before the next frame: a match on the page always wins over
       // an iframe's. `deadline` stops the iframe walk and caps the locator click (#101).
-      const found = await this.inFrames(async (f): Promise<{ el?: ElementHandle; loc?: Locator; ambiguous?: string[] } | null> => {
+      const near: NearMatch[] = [];
+      const found = await this.inFrames(async (f): Promise<{ el?: ElementHandle; loc?: Locator } | null> => {
         const byControl = await this.controlByText(f, text);
-        if (byControl) return byControl;
-        return this.locatorByText(f, text);
+        if (byControl?.el) return byControl;
+        const byLocator = await this.locatorByText(f, text);
+        if (byLocator?.loc) return byLocator;
+        if (!near.length) near.push(...(byControl?.near ?? byLocator?.near ?? []));
+        return null;
       }, { deadline, frame: inFrame });
+      if (!found && near.length) return { success: false, error: `no element has exactly the text "${text}", nothing was clicked`, near };
       if (!found) return { success: false, error: `no element found with text "${text}" in ${await this.searched(inFrame)}` };
       if ('foreign' in found) return this.foreign(found.foreign);
       const frame = this.frameUrl(found.frame);
-      if (found.hit.ambiguous) {
-        return { success: false, error: `"${text}" matches several elements and none exactly: ${found.hit.ambiguous.join(', ')}. Click one by its selector (cdp_page_context lists them), or give its full text` };
-      }
       if (found.hit.el) {
         // A JS click works on background tabs
         const clicked = await found.hit.el.evaluate((el: Element) => {
@@ -970,13 +923,13 @@ export class CDPDriver {
   }
 
   /**
-   * clickByText's first pass in one frame: among the visible, enabled buttons, links, menu items and tabs, the one whose text
-   * or aria-label is `text`, else starts with it, else holds it (case and spacing aside). A tie in the first tier takes the
-   * first; a tie in the others is returned as a list of names, not a pick.
+   * clickByText's first pass in one frame: among the visible, enabled buttons, links, menu items and tabs, the first whose
+   * text or aria-label is `text` (case and spacing aside). With none, `near`: those whose name starts with it, else holds it.
    */
-  private async controlByText(f: Frame, text: string): Promise<{ el?: ElementHandle; ambiguous?: string[] } | null> {
+  private async controlByText(f: Frame, text: string): Promise<{ el?: ElementHandle; near?: NearMatch[] } | null> {
     const h = await f.evaluateHandle((searchText: string) => {
-      const norm = (t: string) => t.replace(/\s+/g, ' ').trim().toLowerCase();
+      // A trailing ellipsis is not part of the text ("Save As…" is "Save As"), as for every by-name act (core/exact-names.ts).
+      const norm = (t: string) => t.replace(/\s+/g, ' ').trim().replace(/(?<=[^\s.…])\s*(?:…|\.\.\.)$/, '').toLowerCase();
       const want = norm(searchText);
       const seen = new Set<Element>();
       const tiers: HTMLElement[][] = [[], [], []];   // exact, prefix, substring
@@ -996,22 +949,24 @@ export class CDPDriver {
       }
       const best = tiers.find(t => t.length);
       if (!best) return null;
-      if (best === tiers[0] || best.length === 1) return best[0];
+      if (best === tiers[0]) return best[0];
       return {
-        ambiguous: best.slice(0, 5).map(el => `<${el.tagName.toLowerCase()}> "${(el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 40)}"`),
+        near: best.slice(0, 5).map(el => ({ name: (el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 80), controlType: el.tagName.toLowerCase() })),
       };
     }, text);
     const el = h.asElement();
     if (el) return { el };
-    const v = await h.jsonValue().catch(() => null) as { ambiguous?: string[] } | null;
-    return v?.ambiguous ? { ambiguous: v.ambiguous.map(quoteScreenText) } : null;
+    const v = await h.jsonValue().catch(() => null) as { near?: NearMatch[] } | null;
+    return v?.near ? { near: v.near } : null;
   }
 
   /**
-   * clickByText's second pass in one frame: Playwright locators (role name, then any text), exact names before partial ones,
-   * visible and enabled matches only. Several partial matches come back as a list of names, not a pick.
+   * clickByText's second pass in one frame: Playwright locators (role name, then any text), visible and enabled matches
+   * only. Exact names first; of the partial ones only text that differs in case or spacing is that text, the rest is `near`.
    */
-  private async locatorByText(f: Frame, text: string): Promise<{ loc?: Locator; ambiguous?: string[] } | null> {
+  private async locatorByText(f: Frame, text: string): Promise<{ loc?: Locator; near?: NearMatch[] } | null> {
+    const norm = (t: string) => t.replace(/\s+/g, ' ').trim().replace(/(?<=[^\s.…])\s*(?:…|\.\.\.)$/, '').toLowerCase();
+    const near: NearMatch[] = [];
     for (const exact of [true, false]) {
       for (const locator of [
         f.getByRole('button', { name: text, exact }),
@@ -1026,12 +981,15 @@ export class CDPDriver {
           if (await el.isVisible().catch(() => false) && await el.isEnabled().catch(() => false)) usable.push(el);
         }
         if (!usable.length) continue;
-        if (exact || usable.length === 1) return { loc: usable[0] };
-        const names = await Promise.all(usable.map(async el => quoteScreenText(((await el.textContent().catch(() => '')) ?? '').replace(/\s+/g, ' ').trim().slice(0, 40))));
-        return { ambiguous: names };
+        if (exact) return { loc: usable[0] };
+        const texts = await Promise.all(usable.map(async el => ((await el.textContent().catch(() => '')) ?? '').replace(/\s+/g, ' ').trim()));
+        // Playwright's exact pass is case-sensitive: text that differs only in case or spacing is still that text.
+        const same = texts.findIndex(t => norm(t) === norm(text));
+        if (same !== -1) return { loc: usable[same] };
+        if (!near.length) near.push(...texts.map(t => ({ name: t.slice(0, 80), controlType: 'text' })));
       }
     }
-    return null;
+    return near.length ? { near } : null;
   }
 
   /**
@@ -1089,20 +1047,29 @@ export class CDPDriver {
   }
 
   /**
-   * Type into a field found by its label or aria-label.
+   * Type into the field whose label, aria-label, placeholder or name attribute IS `label` (case, spacing and a trailing colon or ellipsis aside). A
+   * field whose label only holds it is never typed into (core/exact-names.ts): those come back in `near`.
    */
   async typeByLabel(label: string, text: string, inFrame?: string): Promise<CDPInteractionResult> {
     this.requirePage();
     try {
-      // Per frame, main first: Playwright's getByLabel() (handles <label>, aria-label, aria-labelledby), then our custom label finder.
-      const hit = await this.inFrames(async (f): Promise<Locator | string | null> => {
-        const locator = f.getByLabel(label);
-        if ((await locator.count()) > 0) return locator.first();
-        return (await this.findFieldByLabel(label, f))?.selector || null;
+      // Per frame, main first. Playwright's getByLabel() handles <label>, aria-label and aria-labelledby.
+      const whole = new RegExp(`^\\s*${label.trim().replace(/(?<=[^\s:.…])(?:\s*(?::|…|\.\.\.))+$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')}\\s*(?::|…|\\.\\.\\.)?\\s*$`, 'i');
+      const near: NearMatch[] = [];
+      const hit = await this.inFrames(async (f): Promise<Locator | null> => {
+        // Its name attribute too (a search box with no label, name="q"): equal, case aside, where a label only had to hold it.
+        const byAttr = /^[\w.-]+$/.test(label.trim()) ? [f.locator(`:is(input, textarea, select)[name="${label.trim()}" i]`)] : [];
+        for (const named of [f.getByLabel(whole), f.getByPlaceholder(whole), ...byAttr]) if ((await named.count()) > 0) return named.first();
+        const part = f.getByLabel(label);
+        for (let i = 0, n = Math.min(await part.count().catch(() => 0), 3); i < n && near.length < 3; i++) {
+          const name = await part.nth(i).evaluate((el: Element) => el.getAttribute('aria-label') || (el as HTMLInputElement).labels?.[0]?.textContent || (el as HTMLInputElement).placeholder || '', undefined, { timeout: 1000 }).catch(() => '');
+          if (name.trim()) near.push({ name: name.replace(/\s+/g, ' ').trim().slice(0, 80), controlType: 'field' });
+        }
+        return null;
       }, { frame: inFrame });
+      if (!hit && near.length) return { success: false, error: `no field is labelled exactly "${label}", nothing was typed`, near };
       if (!hit) return { success: false, error: `field not found with label "${label}" in ${await this.searched(inFrame)}` };
       if ('foreign' in hit) return this.foreign(hit.foreign);
-      if (typeof hit.hit === 'string') return this.typeIn(hit.frame, hit.hit, text);
 
       const field = (await editableOf(hit.hit)) ?? hit.hit;   // a label can name a wrapper: fill and read the input inside it
       await field.fill(text, { timeout: 5000, force: true });

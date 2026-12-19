@@ -56,7 +56,7 @@ describe('ax-helper.swift names a control by its AXHelp when nothing else names 
     const b = body('search');
     expect(b).toMatch(/let help = title\.isEmpty && desc\.isEmpty && label\.isEmpty \? \(str\(a\["AXHelp"\]\)/);
     expect(b).toMatch(/hl\.contains\(w\)/);
-    expect(b).toMatch(/hl == w/);
+    expect(b).toMatch(/exact = !wk\.isEmpty && \[tl, dl, il, ll, hl\]\.contains \{ nameKey\(\$0\) == wk \}/);
     expect(b).toMatch(/\[title, desc, label, help\]\.first/);
   });
 });

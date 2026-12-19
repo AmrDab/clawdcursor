@@ -65,6 +65,23 @@ function smartClickFor(text: string, template: string): string | undefined {
   return safe ? template.replace('NAME', JSON.stringify(safe)) : undefined;
 }
 
+/**
+ * The names a refused partial match lists (missText's inexact miss: nothing is named exactly as asked), null for any other
+ * text. They are screen text, read from the untrusted block the miss wrote them into: a caller quotes them.
+ */
+export function partialMatchNames(text: string): string[] | null {
+  if (!/no element is named exactly that: .{0,60}nothing was done/i.test(ownWords(text).slice(0, HEAD))) return null;
+  const block = /<untrusted-screen-content>\n([\s\S]*?)<\/untrusted-screen-content>/.exec(text)?.[1] ?? '';
+  const names = [...block.matchAll(/^\[[^\]\n]*\] ("(?:[^"\\\n]|\\.)*")/gm)].map(m => { try { return String(JSON.parse(m[1])); } catch { return ''; } });
+  return [...new Set(names.filter(Boolean))];
+}
+
+/** The next call after a refused partial match: the same call, with one of the exact names it listed (at most three). */
+function exactNameNext(text: string): string | undefined {
+  const names = (partialMatchNames(text) ?? []).slice(0, 3).map(n => JSON.stringify(quoteScreenText(n).slice(1, -1)));
+  return names.length ? `the same call again with the exact name ${names.join(' or ')}` : undefined;
+}
+
 /** First match wins: refusals before failures, specific before generic. */
 const RULES: Rule[] = [
   // The test fence (core/fence.ts): the target is outside the processes this run is limited to.
@@ -143,6 +160,9 @@ const RULES: Rule[] = [
     hint: 'the control shows another option than the one asked for: the pick did not take; read its options, then pick again', next: REREAD },
   { code: 'REPEATED', outcome: 'failed', test: /repeat guard/i,
     hint: 'the same call kept repeating without progress; change the approach' },
+  // batch.ts: more steps than the cap; the refusal comes before step 1.
+  { code: 'BATCH_TOO_LONG', outcome: 'failed', test: /is over the cap of \d+ steps per batch/i,
+    hint: 'the batch was over the step cap and none of it ran; split it into batches within the cap' },
   // open_app was given a command line or a path (platform/app-aliases.ts): the call is wrong, and open_file is the one that runs it.
   { code: 'INVALID_ARGS', outcome: 'failed', test: /open_app takes an application name only/i,
     hint: 'open_app takes an app name only; nothing ran', next: { mcp: 'window {"action":"open_file","path":"<path>"}' } },
@@ -189,9 +209,10 @@ const RULES: Rule[] = [
     hint: 'found, but not visible on screen — scroll it into view or open its container', next: REREAD },
   // Found more than once: which one is the caller's to say. The list is in the result.
   { code: 'AMBIGUOUS', outcome: 'failed', test: /elements on screen match that name, nothing was done|no element is named exactly that: .{0,60}nothing was done/i,
-    hint: 'several elements have that name, or none has it exactly; name the one you mean in full, or pass within (its window or dialog) or controlType',
-    // By name, not by pixel (live 2026-11-17: a pixel next here sent the agent to screenshots for a whole CAD run).
-    next: { mcp: 'accessibility {"action":"invoke","name":"<its full name as listed>","controlType":"<its type as listed>"}' } },
+    hint: 'several elements have that name, or none has it exactly (a name that only starts with or contains it is never acted on); name the one you mean in full, or pass within (its window or dialog) or controlType',
+    // By name, not by pixel (live 2026-11-17: a pixel next here sent the agent to screenshots for a whole CAD run). A refused
+    // partial match names the exact candidates.
+    next: { mcp: t => exactNameNext(t) ?? 'accessibility {"action":"invoke","name":"<its full name as listed>","controlType":"<its type as listed>"}' } },
   { code: 'ACTION_FAILED', outcome: 'failed', test: /missed — the action failed/i,
     hint: 'found, but the action failed', next: REREAD },
   // A window that is not there: list the windows, then focus one.
@@ -228,6 +249,27 @@ const RULES: Rule[] = [
   { code: 'ACTION_FAILED', outcome: 'failed', test: /^Could not focus ""/,
     hint: 'that name could not be focused as an element; to focus an app, use the window tool',
     next: { mcp: 'window {"action":"focus","processName":"<your app>"}' } },
+
+  // Refusals the tools write themselves, grouped by what the caller does next (table: __tests__/result-code-refusals.test.ts).
+  // A call the tool could not take: the arguments are wrong, nothing ran.
+  { code: 'INVALID_ARGS', outcome: 'failed',
+    test: /`(?:steps|path)` (?:must|needs)|path must be an array|every (?:point|step) needs|need at least 2 points|needs at least 2|a path is at most|must be (?:a )?(?:valid )?(?:JSON|non-empty|whole number|string|lowercase|a URI|an array)|must start with http|argument must be a URI|scheme must be|offset \S+ is past the end|provide (?:text|selector)|cannot be combined|already true, so the pause|name the field|nothing is paused/i,
+    hint: 'fix the arguments as the text says; nothing ran' },
+  // The platform layer is not up.
+  { code: 'NOT_CONNECTED', outcome: 'failed', test: /platform adapter (?:not initialized|unavailable)|no platform adapter is available|accessibility bridge did not answer|could not read screen via any method/i,
+    hint: 'the desktop layer is not ready; call the tool again in a moment, or check `clawdcursor doctor`' },
+  // This platform or machine cannot do it: a different tool or route is the next call.
+  { code: 'UNSUPPORTED_ACTION', outcome: 'failed', test: /not available on this platform|on this platform, so nothing was read|no on-screen prompt is available|delegate "" not registered/i,
+    hint: 'not available here; use another route (desktop_screenshot + read_screen for OCR, or ask in your own chat when there is no prompt)', next: REREAD },
+  // A thing the call named is not there.
+  { code: 'NOT_FOUND', outcome: 'failed', test: /\(no focused element\)|parent \S* ?not found|No tab matching|No shortcut matched|no such file or folder|no registered Windows handler|Could not find element/i,
+    hint: 'nothing matched what the call named; list what exists (windows, tabs, shortcuts) and name one of those', next: REREAD },
+  { code: 'ELEMENT_HIDDEN', outcome: 'failed', test: /has zero bounds \(scrolled out of view\)/i,
+    hint: 'the parent is scrolled out of view; scroll it into view, then list again', next: REREAD },
+  // It ran into an error on the way: read the screen before repeating.
+  { code: 'ACTION_FAILED', outcome: 'failed',
+    test: /(?:Failed to launch|Navigation failed|Screenshot failed|Read failed|Select failed|Set failed|JS error|failed to launch handler|(?:open_url|open_uri|open_file|relaunch_with_cdp|cdp_\w+) failed|accessibility search FAILED|could not write|but the focus is not in a text field|threw:|^(?:submit_report|open_app|pause_for_user|resume_task|wait): )/i,
+    hint: 'it ran into an error and may have done part of it; read the screen before repeating', next: REREAD },
 ];
 
 /**

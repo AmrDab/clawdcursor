@@ -16,7 +16,7 @@ vi.mock('@nut-tree-fork/nut-js', () => ({
 }));
 
 import {
-  FENCE_ALLOW_PAUSE_ENV, FENCE_ENV, FENCE_POLICY, FENCED, fenceActive, fenceCapturing, fenceCdpOnly, fenceCheck, fenceGate, fenceImage, fenceInput, fenceKind, fenceMask,
+  FENCE_ALLOW_PAUSE_ENV, FENCE_ENV, FENCE_POLICY, FENCED, fenceActive, fenceCapturing, fenceCheck, fenceGate, fenceImage, fenceInput, fenceKind, fenceMask,
   fenceOcrCapture, fenceOcrText, fencePlatform, fencePointer, fenceRoots, fenceTools, fenceWindowList, inFence, isFenceRefusal, normaliseTargets, pointerPoints,
   primaryRect, wholly, __setFenceDesktopForTests, __setFencePlatformForTests, __setFenceProcessTableForTests, type FenceWindow, type Rect,
 } from '../core/fence';
@@ -110,7 +110,6 @@ describe('with CLAWD_FENCE_PIDS unset, nothing changes', () => {
     const image = Buffer.from('not even an image');
     expect(await fenceMask(image, { originX: 0, originY: 0, scale: 1 }, open)).toBe(image);
     expect(await fenceImage(image, 'image/png', { originX: 0, originY: 0, scale: 1 }, open)).toEqual({ data: image.toString('base64'), mimeType: 'image/png' });
-    expect(fenceCdpOnly(9333, open)).toBeUndefined();
   });
 
   it('the input guard sends input as before, and typing is not split', async () => {
@@ -1008,14 +1007,10 @@ describe('smart_click and smart_type cannot click outside the fence', () => {
   });
 });
 
-describe('the platform window list and the browser driver', () => {
+describe('the platform window list', () => {
   it('the adapter lists fenced windows only; its own list stays for the gate', async () => {
     const adapter = fencePlatform({ listWindows: async () => [fixture, owners, calc, settings] }, fenced);
     expect((await adapter.listWindows()).map(w => w.title)).toEqual(['Bench Dialog', 'Calculator']);
-  });
-
-  it('the browser driver may attach only to the agent\'s own port', () => {
-    expect(fenceCdpOnly(9333, fenced)).toBe(9333);
   });
 });
 

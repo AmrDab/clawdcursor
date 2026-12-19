@@ -1,6 +1,6 @@
 /**
  * Optional developer add-ons, downloaded on demand and only after asking:
- *   clawdcursor-agent   `clawdcursor task` (a test agent with clawdcursor as its only tool) and `clawdcursor logs`
+ *   clawdcursor-agent   `clawdcursor task` (a test agent with clawdcursor as its only tool), `clawdcursor logs` and `clawdcursor realtime`
  *   clawdcursor-doctor  `clawdcursor doctor --setup` (sets that test agent up)
  * They live in ~/.clawdcursor/addons (npm install --prefix there) and must be the same version as core: a different
  * one is offered as an update the same way. Nothing is downloaded without a yes (or --yes); with no terminal to ask in,
@@ -9,6 +9,7 @@
  * For development, CLAWDCURSOR_ADDONS_DIR names a directory that holds the packages themselves (this repo's packages/,
  * built): they are loaded from there and nothing is installed.
  */
+import { getProcessStartTime } from './pidfile';
 import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -21,14 +22,19 @@ export const AGENT_ADDON = 'clawdcursor-agent';
 export const DOCTOR_ADDON = 'clawdcursor-doctor';
 
 /** What core hands an add-on. */
-export interface CoreContext { coreVersion: string; coreEntry: string; node: string; dataDir: string }
+export interface CoreContext { coreVersion: string; coreEntry: string; node: string; dataDir: string; startTimeOf?(pid: number): number | null; macKeyWatcher?(): Promise<string | null> }
 
 interface TaskResult { exitCode: number }
 interface AgentAddon {
   runTask(opts: { task: string; with?: string; model?: string; granular?: boolean }, ctx: CoreContext): Promise<TaskResult>;
   runLogs(opts: Record<string, unknown>, ctx: CoreContext): Promise<number>;
+  runHotkey(arg: string | undefined, ctx: CoreContext): Promise<number>;
+  runVoice(opts: { agent?: string; model?: string; hotkey?: string; saveAudio?: string; yes?: boolean; instant?: boolean; announced?: boolean }, ctx: CoreContext): Promise<{ exitCode: number }>;
 }
-interface DoctorAddon { runSetup(ctx: CoreContext & { agent: AgentAddon; hasConsent(): boolean }): Promise<number> }
+interface DoctorAddon {
+  runSetup(ctx: CoreContext & { agent: AgentAddon; hasConsent(): boolean }): Promise<number>;
+  runRealtimeSetup(ctx: CoreContext & { agent: AgentAddon }): Promise<number>;
+}
 
 export function installDir(dataDir: string = DATA_DIR): string {
   return path.join(dataDir, 'addons');
@@ -47,6 +53,16 @@ export function addonVersion(pkg: string, env: NodeJS.ProcessEnv = process.env, 
     if (pj.name !== pkg || typeof pj.version !== 'string') return null;
     return fs.existsSync(path.join(dir, pj.main ?? 'index.js')) ? pj.version : null;
   } catch { return null; }
+}
+
+/**
+ * The add-on directory for this copy of core. A source checkout (a git clone, built) loads the add-ons built beside it,
+ * never npm's: between releases npm's add-on has the same version number but older code. An npm install has no .git.
+ */
+export function addonEnv(env: NodeJS.ProcessEnv = process.env, root: string = getPackageRoot()): NodeJS.ProcessEnv {
+  if (env.CLAWDCURSOR_ADDONS_DIR || !fs.existsSync(path.join(root, '.git'))) return env;
+  const dir = path.join(root, 'packages');
+  return fs.existsSync(path.join(dir, AGENT_ADDON, 'package.json')) ? { ...env, CLAWDCURSOR_ADDONS_DIR: dir } : env;
 }
 
 /** The npm command that installs the add-ons at core's version (printed as typed; run without a shell). */
@@ -98,7 +114,7 @@ export const DEFAULT_DEPS: AddonDeps = {
   ask: askYesNo,
   npm: runNpm,
   out: line => process.stdout.write(`${line}\n`),
-  env: process.env,
+  env: addonEnv(),
   dataDir: DATA_DIR,
 };
 
@@ -117,8 +133,8 @@ export async function ensureAddons(pkgs: string[], what: string, o: { version?: 
   if (d.env.CLAWDCURSOR_ADDONS_DIR) {
     for (const h of need) {
       d.out(h.v === null
-        ? `${what} needs ${h.pkg}, and CLAWDCURSOR_ADDONS_DIR has no built copy at ${addonPath(h.pkg, d.env, d.dataDir)}: run \`npm run build:addons\` in the clawdcursor repo.`
-        : `${h.pkg} ${h.v} in CLAWDCURSOR_ADDONS_DIR does not match clawdcursor ${version}: they must be the same version.`);
+        ? `${what} needs ${h.pkg}, which is not built at ${addonPath(h.pkg, d.env, d.dataDir)}: run \`npm run build:addons\` in the clawdcursor repo.`
+        : `${h.pkg} ${h.v} at ${addonPath(h.pkg, d.env, d.dataDir)} does not match clawdcursor ${version}: they must be the same version.`);
     }
     return 1;
   }
@@ -154,13 +170,24 @@ export async function ensureAddons(pkgs: string[], what: string, o: { version?: 
   return 'ready';
 }
 
-function load<T>(pkg: string): T {
+/**
+ * The add-on, checked for the function `what` calls: a copy with the right version number but other code (a hand-made
+ * install, an unreleased build) gets a clear message instead of a crash. Null when it lacks that function.
+ */
+export function load<T extends object>(pkg: string, fn: keyof T & string, what: string, d: Pick<AddonDeps, 'env' | 'dataDir' | 'out'> = DEFAULT_DEPS): T | null {
+  const dir = addonPath(pkg, d.env, d.dataDir);
   // A path computed at run time: the CLI bundle (scripts/bundle-cli.mjs) leaves this require alone.
-  return require(addonPath(pkg)) as T;
+  const mod = require(dir) as T;
+  if (typeof mod[fn] === 'function') return mod;
+  d.out(`The ${pkg} add-on at ${dir} is a different build of ${VERSION} and has no ${fn}, which ${what} needs.`);
+  d.out(d.env.CLAWDCURSOR_ADDONS_DIR
+    ? 'Run `npm run build:addons` in the clawdcursor repo, then try again.'
+    : `Delete ${installDir(d.dataDir)} and try again: the matching add-on is installed.`);
+  return null;
 }
 
 export function coreContext(): CoreContext {
-  return { coreVersion: VERSION, coreEntry: path.join(getPackageRoot(), 'dist', 'surface', 'cli.js'), node: process.execPath, dataDir: DATA_DIR };
+  return { coreVersion: VERSION, coreEntry: path.join(getPackageRoot(), 'dist', 'surface', 'cli.js'), node: process.execPath, dataDir: DATA_DIR, startTimeOf: pid => getProcessStartTime(pid), macKeyWatcher: process.platform === 'darwin' ? async () => (await import('../platform/mac-keywatch')).macKeyWatcherPath() : undefined };
 }
 
 const CONSENT_FIRST = 'clawdcursor needs your one-time consent before an agent can drive the desktop: run `clawdcursor consent`, then try again.';
@@ -170,7 +197,9 @@ export async function runTaskCommand(task: string, opts: { with?: string; model?
   if (!hasConsent()) { DEFAULT_DEPS.out(CONSENT_FIRST); return 1; }
   const ready = await ensureAddons([AGENT_ADDON], '`clawdcursor task`', { preApproved: opts.yes });
   if (ready !== 'ready') return ready;
-  const r = await load<AgentAddon>(AGENT_ADDON).runTask({ task, with: opts.with, model: opts.model, granular: opts.granular }, coreContext());
+  const agent = load<AgentAddon>(AGENT_ADDON, 'runTask', '`clawdcursor task`');
+  if (!agent) return 1;
+  const r = await agent.runTask({ task, with: opts.with, model: opts.model, granular: opts.granular }, coreContext());
   return r.exitCode;
 }
 
@@ -178,31 +207,88 @@ export async function runTaskCommand(task: string, opts: { with?: string; model?
 export async function runLogsCommand(opts: { follow?: boolean; session?: string; tool?: string; errors?: boolean; since?: string; run?: string; yes?: boolean }): Promise<number> {
   const ready = await ensureAddons([AGENT_ADDON], '`clawdcursor logs`', { preApproved: opts.yes });
   if (ready !== 'ready') return ready;
-  return load<AgentAddon>(AGENT_ADDON).runLogs(opts, coreContext());
+  const agent = load<AgentAddon>(AGENT_ADDON, 'runLogs', '`clawdcursor logs`');
+  return agent ? agent.runLogs(opts, coreContext()) : 1;
 }
 
 /**
- * Doctor's setup step. `direct` (doctor --setup): straight to setup. Otherwise (after the diagnostics) an offer, made
- * only in a terminal and only while the test agent is not set up; a yes to it covers the download it names.
+ * The add-on for `clawdcursor realtime`. In a terminal, the person who started realtime wants it: what it needs is installed with no
+ * question, as if --yes was passed (each step prints what it fetches, and Ctrl+C cancels). With no terminal and no --yes, nothing is
+ * downloaded and the command to run is printed. Only realtime: task, logs, hotkey and doctor still ask.
+ */
+export async function ensureVoiceAddon(opts: { yes?: boolean }, deps: Partial<AddonDeps> = {}): Promise<{ ready: 'ready' | number; yes: boolean; announced: boolean }> {
+  const d: AddonDeps = { ...DEFAULT_DEPS, ...deps };
+  const yes = opts.yes === true || d.isTTY;
+  const need = addonVersion(AGENT_ADDON, d.env, d.dataDir) !== VERSION && !d.env.CLAWDCURSOR_ADDONS_DIR;
+  const announced = yes && need;
+  if (announced) d.out('Setting up realtime (Ctrl+C cancels).');
+  const ready = await ensureAddons([AGENT_ADDON], '`clawdcursor realtime`', { preApproved: yes, deps });
+  return { ready, yes, announced };
+}
+
+/**
+ * Why this machine cannot run realtime, or null. The same rule and message as the add-on's own check (clawdcursor-agent
+ * voice/setup.ts unsupportedReason), made here so it is said before anything is downloaded.
+ */
+export function voiceUnsupportedReason(platform: string = process.platform, arch: string = process.arch): string | null {
+  const ok = (platform === 'win32' && (arch === 'x64' || arch === 'arm64')) || (platform === 'darwin' && arch === 'arm64') || (platform === 'linux' && (arch === 'x64' || arch === 'arm64'));
+  return ok ? null : `\`clawdcursor realtime\` has no microphone build for ${platform}-${arch} (supported: Windows x64/arm64, macOS Apple silicon, Linux x64/arm64).`;
+}
+
+/** `clawdcursor realtime`: push-to-talk, transcribed offline, handed to the person's own agent CLI. The add-on installs its own speech packages and models. */
+export async function runVoiceCommand(opts: { agent?: string; model?: string; hotkey?: string; saveAudio?: string; yes?: boolean; instant?: boolean }, deps: Partial<AddonDeps> & { platform?: string; arch?: string } = {}): Promise<number> {
+  const unsupported = voiceUnsupportedReason(deps.platform, deps.arch);
+  if (unsupported) { (deps.out ?? DEFAULT_DEPS.out)(unsupported); return 1; }
+  if (!hasConsent()) { DEFAULT_DEPS.out(CONSENT_FIRST); return 1; }
+  const a = await ensureVoiceAddon(opts);
+  if (a.ready !== 'ready') return a.ready;
+  const agent = load<AgentAddon>(AGENT_ADDON, 'runVoice', '`clawdcursor realtime`');
+  if (!agent) return 1;
+  const r = await agent.runVoice({ ...opts, yes: a.yes, announced: a.announced }, coreContext());
+  return r.exitCode;
+}
+
+/** `clawdcursor hotkey`: choose the keys held to talk (realtime.json). Needs the add-on, not consent: it touches nothing on the desktop. */
+export async function runHotkeyCommand(arg: string | undefined, opts: { yes?: boolean } = {}): Promise<number> {
+  const ready = await ensureAddons([AGENT_ADDON], '`clawdcursor hotkey`', { preApproved: opts.yes });
+  if (ready !== 'ready') return ready;
+  const agent = load<AgentAddon>(AGENT_ADDON, 'runHotkey', '`clawdcursor hotkey`');
+  return agent ? agent.runHotkey(arg, coreContext()) : 1;
+}
+
+/**
+ * Doctor's setup step. `direct` (doctor --setup): straight to setup. Otherwise (after the diagnostics) offers only in a
+ * terminal: the test agent while it is not set up; and, when it is set up or declined, the realtime agent and model step
+ * (doctor is where the model is changed). A yes to an offer covers the download it names.
  */
 export async function doctorSetupStep(direct: boolean, deps: Partial<AddonDeps> = {}): Promise<number> {
   const d: AddonDeps = { ...DEFAULT_DEPS, ...deps };
   const pkgs = [DOCTOR_ADDON, AGENT_ADDON];
   const missing = pkgs.filter(p => addonVersion(p, d.env, d.dataDir) !== VERSION);
+  const download = missing.length && !d.env.CLAWDCURSOR_ADDONS_DIR
+    ? ` It downloads ${missing.map(p => `${p}@${VERSION}`).join(' and ')} from npm into ${installDir(d.dataDir)}.` : '';
   let preApproved = false;
+  let realtimeOnly = false;
   if (!direct) {
     if (!d.isTTY) return 0;
     if (fs.existsSync(path.join(d.dataDir, 'agent.json'))) {
       d.out('🧪 Test agent (clawdcursor task): set up. Change it with `clawdcursor doctor --setup`.');
-      return 0;
+      realtimeOnly = true;
+    } else if (await d.ask(`🧪 Set up the test agent (clawdcursor task)?${download} [y/N] `)) preApproved = true;
+    else realtimeOnly = true;
+    if (realtimeOnly) {
+      // The add-ons are already here: the step shows the current choice and asks "Change it?" itself. Otherwise one question names the download.
+      if (missing.length) {
+        if (!(await d.ask(`🎙️ Choose the realtime agent and model (clawdcursor realtime)?${download} [y/N] `))) return 0;
+        preApproved = true;
+      }
     }
-    const download = missing.length && !d.env.CLAWDCURSOR_ADDONS_DIR
-      ? ` It downloads ${missing.map(p => `${p}@${VERSION}`).join(' and ')} from npm into ${installDir(d.dataDir)}.` : '';
-    if (!(await d.ask(`🧪 Set up the test agent (clawdcursor task)?${download} [y/N] `))) return 0;
-    preApproved = true;
   }
   const ready = await ensureAddons(pkgs, '`clawdcursor doctor --setup`', { preApproved, deps: d });
   if (ready !== 'ready') return ready;
   if (!d.isTTY) { d.out('Setup asks a few questions: run `clawdcursor doctor --setup` in a terminal.'); return 1; }
-  return load<DoctorAddon>(DOCTOR_ADDON).runSetup({ ...coreContext(), agent: load<AgentAddon>(AGENT_ADDON), hasConsent });
+  const doctor = load<DoctorAddon>(DOCTOR_ADDON, realtimeOnly ? 'runRealtimeSetup' : 'runSetup', '`clawdcursor doctor --setup`', d);
+  const agent = load<AgentAddon>(AGENT_ADDON, 'runTask', '`clawdcursor doctor --setup`', d);
+  if (!doctor || !agent) return 1;
+  return realtimeOnly ? doctor.runRealtimeSetup({ ...coreContext(), agent }) : doctor.runSetup({ ...coreContext(), agent, hasConsent });
 }

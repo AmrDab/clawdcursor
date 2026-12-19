@@ -68,6 +68,14 @@ const KEY_ALIASES: Record<string, string> = {
   'command_l': 'Super',
   // mod / cmd / command / meta are a different key per OS: normalizeKey asks modifierOf.
 
+  // Media keys: the canonical names are nut-js's own Key names. macOS has none (its media keys are system events, not key codes).
+  'playpause': 'AudioPlay', 'play_pause': 'AudioPlay', 'mediaplaypause': 'AudioPlay', 'media_play_pause': 'AudioPlay', 'audioplay': 'AudioPlay',
+  'nexttrack': 'AudioNext', 'next_track': 'AudioNext', 'medianext': 'AudioNext', 'media_next': 'AudioNext', 'audionext': 'AudioNext',
+  'prevtrack': 'AudioPrev', 'previoustrack': 'AudioPrev', 'prev_track': 'AudioPrev', 'mediaprev': 'AudioPrev', 'media_prev': 'AudioPrev', 'audioprev': 'AudioPrev',
+  'mute': 'AudioMute', 'volumemute': 'AudioMute', 'volume_mute': 'AudioMute', 'audiomute': 'AudioMute',
+  'volumeup': 'AudioVolUp', 'volume_up': 'AudioVolUp', 'audiovolup': 'AudioVolUp',
+  'volumedown': 'AudioVolDown', 'volume_down': 'AudioVolDown', 'audiovoldown': 'AudioVolDown',
+
   'f1': 'F1', 'f2': 'F2', 'f3': 'F3', 'f4': 'F4',
   'f5': 'F5', 'f6': 'F6', 'f7': 'F7', 'f8': 'F8',
   'f9': 'F9', 'f10': 'F10', 'f11': 'F11', 'f12': 'F12',

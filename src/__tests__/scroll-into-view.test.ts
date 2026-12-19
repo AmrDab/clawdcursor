@@ -328,7 +328,7 @@ describe('locateFieldByLabel — the find_field lookup, then scroll', () => {
   it('finds a nameless field by its adjacent label and scrolls it into view', async () => {
     const { platform, holder } = setup();
     holder.put(nameless(), Date.now(), 'ocr_ok');
-    const r = await locateFieldByLabel(platform as never, holder, 'Describe what your company does');
+    const r = await locateFieldByLabel(platform as never, holder, LABEL);
     expect(r).toMatchObject({ ok: true, x: 160, y: 440, id: 'el_73' });
     expect(platform.scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ name: undefined, processId: 9, bounds: BELOW }));
   });
@@ -337,7 +337,7 @@ describe('locateFieldByLabel — the find_field lookup, then scroll', () => {
     const other = { processId: 9, processName: 'msedge', title: 'Other - Edge', isMinimized: false, bounds: { x: 0, y: 1400, width: 1280, height: 600 } };
     const { platform, holder } = setup({ listWindows: vi.fn(async () => [WIN, other]) });
     holder.put(nameless(), Date.now(), 'ocr_ok');
-    const r = await locateFieldByLabel(platform as never, holder, 'Describe what your company does');
+    const r = await locateFieldByLabel(platform as never, holder, LABEL);
     expect(r).toMatchObject({ ok: false });
     if (!r.ok) expect(r.error).toMatch(/another window/);
     expect(platform.scrollIntoView).not.toHaveBeenCalled();
@@ -352,7 +352,8 @@ describe('locateFieldByLabel — the find_field lookup, then scroll', () => {
 });
 
 describe('smart_type — the editable it finds below the fold', () => {
-  it('scrolls by the field\'s own name (not the user\'s shorter label) and invalidates the snapshot', async () => {
+  // The target is the field's whole name: a shorter one ("Describe") is a partial match and types nowhere (core/exact-names.ts).
+  it('scrolls by the field\'s own name and invalidates the snapshot; a shorter name types nowhere', async () => {
     vi.resetModules();
     const { getSmartTools } = await import('../tools/smart');
     const smartType = getSmartTools().find(t => t.name === 'smart_type')!;
@@ -370,7 +371,10 @@ describe('smart_type — the editable it finds below the fold', () => {
       platform: platform as never, uiMaps: holder,
       getMouseScaleFactor: () => 1, getScreenshotScaleFactor: () => 1, ensureInitialized: vi.fn(),
     };
-    const r = await smartType.handler({ target: 'Describe', text: 'hi' }, toolCtx as never);
+    const short = await smartType.handler({ target: 'Describe', text: 'hi' }, toolCtx as never);
+    expect(short.isError).toBe(true);
+    expect(mouseClick).not.toHaveBeenCalled();
+    const r = await smartType.handler({ target: LABEL, text: 'hi' }, toolCtx as never);
     expect(r.isError).toBeFalsy();
     expect(platform.scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ name: LABEL, bounds: BELOW }));
     expect(mouseClick).toHaveBeenCalledWith(160, 440);
@@ -399,14 +403,14 @@ describe('smart_type — a field find_field located but a by-name lookup cannot'
       platform: platform as never, uiMaps: holder,
       getMouseScaleFactor: () => 1, getScreenshotScaleFactor: () => 1, ensureInitialized: vi.fn(),
     };
-    const ok = await smartType.handler({ target: 'Describe what your company does', text: 'hi' }, toolCtx as never);
+    const ok = await smartType.handler({ target: LABEL, text: 'hi' }, toolCtx as never);
     expect(ok.isError).toBeFalsy();
     expect(mouseClick).toHaveBeenCalledWith(160, 440);
 
     mouseClick.mockClear();
     holder.put(m, Date.now(), 'ocr_ok');   // the first scroll invalidated the snapshot; a fresh compile would find the same field
     platform.scrollIntoView.mockResolvedValue({ success: false, error: 'no ScrollItemPattern' } as never);
-    const bad = await smartType.handler({ target: 'Describe what your company does', text: 'hi' }, toolCtx as never);
+    const bad = await smartType.handler({ target: LABEL, text: 'hi' }, toolCtx as never);
     expect(bad.isError).toBe(true);
     expect(bad.text).toMatch(/Could not find element.*could not be scrolled into view/);
     expect(mouseClick).not.toHaveBeenCalled();

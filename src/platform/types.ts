@@ -72,6 +72,8 @@ export interface WindowInfo {
   isMinimized: boolean;
   /** Platform-opaque handle for re-targeting. */
   handle?: number | string;
+  /** Windows, the window in front only: an owned window (a dialog, a message box): it belongs to another window of the app. */
+  owned?: boolean;
   /**
    * Windows: the app a frame window hosts. A UWP app's top-level window belongs to ApplicationFrameHost; the app
    * itself owns the `Windows.UI.Core.CoreWindow` child. Reported by the launch's Win32 window read, so the app is
@@ -271,6 +273,8 @@ export interface PlatformAdapter {
   // ─── WINDOWS ────────────────────────────────────────────────────
   listWindows(): Promise<WindowInfo[]>;
   getActiveWindow(): Promise<WindowInfo | null>;
+  /** Optional, cheaper: who is in front (process, handle, class, caption, flags) with NO bounds or minimized state. For checks that only need identity. */
+  getForegroundIdentity?(): Promise<WindowInfo | null>;
   /**
    * Optional: the window a user SEES at a point, in the space `mouseClick` takes (physical pixels on Windows, points on
    * macOS) — read-only, nothing is raised. Null = unknown or no window: callers treat it as allowed (fail open).
@@ -455,6 +459,11 @@ export interface PlatformAdapter {
    * graceful-degradation warning.
    */
   mouseMoveRelative(dx: number, dy: number): Promise<void>;
+  /**
+   * Optional: move through every point in order in one call (Windows: one bridge round trip), `sleepMs` between points.
+   * A press made before it stays down. Callers without it move point by point with `mouseMove`.
+   */
+  mouseMovePath?(points: Array<{ x: number; y: number }>, sleepMs?: number): Promise<void>;
   mouseDrag(x1: number, y1: number, x2: number, y2: number): Promise<void>;
   mouseScroll(x: number, y: number, direction: ScrollDirection, amount?: number): Promise<void>;
 

@@ -185,6 +185,16 @@ describe('scripts/** encoding', () => {
     expect(bom16, 'UTF-16 BOM').toBe(false);
     expect(() => new TextDecoder('utf-8', { fatal: true }).decode(buf), 'valid UTF-8').not.toThrow();
   });
+
+  // Windows PowerShell 5.1 reads a BOM-less -File script in the system ANSI code page. On code pages 936/949/950 the
+  // UTF-8 bytes of a character such as an ellipsis swallow the next byte (a closing quote, a newline), so the script
+  // breaks. Shipped .ps1 files therefore stay pure ASCII; a user-visible character is written as an escape.
+  it.each(files.filter(f => f.endsWith('.ps1')))('%s is pure ASCII', (file) => {
+    const buf = fs.readFileSync(file);
+    const at = buf.findIndex(b => b >= 0x80);
+    const line = at < 0 ? 0 : buf.subarray(0, at).filter(b => b === 0x0a).length + 1;
+    expect(at < 0 ? '' : `${path.basename(file)}: non-ASCII byte at line ${line}`).toBe('');
+  });
 });
 
 describe('copies that must stay the same', () => {

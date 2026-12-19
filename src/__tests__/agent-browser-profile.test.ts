@@ -9,6 +9,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+const BROWSER_ID = '/devtools/browser/3f2b9c1e-0000-4000-8000-00000000f00d';
 const h = vi.hoisted(() => ({ home: '', spawned: [] as Array<{ exe: string; args: string[]; prefsAtSpawn: string | null }> }));
 
 vi.mock('os', async (orig) => {
@@ -21,6 +22,8 @@ vi.mock('child_process', async (orig) => ({
     const profile = args.find(a => a.startsWith('--user-data-dir='))!.slice('--user-data-dir='.length);
     const prefs = path.join(profile, 'Default', 'Preferences');
     h.spawned.push({ exe, args, prefsAtSpawn: fs.existsSync(prefs) ? fs.readFileSync(prefs, 'utf8') : null });
+    // The browser, started, says in its profile where it listens.
+    fs.writeFileSync(path.join(profile, 'DevToolsActivePort'), `41778\n${BROWSER_ID}`);
     return { unref() { /* detached */ } };
   },
 }));
@@ -71,7 +74,7 @@ describe('dedicated launch', () => {
     h.home = tmp;
     const exe = path.join(tmp, 'chrome.exe');
     fs.writeFileSync(exe, '');
-    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true })));
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ webSocketDebuggerUrl: `ws://127.0.0.1:41778${BROWSER_ID}` }) })));
     try {
       await new CDPDriver().ensureConnected({ launch: true, exePaths: [exe] });
     } finally {
@@ -80,6 +83,7 @@ describe('dedicated launch', () => {
     expect(h.spawned).toHaveLength(1);
     const profile = path.join(tmp, '.clawdcursor', 'cdp-profile');
     expect(h.spawned[0].args).toContain(`--user-data-dir=${profile}`);
+    expect(h.spawned[0].args).toContain('--remote-debugging-port=0');   // a free port the browser picks, never a fixed one
     expect(JSON.parse(h.spawned[0].prefsAtSpawn!).signin.allowed_on_next_startup).toBe(false);
   });
 });

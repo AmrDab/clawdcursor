@@ -18,6 +18,7 @@
 
 <p align="center">
   <a href="#what-it-does">What it does</a> &middot;
+  <a href="#realtime-talk-to-it">Realtime</a> &middot;
   <a href="#proof">Proof and speed</a> &middot;
   <a href="#how-it-works">How it works</a> &middot;
   <a href="#limits">Limits</a> &middot;
@@ -26,6 +27,16 @@
   <a href="#install">Install</a> &middot;
   <a href="CHANGELOG.md">Changelog</a>
 </p>
+
+---
+
+## Realtime: talk to it
+
+Run `clawdcursor realtime` in a terminal, tap Ctrl+Win (macOS: Ctrl+Cmd, Linux: Ctrl+Super) or say "hey realtime", and say what
+you want done. Your own Claude Code or Codex does it on your desktop through clawdcursor. Speech is turned into text on
+your computer, with a one-time download of about 488 MB. Simple commands such as "open Spotify" run with no model call.
+It can make mistakes, and it asks on screen before anything it can't undo. Windows, macOS on Apple silicon, Linux (X11).
+How to start: [realtime.clawdcursor.com](https://realtime.clawdcursor.com). The full guide: [docs/realtime.md](docs/realtime.md).
 
 ---
 
@@ -375,6 +386,12 @@ Restart the host afterwards so it starts the new server. `clawdcursor versions` 
 
 ## What's new
 
+**2.6.0** &mdash; **Realtime: talk to your computer.** ([full changelog](CHANGELOG.md))
+- `npm i -g clawdcursor`, then `clawdcursor realtime`: tap or hold the hotkey, or say "hey realtime", and say what you want done. Your own Claude Code or Codex does it through clawdcursor, on your agent's plan. Speech is turned into text on your computer (NVIDIA Parakeet); no cloud speech service and no extra API key.
+- Hands-free after one tap, with a wake word, instant commands that need no model call, spoken answers to question cards, and lessons kept from runs that went wrong. The terminal prints the conversation and takes typed requests.
+- Windows (x64, ARM64), macOS on Apple silicon and Linux (x64, ARM64, X11). The realtime pill and its menu are on Windows and macOS. How to start: [realtime.clawdcursor.com](https://realtime.clawdcursor.com).
+- A batch may have up to 40 steps (was 12), and desktop control on Windows is faster.
+
 **2.5.0** &mdash; **Your keyboard stays yours, and the browser tool attaches by itself.** ([full changelog](CHANGELOG.md))
 - A window you click into is never taken as the agent's, so its keys are not sent there. Bringing a window to the front waits until you have been quiet for 3 seconds, and stops after you press Stop.
 - The browser tool attaches to the agent's own browser on its first read. `navigate` waits for the page to settle and says when it landed somewhere else, and `read_text` reads only what is shown.
@@ -433,7 +450,7 @@ Two surfaces run the same code behind the same guards.
 | `window` | `list`, `active`, `focus`, `maximize`, `minimize`, `restore`, `close`, `resize`, `list_displays`, `screen_size`, `open_app`, `open_file`, `open_url`, `switch_tab`, `navigate` |
 | `browser` | `navigate`, `connect`, `page_context`, `read_text`, `click`, `type`, `select_option`, `evaluate`, `wait_for`, `list_tabs`, `switch_tab`, `scroll` |
 | `computer` | `click`, `double_click`, `right_click`, `middle_click`, `triple_click`, `hover`, `move`, `move_relative`, `scroll`, `scroll_horizontal`, `drag`, `drag_path`, `mouse_down`, `mouse_up`, `type`, `key`, `key_press`, `key_down`, `key_up`, `wait`, `screenshot`, `screenshot_region`, `zoom` |
-| `batch` | `{steps:[…]}`: several calls in one round trip. Each step is `{name, arguments, expect?}` and is refused exactly as a direct call would be; the batch halts with a per-step trace on a refusal, an error or a failed `expect`. |
+| `batch` | `{steps:[…]}`: several calls in one round trip. Each step is `{name, arguments, expect?}` and is refused exactly as a direct call would be; the batch halts with a per-step trace on a refusal, an error or a failed `expect`. A step that acts on an element by name acts only on an exact name match (case and spacing aside), as a single call does; on a partial match the batch halts before that step and names the closest elements. |
 
 ```js
 accessibility({ action: "invoke", name: "Send" })    // click by name
@@ -466,6 +483,7 @@ The full guide for agents is [SKILL.md](SKILL.md); it ships in the npm package a
 For people setting up or diagnosing an install. Agents connect over MCP. Start here:
 
 ```
+clawdcursor                 Talk to it (realtime), when run in a terminal
 clawdcursor doctor          Check the install and set it up
 clawdcursor agent           Run clawdcursor, with a live log of every action on this computer
 clawdcursor task "<task>"   Test an agent: it does <task> with clawdcursor as its only tool, then PASS or FAIL

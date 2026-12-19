@@ -160,14 +160,14 @@ describe('executeBatch — halting', () => {
     expect(tools.t.handler).not.toHaveBeenCalled();
   });
 
-  it('the default cap is 12: thirteen steps are refused, twelve run', async () => {
+  it('the default cap is 40: forty-one steps are refused, forty run', async () => {
     tools.t = okTool('t');
     const run = (n: number) => getBatchTools()[0].handler({ steps: Array.from({ length: n }, () => ({ name: 't' })) }, ctx);
-    const over = await run(13);
+    const over = await run(41);
     expect(over.isError).toBe(true);
     expect(tools.t.handler).not.toHaveBeenCalled();
-    expect((await run(12)).isError).toBe(false);
-    expect(tools.t.handler).toHaveBeenCalledTimes(12);
+    expect((await run(40)).isError).toBe(false);
+    expect(tools.t.handler).toHaveBeenCalledTimes(40);
   });
 });
 

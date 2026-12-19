@@ -44,7 +44,28 @@ export interface LaunchPollOpts {
    * `open -a`, where the parent we spawn is *not* the target app).
    */
   spawnPid?: number;
+  /**
+   * Wait INSIDE the platform for the window list to differ from what was already seen, and return it (`known`: the signatures,
+   * see windowSignature, of the windows seen so far; `maxMs`: the longest to wait). Used instead of sleeping and re-reading
+   * from here: on Windows the wait runs in the PowerShell bridge, which reads the list every 40 ms, so a launch costs a few
+   * bridge calls instead of one per 300 ms, and the window is seen within ~40 ms of its appearing.
+   */
+  waitForChange?: (known: readonly string[], maxMs: number) => Promise<readonly WindowInfo[]>;
+  /**
+   * The launch hands work to an app that is already running (a URL given to a browser with a window open opens a tab in
+   * that window): no new window will appear. A visible window of the app whose title differs from the one it had before
+   * the launch is the launch arriving. A new window still wins when both are seen.
+   */
+  acceptTitleChange?: boolean;
 }
+
+/** What `waitForChange` compares: a window's handle (else pid), title and minimized state. Windows' bridge builds the same string. */
+export function windowSignature(w: WindowInfo): string {
+  return `${w.handle !== undefined ? String(w.handle) : `pid:${w.processId}`}|${w.title ?? ''}|${w.isMinimized ? 1 : 0}`;
+}
+
+/** The longest one `waitForChange` call waits: the platform answers nothing else meanwhile. */
+const WAIT_SLICE_MS = 1_500;
 
 /**
  * Predicate used to decide whether a `WindowInfo` belongs to the app we just
@@ -94,18 +115,26 @@ export async function waitForLaunchedWindow(
     w.handle !== undefined ? String(w.handle) : `pid:${w.processId}`;
 
   const beforeIds = new Set(windowsBefore.map(idOf));
+  const beforeTitles = new Map(windowsBefore.map(w => [idOf(w), w.title ?? ''] as const));
 
   let lastSeenAnyMatch: WindowInfo | null = null;
+  const seen = new Set(windowsBefore.map(windowSignature));
 
   while (Date.now() < deadline) {
-    await sleep(interval);
-
     // The read is bounded by what is left of the budget: an app that is starting can block the accessibility read
     // for many seconds (live: an 8 s wait took 39 s), and a wait that does not end is worse than "not yet".
-    const read = await within(listWindows(), Math.max(0, deadline - Date.now()));
+    let read: readonly WindowInfo[] | null | typeof TIMED_OUT;
+    if (opts.waitForChange) {
+      const left = Math.max(0, deadline - Date.now());
+      read = await within(opts.waitForChange([...seen], Math.min(left, WAIT_SLICE_MS)), left);
+    } else {
+      await sleep(interval);
+      read = await within(listWindows(), Math.max(0, deadline - Date.now()));
+    }
     if (read === TIMED_OUT) break;
-    if (read === null) continue;
+    if (read === null) { if (opts.waitForChange) await sleep(interval); continue; }   // a failed wait must not spin
     const current = read;
+    if (opts.waitForChange) for (const w of current) seen.add(windowSignature(w));
 
     let pidNew: WindowInfo | null = null;
     let predNew: WindowInfo | null = null;
@@ -130,6 +159,10 @@ export async function waitForLaunchedWindow(
     if (pidNew) return pidNew;
     if (predNew) return predNew;
     if (opts.spawnPid && unownedNews.length === 1) return unownedNews[0];
+    if (opts.acceptTitleChange) {
+      const changed = current.find(w => !w.isMinimized && beforeTitles.has(idOf(w)) && (w.title ?? '') !== beforeTitles.get(idOf(w)) && predicate(w));
+      if (changed) return changed;
+    }
 
     if (opts.spawnPid) {
       const pidAny = current.find(w => !w.isMinimized && w.processId === opts.spawnPid);

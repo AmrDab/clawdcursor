@@ -7,13 +7,14 @@ import { fenceImage } from '../core/fence';
 import type { ToolDefinition } from './types';
 import { setLastFrame, pixelsPerPoint } from '../platform/coord-scale';
 import { pauseGate, parsePauseCard, pauseCallSignal } from '../core/pause-gate';
+import { PAUSE_WAIT_DEFAULT_S, PAUSE_WAIT_MIN_S, PAUSE_WAIT_MAX_S, MIN_CHOICES, MAX_CHOICES, MAX_CHOICE_LEN, MAX_PLACEHOLDER_LEN } from '../core/stated-limits';
 import { timeWait } from '../core/observability/steps';
 import { promptSatisfies } from '../core/pause-text';
 import { parseAssertions, checkAssertions, renderReport } from '../core/verify/assertions';
 import { foreignOverlayState } from '../core/overlay-state';
 import { ocrEngine } from '../platform/ocr-engine';
 
-const PAUSE_WAIT_DEFAULT_MS = 45_000; // under common 60s MCP client timeouts
+const PAUSE_WAIT_DEFAULT_MS = PAUSE_WAIT_DEFAULT_S * 1000;
 const normMessage = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
 
 
@@ -31,21 +32,21 @@ export function getAgentTools(): ToolDefinition[] {
         'Never use done_when for a confirmation or a choice: a page can make it true by itself, so only the user\'s click counts there. ' +
         'Shows an on-screen prompt: your message, Resume / End task. ' +
         'While you are driving the desktop, the user is watching the screen, not your chat: ask them on this prompt (use `choices` when there are options), not in your own chat. ' +
-        'A question goes in `message`, with `choices` (2-6 short options, one button each) and/or `input` (a text box): a pick comes back as {status:"replied", choice:"<exact option text>"}, typed text as {status:"replied", reply}. Only the user on screen can pick or type. ' +
+        'A question goes in `message`, with `choices` (' + MIN_CHOICES + '-' + MAX_CHOICES + ' short options, one button each) and/or `input` (a text box): a pick comes back as {status:"replied", choice:"<exact option text>"}, typed text as {status:"replied", reply}. Only the user on screen can pick or type. ' +
         'Use it too before an irreversible action the user did not ask for (sending, deleting, paying, closing unsaved work): ask, then follow their answer. Never ask for a password or secret on it. ' +
-        'BOUNDED: waits up to `timeout` seconds (default 45). {status:"waiting"} → the user is still busy: re-call with the SAME message, choices and input to keep waiting (re-attaches, the prompt stays up). ' +
+        'BOUNDED: waits up to `timeout` seconds (default ' + PAUSE_WAIT_DEFAULT_S + '). {status:"waiting"} → the user is still busy: re-call with the SAME message, choices and input to keep waiting (re-attaches, the prompt stays up). ' +
         '{status:"resumed"} → re-read the screen, then continue the task. {status:"ended"} → the user stopped it: report back.',
       parameters: {
         message: { type: 'string', description: 'The one thing only the user can do, short, e.g. "Sign in to GitHub", or the question when you pass choices / input. Say "then click Resume" only for a step they do themselves, and not with done_when, choices or input. This is how the user gets a step, never a list of steps at the end of your reply: do every other step yourself.', required: true },
         choices: {
           type: 'array',
-          description: 'A question\'s options: 2-6 distinct one-line strings, each at most 40 characters, one button each. Not with done_when.',
+          description: 'A question\'s options: ' + MIN_CHOICES + '-' + MAX_CHOICES + ' distinct one-line strings, each at most ' + MAX_CHOICE_LEN + ' characters, one button each. Not with done_when.',
           required: false,
           items: { type: 'string' },
         },
         input: {
           type: 'object',
-          description: 'A text box on the prompt ("Don\'t type passwords here"): placeholder (a hint, at most 80 characters), multiline (a longer answer). Not with done_when.',
+          description: 'A text box on the prompt ("Don\'t type passwords here"): placeholder (a hint, at most ' + MAX_PLACEHOLDER_LEN + ' characters), multiline (a longer answer). Not with done_when.',
           required: false,
           properties: {
             placeholder: { type: 'string' },
@@ -126,7 +127,7 @@ export function getAgentTools(): ToolDefinition[] {
           if (parsed.assertions.some(a => a.type === 'ocr_contains')) donePollMs = 5_000;
         }
         const sec = Number(timeout);
-        const boundMs = Math.min(50_000, Math.max(1_000, Number.isFinite(sec) && sec > 0 ? sec * 1000 : PAUSE_WAIT_DEFAULT_MS));
+        const boundMs = Math.min(PAUSE_WAIT_MAX_S * 1000, Math.max(PAUSE_WAIT_MIN_S * 1000, Number.isFinite(sec) && sec > 0 ? sec * 1000 : PAUSE_WAIT_DEFAULT_MS));
         let timer: ReturnType<typeof setTimeout> | undefined;
         // A request still QUEUED (behind another pause, ours or another process's) when this call returns has no one
         // waiting for it: cancel it, or it would surface later as a stale prompt. One already on screen is never cancelled.

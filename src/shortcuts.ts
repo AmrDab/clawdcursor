@@ -35,13 +35,12 @@ export interface ShortcutMatch {
   combo: string;
   canonicalIntent: string;
   matchedIntent: string;
-  matchType: 'exact' | 'fuzzy';
+  /** Always 'exact': a near miss is never a match (closestShortcut names it instead). */
+  matchType: 'exact';
 }
 
 export interface ShortcutLookupOptions {
   contextHint?: string;
-  enableFuzzy?: boolean;
-  maxDistance?: number;
 }
 
 /** Windows / Linux shortcut modifier. */
@@ -388,50 +387,67 @@ export function shortcutsFor(platform: NodeJS.Platform = os.platform()): Shortcu
   return SHORTCUTS.filter(s => resolveShortcutKey(s, platform).trim() !== '');
 }
 
+/**
+ * The shortcuts an intent names on `platform`, in `options.contextHint`'s app: an intent of theirs IS the input (case,
+ * spacing and punctuation aside; "press <intent>" too). Never a near miss: "redo" one letter off is not "undo".
+ *
+ * Several entries can carry one intent ("forward": go forward in a browser, forward the email in a mail app). The app's own
+ * entry (its contextHints match the context) beats a generic one, which is otherwise the only one allowed; then an entry
+ * whose canonical intent is the input beats one that lists it as an alias. Entries still tied are all returned when their
+ * keys differ: the caller refuses and lists them, it does not pick.
+ */
+export function matchShortcuts(
+  input: string,
+  platform: NodeJS.Platform = os.platform(),
+  options: ShortcutLookupOptions = {},
+): ShortcutMatch[] {
+  const normalized = normalizeIntent(input);
+  const compact = compactIntent(input);
+  if (!compact) return [];
+  const hits: Array<ShortcutMatch & { rank: number }> = [];
+  for (const shortcutDef of shortcutsFor(platform)) {
+    if (!contextAllowsShortcut(shortcutDef, normalized, options)) continue;
+    const intent = shortcutDef.intents.find(i => {
+      const n = normalizeIntent(i);
+      return normalized === n || normalized === `press ${n}` || compact === compactIntent(i);
+    });
+    if (!intent) continue;
+    hits.push({
+      shortcut: shortcutDef,
+      combo: resolveShortcutKey(shortcutDef, platform),
+      canonicalIntent: shortcutDef.canonicalIntent,
+      matchedIntent: intent,
+      matchType: 'exact',
+      rank: (shortcutDef.contextHints?.length ? 0 : 2) + (compactIntent(shortcutDef.canonicalIntent) === compact ? 0 : 1),
+    });
+  }
+  const best = Math.min(...hits.map(h => h.rank));
+  const seen = new Set<string>();
+  return hits.filter(h => h.rank === best && !seen.has(h.combo) && seen.add(h.combo)).map(({ rank: _rank, ...m }) => m);
+}
+
+/** The one shortcut an intent names, or null: for none, and for several with different keys (matchShortcuts lists them). */
 export function findShortcut(
   input: string,
   platform: NodeJS.Platform = os.platform(),
   options: ShortcutLookupOptions = {},
 ): ShortcutMatch | null {
+  const found = matchShortcuts(input, platform, options);
+  return found.length === 1 ? found[0] : null;
+}
+
+/** The intent one edit away from an input that names no shortcut: for a "did you mean", never to run. */
+export function closestShortcut(
+  input: string,
+  platform: NodeJS.Platform = os.platform(),
+  options: ShortcutLookupOptions = {},
+): { intent: string; combo: string } | null {
   const normalized = normalizeIntent(input);
   const compact = compactIntent(input);
-  const enableFuzzy = options.enableFuzzy ?? true;
-  const maxDistance = options.maxDistance ?? 1;
-
-  let bestFuzzy: { shortcutDef: ShortcutDefinition; intent: string; distance: number } | null = null;
-
   for (const shortcutDef of shortcutsFor(platform)) {
     if (!contextAllowsShortcut(shortcutDef, normalized, options)) continue;
-
-    for (const intent of shortcutDef.intents) {
-      const normalizedIntent = normalizeIntent(intent);
-      if (normalized === normalizedIntent || normalized === `press ${normalizedIntent}`) {
-        return {
-          shortcut: shortcutDef,
-          combo: resolveShortcutKey(shortcutDef, platform),
-          canonicalIntent: shortcutDef.canonicalIntent,
-          matchedIntent: intent,
-          matchType: 'exact',
-        };
-      }
-
-      if (!enableFuzzy) continue;
-
-      const intentCompact = compactIntent(intent);
-      const distance = levenshteinDistance(compact, intentCompact);
-      if (distance <= maxDistance && (!bestFuzzy || distance < bestFuzzy.distance)) {
-        bestFuzzy = { shortcutDef, intent, distance };
-      }
-    }
+    const intent = shortcutDef.intents.find(i => levenshteinDistance(compact, compactIntent(i)) <= 1);
+    if (intent) return { intent, combo: resolveShortcutKey(shortcutDef, platform) };
   }
-
-  if (!bestFuzzy) return null;
-
-  return {
-    shortcut: bestFuzzy.shortcutDef,
-    combo: resolveShortcutKey(bestFuzzy.shortcutDef, platform),
-    canonicalIntent: bestFuzzy.shortcutDef.canonicalIntent,
-    matchedIntent: bestFuzzy.intent,
-    matchType: 'fuzzy',
-  };
+  return null;
 }

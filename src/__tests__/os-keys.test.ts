@@ -22,7 +22,7 @@ vi.mock('../core/banner', () => ({
 
 import { createMcpServer } from '../surface/mcp-server';
 import { osKeysGuide } from '../platform/keys';
-import { SHORTCUTS, shortcutsFor, resolveShortcutKey, findShortcut } from '../shortcuts';
+import { SHORTCUTS, shortcutsFor, resolveShortcutKey, findShortcut, matchShortcuts, closestShortcut } from '../shortcuts';
 import { getShortcutTools } from '../tools/shortcuts';
 import { getExtraTools } from '../tools/extras';
 import { getAllTools, getCompactSurface } from '../tools/registry';
@@ -116,6 +116,43 @@ describe('shortcuts resolve for the current OS only', () => {
     const offered = shortcutsFor(platform);
     expect(offered.length).toBeGreaterThan(40);
     for (const s of offered) expect(resolveShortcutKey(s, platform).trim(), s.id).not.toBe('');
+  });
+
+  // Verified 2026-12-18: "forward" in Outlook gave Alt+Right and "refresh" gave F5, because the generic entry came first
+  // and a generic entry is allowed in every app. The mail entries could not be reached.
+  it('an app\'s own entry beats a generic one of the same intent; with no app, the generic one is the only one', () => {
+    expect(findShortcut('forward', 'win32', { contextHint: 'outlook Inbox - Outlook' })?.combo).toBe('Control+f');
+    expect(findShortcut('forward', 'win32', { contextHint: 'chrome Docs - Google Chrome' })?.combo).toBe('Alt+Right');
+    expect(findShortcut('forward', 'win32')?.combo).toBe('Alt+Right');
+    expect(findShortcut('refresh', 'win32', { contextHint: 'thunderbird' })?.combo).toBe('F9');
+    expect(findShortcut('refresh', 'win32')?.combo).toBe('F5');
+    expect(findShortcut('forward', 'darwin', { contextHint: 'mail' })?.combo).toBe('Shift+Cmd+f');
+    expect(findShortcut('forward', 'linux', { contextHint: 'thunderbird' })?.combo).toBe('Control+l');
+    // Two generic entries list "minimize all" on macOS: the one it is the canonical intent of, not the alias.
+    expect(findShortcut('minimize all', 'darwin')?.combo).toBe('Option+Cmd+m');
+  });
+
+  it('every intent reaches its own entry in its own app, on every OS, and no intent is a tie', () => {
+    for (const platform of OSES) {
+      for (const s of shortcutsFor(platform)) for (const intent of s.intents) for (const contextHint of (s.contextHints?.length ? s.contextHints : [''])) {
+        const found = matchShortcuts(intent, platform, { contextHint });
+        expect(found, `${intent} in "${contextHint}" on ${platform}`).toHaveLength(1);
+        // An alias another entry has as its canonical intent goes to that entry ("minimize all" on macOS); every other one to its own.
+        if (found[0].canonicalIntent !== intent) expect(found[0].combo, `${intent} in "${contextHint}" on ${platform}`).toBe(resolveShortcutKey(s, platform));
+      }
+    }
+    // Two apps list "send message"; with both in the context, the one it is the canonical intent of (Messages) is the match.
+    expect(matchShortcuts('send message', 'darwin', { contextHint: 'mail messages' }).map(m => m.combo)).toEqual(['Return']);
+  });
+
+  it('a near miss names no shortcut: it is offered by closestShortcut, never matched', () => {
+    for (const [typo, meant] of [['redoo', 'redo'], ['udo', 'undo'], ['savee', 'save'], ['minimise window', 'minimize window']]) {
+      expect(findShortcut(typo, 'win32'), typo).toBeNull();
+      expect(closestShortcut(typo, 'win32')?.intent, typo).toBe(meant);
+    }
+    expect(findShortcut('Copy!', 'win32')?.combo).toBe('Control+c');          // case and punctuation aside
+    expect(findShortcut('press copy', 'win32')?.combo).toBe('Control+c');
+    expect(closestShortcut('nothing like a shortcut', 'win32')).toBeNull();
   });
 
   it('findShortcut never matches an intent that has no chord on that OS', () => {

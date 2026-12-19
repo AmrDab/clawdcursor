@@ -505,6 +505,21 @@ func wordPrefix(_ s: String, _ w: String) -> Bool {
     return !next.isLetter && !next.isNumber
 }
 
+/// A name as it is compared for an exact match: without padding, a label's trailing colon or a trailing ellipsis
+/// ("Save As:", "Save As…" and "Save As..." are "Save As").
+func nameKey(_ s: String) -> String {
+    var t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+    var cut = true
+    while cut {
+        cut = false
+        for tail in [":", "\u{2026}", "..."] where t.hasSuffix(tail) && t.count > tail.count {
+            t = String(t.dropLast(tail.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            cut = true
+        }
+    }
+    return t
+}
+
 struct Hit {
     let element: AXUIElement
     let name: String
@@ -573,8 +588,10 @@ func search(_ root: AXUIElement, _ aim: Aim, maxDepth: Int, limit: Int, stopAtEx
             var prefix = false
             if let w = wantName {
                 let tl = title.lowercased(), dl = desc.lowercased(), il = ident.lowercased(), ll = label.lowercased(), hl = help.lowercased()
-                matches = matches && (tl.contains(w) || dl.contains(w) || il.contains(w) || ll.contains(w) || hl.contains(w))
-                exact = tl == w || dl == w || il == w || ll == w || hl == w
+                let wk = nameKey(w)
+                exact = !wk.isEmpty && [tl, dl, il, ll, hl].contains { nameKey($0) == wk }
+                // Exact also when only a trailing colon or ellipsis differs ("Save As" asked as "Save As..."): then neither holds the other.
+                matches = matches && (exact || tl.contains(w) || dl.contains(w) || il.contains(w) || ll.contains(w) || hl.contains(w))
                 prefix = [tl, dl, il, ll, hl].contains { wordPrefix($0, w) }
             }
             if let id = aim.id {
@@ -1541,9 +1558,10 @@ func cmdInvoke() -> Never {
     if !best.exact && (aim.name != nil || aim.id != nil) && (timeUp() || found.unreadable > 0) {
         fail("timeout", "the search could not read the whole window (\(found.unreadable) element(s) did not answer) — refusing to act on a partial match (\"\(best.name.isEmpty ? best.ident : best.name)\")\(wayForward)")
     }
-    // A name that only CONTAINS the one asked for ("What's New" for "New") is never pressed in silence (#376): the matches are
-    // listed and the caller names the one it means in full.
-    if pressingActions.contains(action) && aim.name != nil && !best.exact && !best.prefix {
+    // An act lands only on an element named exactly that: a name that only STARTS WITH or CONTAINS the one asked for
+    // ("Blue-gray" for "Blue", "What's New" for "New", #376) is never acted on. The matches are listed and the caller names
+    // the one it means in full. A value read acts on nothing and keeps the best match.
+    if aim.name != nil && !best.exact && action != "get-value" {
         let list = rankHits(found.hits, action: action).prefix(8).map { h -> [String: Any] in
             var d: [String: Any] = ["name": h.name, "controlType": h.role]
             if let g = elementRect(h.element) { d["bounds"] = g.rect }
