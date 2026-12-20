@@ -33,6 +33,7 @@ import { clipScreenText, quoteScreenText } from '../core/untrusted-screen-conten
 import { actedIn, actRecord } from '../core/control';
 import { effectLine } from '../core/effect';
 import { compactCall } from './compact-routes';
+import { withArgAliases } from './arg-aliases';
 import { classifyResult, renderResultLine, isActingAction, partialMatchNames } from '../core/result-codes';
 
 /** Resolve a step's tool by name from EITHER surface — a granular tool
@@ -101,8 +102,18 @@ function withResultLine(text: string, isError: boolean, acting: boolean): string
   return c ? `${text}\n${renderResultLine(c)}` : text;
 }
 
-function stepArgs(step: BatchStep): Record<string, unknown> {
-  return step.arguments ?? step.args ?? {};
+/** A step's arguments. `args` is the known alias; `input`, `params` and `parameters` are what other tool-call formats
+ *  name the same object, and on a step they can mean nothing else. A step written with one ran with no arguments at all. */
+export function stepArgs(step: BatchStep): Record<string, unknown> {
+  const s = step as BatchStep & { input?: unknown; params?: unknown; parameters?: unknown };
+  const near = [s.input, s.params, s.parameters].find(v => !!v && typeof v === 'object' && !Array.isArray(v)) as Record<string, unknown> | undefined;
+  return step.arguments ?? step.args ?? near ?? {};
+}
+
+/** A step's tool name: `name`, or `tool` when there is no `name` (on a step it can mean nothing else). */
+export function stepName(step: unknown): string | undefined {
+  const s = (step ?? {}) as { name?: unknown; tool?: unknown };
+  return typeof s.name === 'string' ? s.name : typeof s.tool === 'string' ? s.tool : undefined;
 }
 
 function labelFor(step: BatchStep): string {
@@ -174,8 +185,10 @@ export async function executeBatch(
     }
 
     const guard = step.precheck ?? step.expect;
-    const args = stepArgs(step);
-    const stepAction = typeof args.action === 'string' ? args.action : undefined;
+    const given = stepArgs(step);
+    const stepAction = typeof given.action === 'string' ? given.action : undefined;
+    // Before the guards read the arguments: a near-miss name is read as the real one (arg-aliases.ts).
+    const args = withArgAliases(tool.name, stepAction, given);
     // Refused as the same call made directly would be (call-guards.ts), before the precondition, which reads the screen.
     const call = guardedCall(tool.name, stepAction, args, !!guard);
     const refused = await refusalBefore(call, ctx);
@@ -290,10 +303,11 @@ export function getBatchTools(): ToolDefinition[] {
           return { text: 'batch: `steps` must be a non-empty array of { name, arguments, expect? }.', isError: true };
         }
         for (const s of steps) {
-          if (!s || typeof s.name !== 'string') {
+          if (stepName(s) === undefined) {
             return { text: 'batch: every step needs a string `name` (the tool to call).', isError: true };
           }
         }
+        steps = steps.map(s => typeof s.name === 'string' ? s : { ...s, name: stepName(s)! });
 
         // Once per batch: what the window in front did across all its steps (#357), by identity, never by title.
         const window = () => ctx.platform ? readFront(ctx.platform).catch(() => null) : Promise.resolve(null);
