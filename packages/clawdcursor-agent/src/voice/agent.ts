@@ -68,8 +68,19 @@ export interface AgentOptions { cli: CliStatus & { exe: string }; node: string; 
   trace?: AgentTrace;
   /** The saved lessons that fit a request (learn.ts); `skip` are the ones this conversation was already given. Never screen text: the agent's own words from earlier runs. */
   notes?: (request: string, skip: ReadonlySet<string>) => string[];
-  /** Realtime's shared server (bridge.ts): the agent connects to it instead of starting a clawdcursor of its own; `runId` is the one that server runs under. */
-  server?: McpHttp & { runId: string } }
+  /**
+   * Realtime's shared server (bridge.ts): the agent connects to it instead of starting a clawdcursor of its own; `runId` is the one that server runs under.
+   * `lease`: an address for one agent process. Each process started gets its own, ended when the process is stopped or gone:
+   * its calls still in the server are cancelled, and a call it sends after that is refused.
+   */
+  server?: McpHttp & { runId: string; lease?: () => { url: string; end(): void } } }
+
+type Lease = { url: string; end(): void } | null;
+/** The shared server's entry for one process: its own address when the server gives leases. */
+function leased(server: NonNullable<AgentOptions['server']>): { entry: McpHttp; lease: Lease } {
+  const lease = server.lease?.() ?? null;
+  return { entry: { url: lease?.url ?? server.url, token: server.token }, lease };
+}
 
 function spawnEnv(c: CliCommand): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, ...c.env };
@@ -91,6 +102,8 @@ export class ClaudeVoiceAgent implements VoiceAgent {
   readonly followUps = true;
   readonly runId: string;
   private child: ChildProcess | null = null;
+  /** The running process's address on the shared server: ended wherever the process is (kill, rotate, exit). */
+  private lease: Lease = null;
   private workDir: string | null = null;
   private pending: ((r: AgentReply) => void) | null = null;
   private warming: ((r: { ok: boolean; note?: string }) => void) | null = null;
@@ -108,7 +121,9 @@ export class ClaudeVoiceAgent implements VoiceAgent {
   private launch(): ChildProcess {
     this.workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawdcursor-voice-'));   // an empty cwd: none of the person's CLAUDE.md
     const mcpConfigPath = path.join(this.workDir, 'mcp.json');
-    const entry = this.o.server ?? mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: this.runId });
+    const shared = this.o.server ? leased(this.o.server) : null;
+    this.lease = shared?.lease ?? null;
+    const entry = shared?.entry ?? mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: this.runId });
     fs.writeFileSync(mcpConfigPath, claudeMcpConfig(entry), { flag: 'wx', mode: 0o600 });
     const c = claudeVoiceCommand({ exe: this.o.cli.exe, model: this.o.model, mcpConfigPath, dropEnv: this.o.cli.dropEnv });
     const child = this.spawn(c.cmd, c.args, { cwd: this.workDir, env: spawnEnv(c), stdio: ['pipe', 'pipe', 'pipe'] });
@@ -163,8 +178,12 @@ export class ClaudeVoiceAgent implements VoiceAgent {
   /** The process is gone already: its folder goes now. */
   private dispose(): void {
     this.child = null;
+    this.endLease();
     if (this.workDir) { removeDir(this.workDir); this.workDir = null; }
   }
+
+  /** The process is stopped or gone: no call of its acts from here on (bridge.ts Lease). Before the kill, which takes a moment. */
+  private endLease(): void { const l = this.lease; this.lease = null; l?.end(); }
 
   private warmed(r: { ok: boolean; note?: string }): void {
     const w = this.warming; this.warming = null;
@@ -216,6 +235,7 @@ export class ClaudeVoiceAgent implements VoiceAgent {
   private rotate(): void {
     const child = this.child, dir = this.workDir;
     this.child = null; this.workDir = null; this.lastDoneAt = null;
+    this.endLease();
     if (!child) return;
     killTree(child.pid);
     if (dir) removeAfterExit(child, dir);
@@ -234,6 +254,7 @@ export class ClaudeVoiceAgent implements VoiceAgent {
     // Kill first, then remove the folder once the process has let go of it (on Windows a folder in use cannot be removed).
     const dir = this.workDir;
     this.child = null; this.workDir = null; this.lastDoneAt = null;
+    this.endLease();
     killTree(child.pid);
     if (dir) removeAfterExit(child, dir);
     const p = this.pending; this.pending = null;
@@ -265,6 +286,7 @@ export class CodexVoiceAgent implements VoiceAgent {
   readonly followUps = false;
   readonly runId: string;
   private child: ChildProcess | null = null;
+  private lease: Lease = null;
   private stopped = false;
   private readonly spawn: Spawn;
 
@@ -275,7 +297,9 @@ export class CodexVoiceAgent implements VoiceAgent {
     text = notesBlock(this.o.notes?.(text, new Set()) ?? []) + text;   // one run per request: no memory, so every request gets its notes
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawdcursor-voice-'));
     const lastMessagePath = path.join(workDir, 'last-message.txt');
-    const entry = this.o.server ?? mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: this.runId });
+    const shared = this.o.server ? leased(this.o.server) : null;
+    const lease = this.lease = shared?.lease ?? null;
+    const entry = shared?.entry ?? mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: this.runId });
     const c = codexVoiceCommand({ exe: this.o.cli.exe, model: this.o.model, entry, workDir, lastMessagePath, task: text, dropEnv: this.o.cli.dropEnv });
     this.stopped = false;
     this.o.trace?.request(text);
@@ -284,6 +308,8 @@ export class CodexVoiceAgent implements VoiceAgent {
       let rest = '', lastText = '', lastError = '', stderr = '';
       const done = (r: AgentReply) => {
         this.child = null;
+        // The process is gone, however it ended: a call of its still in the server acts no more. (A stop ended it already.)
+        if (this.lease === lease) { this.lease = null; lease?.end(); }
         removeDir(workDir);
         const calls = rec.calls();
         resolve({ ...(this.stopped ? { ok: false, text: 'stopped', stopped: true } : r), ...(calls.length ? { calls } : {}) });
@@ -314,7 +340,7 @@ export class CodexVoiceAgent implements VoiceAgent {
     return this.o.trace ? reply.then(r => { this.o.trace?.end(r.ok, r.text); return r; }) : reply;
   }
 
-  abort(): void { if (this.child) { this.stopped = true; killTree(this.child.pid); } }
+  abort(): void { if (this.child) { this.stopped = true; this.lease?.end(); this.lease = null; killTree(this.child.pid); } }
   close(): void { this.abort(); }
 }
 

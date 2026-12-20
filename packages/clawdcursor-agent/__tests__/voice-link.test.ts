@@ -23,6 +23,18 @@ describe('the realtime link', () => {
       ['realtime/answer', { token: TOKEN, id: 4, resume: true }],
     ]);
   });
+  it('a stopped request is told as realtime/requestEnd, with the token; through a link still starting it waits for nothing', async () => {
+    const x = wire();
+    const link = createLink(x.w, TOKEN);
+    link.requestEnd!();
+    expect(x.sent).toEqual([['realtime/requestEnd', { token: TOKEN }]]);
+    const later = deferredLink(Promise.resolve(link));
+    later.requestEnd!();                       // no server yet: nothing to withdraw
+    expect(x.sent).toHaveLength(1);
+    await Promise.resolve(); await Promise.resolve();
+    later.requestEnd!();
+    expect(x.sent).toHaveLength(2);
+  });
   it('the words said so far in answer to a card go out as realtime/draft, with the token', () => {
     const x = wire();
     const link = createLink(x.w, TOKEN);

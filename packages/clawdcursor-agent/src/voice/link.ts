@@ -40,6 +40,8 @@ export interface Link {
   ask?(message: string, choices: string[]): Promise<string | null>;
   /** Say the last pill state and lines again (the server was restarted and has forgotten them). */
   resend?(): void;
+  /** A request was stopped, or its agent is gone: the card it asked comes down, and no answer kept for it reaches the next request. */
+  requestEnd?(): void;
 }
 
 const same = (a: unknown, b: string): boolean => {
@@ -64,6 +66,7 @@ export function createLink(wire: Wire, token: string): Link {
     resend: () => { if (lastPill) send('pill', { state: lastPill }); if (lastLines) send('lines', { lines: lastLines }); if (lastMenu) send('menu', { menu: lastMenu }); },
     answer: (id, a) => send('answer', { id, ...a }),
     draft: (id, text) => send('draft', { id, text }),
+    requestEnd: () => send('requestEnd', {}),
   };
   wire.onNotification((method, p) => {
     if (!method.startsWith('realtime/') || !same(p?.token, token)) return;
@@ -99,6 +102,7 @@ export function deferredLink(ready: Promise<Link | undefined>): Link {
     draft: (id, text) => real?.draft?.(id, text),
     menu: m => { menuLast = m; real?.menu(m); },
     ask: (m, c) => (real?.ask ? real.ask(m, c) : Promise.resolve(null)),
+    requestEnd: () => real?.requestEnd?.(),
     set onChoose(fn) { handlers.onChoose = fn; if (real) real.onChoose = fn; },
     get onChoose() { return handlers.onChoose; },
     set onListen(fn) { handlers.onListen = fn; if (real) real.onListen = fn; },

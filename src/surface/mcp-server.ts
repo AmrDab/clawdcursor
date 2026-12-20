@@ -394,8 +394,9 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
         const acted = () => actRecord(wasIn);
         const releasePill = controlBanner.hold();  // the call has control until it returns, waits included
         sessionLog.running(tool.name, action, clientInfo());
-        // withTurnBudget: the call's waits for the user (control.ts) end before a host's 60 s call limit.
-        const run = await withSteps(tool.name, action, () => inMcpSession(sessionStartedAt ?? started, () => withTurnBudget(() => asPauseOwner(sessionId, () => tool.handler(params, ctx), extra?.signal))));  // where the call's time went
+        // withTurnBudget: the call's waits for the user (control.ts) end before a host's 60 s call limit, and a call the host
+        // cancels (extra.signal) acts no more.
+        const run = await withSteps(tool.name, action, () => inMcpSession(sessionStartedAt ?? started, () => withTurnBudget(() => asPauseOwner(sessionId, () => tool.handler(params, ctx), extra?.signal), extra?.signal)));  // where the call's time went
         releasePill();
         if (!run.ok) {
           // A handler throw (e.g. projected tools' toolContextToAgent when the

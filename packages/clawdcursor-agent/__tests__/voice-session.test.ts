@@ -42,7 +42,7 @@ class FakeAgent implements VoiceAgent {
   close() { this.closed = true; }
 }
 
-function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; media?: ToolCaller; link?: Link; wakeCheck?: Promise<boolean>; startDormant?: boolean; resume?: () => Promise<boolean>; idleMs?: number; followMs?: number; joinMs?: number; incompleteMs?: number; cardGraceMs?: number; learn?: LearnDeps; clock?: () => number; certainty?: { reset(): void; describe(): string }; instantRetryMs?: number } = {}) {
+function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; stopCalls?: () => void; media?: ToolCaller; link?: Link; wakeCheck?: Promise<boolean>; startDormant?: boolean; resume?: () => Promise<boolean>; idleMs?: number; followMs?: number; joinMs?: number; incompleteMs?: number; cardGraceMs?: number; learn?: LearnDeps; clock?: () => number; certainty?: { reset(): void; describe(): string }; instantRetryMs?: number } = {}) {
   const lines: string[] = [];
   const mics: FakeMic[] = [];
   const agent = new FakeAgent();
@@ -50,7 +50,7 @@ function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolC
   const hook: Hook & { stopped: boolean } = { stopped: false, start() { /* the test calls onKey */ }, stop() { this.stopped = true; } };
   const recognizer = { transcribe: vi.fn(async () => heard.shift() ?? '') };
   const session = new VoiceSession({ postRollMs: 0,
-    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, wakeCheck: opts.wakeCheck, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, micRetryMs: opts.micRetryMs, turnMaxMs: opts.turnMaxMs, instantRetryMs: opts.instantRetryMs ?? 5, followMs: opts.followMs, joinMs: opts.joinMs ?? 0, incompleteMs: opts.incompleteMs ?? 0, cardGraceMs: opts.cardGraceMs ?? 0, learn: opts.learn, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
+    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, stopCalls: opts.stopCalls, media: opts.media, link: opts.link, wakeCheck: opts.wakeCheck, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, micRetryMs: opts.micRetryMs, turnMaxMs: opts.turnMaxMs, instantRetryMs: opts.instantRetryMs ?? 5, followMs: opts.followMs, joinMs: opts.joinMs ?? 0, incompleteMs: opts.incompleteMs ?? 0, cardGraceMs: opts.cardGraceMs ?? 0, learn: opts.learn, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
     saveAudio: opts.saveAudio, now: () => new Date('2026-12-15T12:00:00Z'),
   });
   /** hold, speak `s` seconds, release */
@@ -536,6 +536,49 @@ describe('instant commands', () => {
     r.session.onKey('down');            // the next chord is already down
     await new Promise(res => setTimeout(res, 50));
     expect(calls).toHaveLength(1);
+  });
+  // Found live 2026-12-20: a stopped request's call, already in the server, acted when the person's Pause ended.
+  it('a Stop cancels the calls still in the server: an instant command waiting there is not reported as a failure, and nothing goes to the agent', async () => {
+    let fail: (e: Error) => void = () => {};
+    const c = { call: () => new Promise<{ ok: boolean; text: string }>((_res, rej) => { fail = rej; }) };   // waiting on the pill's Pause
+    const stopCalls = vi.fn(() => fail(new Error('stopped: this request was stopped, and nothing more was sent. Do not retry.')));
+    const r = rig({ transcripts: ['Open Paint.', 'stop'], instant: c, stopCalls });
+    await r.speak(1);
+    expect(stopCalls).not.toHaveBeenCalled();
+    await r.speak(1);
+    await tick(); await tick();
+    expect(stopCalls).toHaveBeenCalledTimes(1);
+    expect(r.lines.filter(l => /Instant command failed|passing it to the agent/.test(l))).toEqual([]);
+    expect(r.lines.some(l => /^Stopped \(heard "stop"\)\.$/.test(l))).toBe(true);
+    expect(r.agent.sent).toEqual([]);
+    expect(r.agent.aborted).toBe(1);
+  });
+  it('a Stop during the wait before the second try: the command is not tried again', async () => {
+    const calls: unknown[] = [];
+    const c = { call: async () => { calls.push(1); return { ok: false, text: 'the user is using the computer (USER_ACTIVE)' }; } };
+    const r = rig({ transcripts: ['Open Paint.', 'stop'], instant: c, instantRetryMs: 40, stopCalls: () => {} });
+    await r.speak(1);
+    await r.speak(1);
+    await new Promise(res => setTimeout(res, 100));
+    expect(calls).toHaveLength(1);
+    expect(r.agent.sent).toEqual([]);
+    expect(r.lines.filter(l => /Instant command failed/.test(l))).toEqual([]);
+  });
+  it('every Stop cancels them: the pill\'s Stop, the time limit, and a "stop" with nothing running (an app being opened early is a call too)', async () => {
+    const stopCalls = vi.fn();
+    const idle = rig({ transcripts: ['stop'], stopCalls });
+    await idle.speak(1);
+    expect(stopCalls).toHaveBeenCalledTimes(1);
+    expect(idle.lines).toContain('Nothing is running.');
+    const pill = rig({ transcripts: ['draw a horse'], stopCalls });
+    await pill.speak(1);
+    pill.session.pillStop();
+    expect(stopCalls).toHaveBeenCalledTimes(2);
+    expect(pill.agent.aborted).toBe(1);
+    const slow = rig({ transcripts: ['draw a horse'], stopCalls, turnMaxMs: 20 } as never);
+    await slow.speak(1);
+    await vi.waitFor(() => expect(slow.agent.aborted).toBe(1), { timeout: 2000, interval: 5 });
+    expect(stopCalls).toHaveBeenCalledTimes(3);
   });
   it('another refusal is not retried', async () => {
     const calls: unknown[] = [];
@@ -1859,8 +1902,62 @@ describe('voice answers: short and clear only', () => {
     await h.sayAt(0.1);
     expect(h.link.answers).toEqual([[9, { choice: 0 }]]);
   });
+  // Found live 2026-12-20: "Uh sure." on [Finished / Cancel] got "I did not catch which"; the next try, "Uh finished.", worked.
+  const finished: CardInfo = { id: 11, message: 'Draw the horse, then say when you are done.', choices: ['Finished', 'Cancel'] };
+  const askFinished = async (answers: string[]) => {
+    const h = await askPaint(answers);
+    h.link.onCardEnd!(paint.id); h.link.onCard!(finished);
+    return h;
+  };
+  it('a choice card: a lone yes or no that names no option goes to the agent as the free reply ("Uh sure." on Finished / Cancel)', async () => {
+    for (const said of ['Uh sure.', 'Sure.', 'Okay.', 'Um, okay.', 'Yeah, sure.']) {
+      const h = await askFinished([said]);
+      await h.sayAt(0.1); await wait(5);
+      expect(h.link.answers, said).toEqual([[11, { reply: said }]]);
+      expect(h.lines.filter(l => /I did not catch which|Not heard clearly/.test(l)), said).toEqual([]);
+    }
+    // With three options and none of them the yes one, "yes" and "nope" are free replies too: the agent decides.
+    for (const said of ['Yes.', 'Nope.']) {
+      const h = await askPaint([said]);
+      h.link.onCardEnd!(paint.id); h.link.onCard!({ id: 12, message: 'Which colour?', choices: ['Red', 'Green', 'Blue'] });
+      await h.sayAt(0.1); await wait(5);
+      expect(h.link.answers, said).toEqual([[12, { reply: said }]]);
+    }
+  });
+  it('a choice card: a yes or a no that does pick an option still picks it, and an option by name still wins', async () => {
+    for (const [said, at] of [['Uh finished.', 0], ['No.', 1], ['Yes.', 0], ['Cancel.', 1]] as const) {
+      const h = await askFinished([said]);
+      await h.sayAt(0.1); await wait(5);
+      expect(h.link.answers, said).toEqual([[11, { choice: at }]]);
+    }
+  });
+  it('a choice card: the loudness gate stays (a quiet "sure" answers nothing), and so do fillers alone', async () => {
+    const h = await askFinished(['Uh sure.', 'Um.', 'Uh, so.', 'hmm, well']);
+    await h.sayAt(0.02); await h.sayAt(0.1); await h.sayAt(0.1); await h.sayAt(0.1); await wait(5);
+    expect(h.link.answers).toEqual([]);
+    expect(h.lines.filter(l => /I did not catch which/.test(l))).toHaveLength(1);
+  });
+  it('a card with a text box only, and a plain card: a lone "sure" is no free reply, and yes / no are Resume / End task as before', async () => {
+    const box = await askAge(['Sure.']);
+    await box.sayAt(0.1); await wait(5);
+    expect(box.link.answers).toEqual([]);
+    for (const [said, a] of [['Yes.', { resume: true }], ['No.', { end: true }]] as const) {
+      const h = hands({ transcripts: ['draw a car', said] });
+      h.session.start();
+      await h.tap(); h.mics[0].onChunk!(quiet(0.1)); await h.say();
+      h.link.onCard!({ id: 4, message: 'Sign in to GitHub, then click Resume.' });
+      await h.say(); await wait(5);
+      expect(h.link.answers, said).toEqual([[4, a]]);
+    }
+    const plain = hands({ transcripts: ['draw a car', 'Sure.'] });
+    plain.session.start();
+    await plain.tap(); plain.mics[0].onChunk!(quiet(0.1)); await plain.say();
+    plain.link.onCard!({ id: 4, message: 'Sign in to GitHub, then click Resume.' });
+    await plain.say(); await wait(5);
+    expect(plain.link.answers).toEqual([]);
+  });
   it('a choice card: quiet speech that names no option answers nothing, and neither does filler; said once what to say', async () => {
-    const h = await askPaint(['fifteen', 'she said yes to all of them in the end', 'Um, okay.']);
+    const h = await askPaint(['fifteen', 'she said yes to all of them in the end', 'Um, so.']);
     await h.sayAt(0.02); await h.sayAt(0.02, 2); await h.sayAt(0.1); await wait(5);
     expect(h.link.answers).toEqual([]);
     expect(h.lines.filter(l => /I did not catch which/.test(l))).toHaveLength(1);

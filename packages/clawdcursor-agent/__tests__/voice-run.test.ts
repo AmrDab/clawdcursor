@@ -560,6 +560,22 @@ describe('CLAWD_WAKE_TRACE', () => {
 
 describe('stop while the agent is starting', () => {
   const tick = () => new Promise(res => setTimeout(res, 30));
+  it('a stop cancels the calls still in the shared server, and each agent process is given the server\'s own address for it', async () => {
+    const r = rig({ hold: true });
+    const stopCalls = vi.fn();
+    const lease = vi.fn(() => ({ url: 'http://127.0.0.1:1/mcp/abc', end() {} }));
+    Object.assign(r.bridge, { stopCalls, lease });
+    let typed: (l: string) => void = () => {};
+    r.deps.typedInput = cb => { typed = cb; return () => {}; };
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await vi.waitFor(() => expect(r.newAgent).toHaveBeenCalledTimes(1));
+    const server = r.newAgent.mock.calls[0][3] as unknown as { lease: () => { url: string } };
+    expect(server.lease().url).toBe('http://127.0.0.1:1/mcp/abc');
+    typed('stop');
+    await tick();
+    expect(stopCalls).toHaveBeenCalledTimes(1);
+    r.quit(); await done; r.cleanup();
+  });
   it('a "stop" typed while the agent is still starting cancels the request: it is never sent, and the warm-up is left alone', async () => {
     let up!: () => void;
     const r = rig({ hold: true, warm: () => new Promise(res => { up = () => res({ ok: true }); }) });

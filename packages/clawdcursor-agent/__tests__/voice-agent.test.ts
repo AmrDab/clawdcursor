@@ -234,6 +234,86 @@ describe('Claude Code as one long-running process', () => {
   });
 });
 
+/** The shared server's addresses, as bridge.ts gives them: one per agent process, and which were ended. */
+function leases() {
+  const given: string[] = [], ended: string[] = [];
+  const order: string[] = [];
+  return { given, ended, order, server: { url: 'http://127.0.0.1:5555/mcp', token: 'tok', runId: 'voice-9',
+    lease: () => { const url = `http://127.0.0.1:5555/mcp/${given.length + 1}`; given.push(url); return { url, end: () => { ended.push(url); order.push(`end ${url.slice(-1)}`); } }; } } };
+}
+
+describe('each agent process has its own address on the shared server, ended with the process', () => {
+  const made: ReturnType<typeof fakeChild>[] = [];
+  const spawn = vi.fn((..._a: unknown[]) => { const f = fakeChild(); made.push(f); return f.child as never; });
+  afterEach(() => { made.length = 0; spawn.mockClear(); vi.mocked(killTree).mockReset(); vi.useRealTimers(); });
+  const claude = (l: ReturnType<typeof leases>, now?: () => number) => new ClaudeVoiceAgent({ cli: { ...status('claude'), exe: '/bin/claude' }, node: 'node', coreEntry: '/c/cli.js', spawn: spawn as never, server: l.server, now });
+  const urlOf = (call: number) => JSON.parse(fs.readFileSync(flag((spawn.mock.calls[call] as unknown as [string, string[]])[1], '--mcp-config'), 'utf8')).mcpServers.clawdcursor.url;
+
+  it('claude: the process connects to its own address; a stop ends it before the kill, and the fresh process gets a new one', async () => {
+    const l = leases();
+    vi.mocked(killTree).mockImplementation(() => { l.order.push('kill'); });
+    const a = claude(l);
+    const p = a.send('draw a horse');
+    await tick();
+    expect(urlOf(0)).toBe('http://127.0.0.1:5555/mcp/1');
+    expect(l.ended).toEqual([]);
+    a.abort();                                   // "hey realtime", a new instruction, the pill's Stop, Escape, the time limit
+    expect((await p).stopped).toBe(true);
+    expect(l.order).toEqual(['end 1', 'kill']);  // no call of the stopped request acts from here on, also while the kill takes its time
+    expect(urlOf(1)).toBe('http://127.0.0.1:5555/mcp/2');
+    made[0].child.emit('close', 1);              // the killed process closing late does not end the new one's address
+    expect(l.ended).toEqual(['http://127.0.0.1:5555/mcp/1']);
+    a.close();                                   // a model or agent switch, and quitting
+    expect(l.ended).toEqual(['http://127.0.0.1:5555/mcp/1', 'http://127.0.0.1:5555/mcp/2']);
+  });
+  it('claude: a process that crashes or is killed from outside ends its address', async () => {
+    const l = leases();
+    const a = claude(l);
+    const p = a.send('x');
+    await tick();
+    made[0].child.emit('close', 3);
+    expect((await p).ok).toBe(false);
+    expect(l.ended).toEqual(['http://127.0.0.1:5555/mcp/1']);
+    a.close();
+    expect(l.ended).toHaveLength(1);
+  });
+  it('claude: the idle rotate ends the old conversation\'s address, and the next process has its own', async () => {
+    const l = leases();
+    let t = 1000;
+    const a = claude(l, () => t);
+    const p = a.send('x');
+    await tick();
+    made[0].child.stdout.write(resultLine('Done.'));
+    await p;
+    t += ROTATE_AFTER_MS + 1;
+    void a.send('y');                            // the late-timer path: rotates, then starts afresh
+    await tick();
+    expect(l.ended).toEqual(['http://127.0.0.1:5555/mcp/1']);
+    expect(urlOf(1)).toBe('http://127.0.0.1:5555/mcp/2');
+    a.close();
+  });
+  it('codex: one address per run; a stop ends it before the kill, a run that ends by itself ends it too', async () => {
+    const l = leases();
+    vi.mocked(killTree).mockImplementation(() => { l.order.push('kill'); });
+    const a = new CodexVoiceAgent({ cli: { ...status('codex'), exe: '/bin/codex' }, node: 'node', coreEntry: '/c/cli.js', spawn: spawn as never, server: l.server });
+    const urlArg = (call: number) => (spawn.mock.calls[call] as unknown as [string, string[]])[1].find(x => x.startsWith('mcp_servers.clawdcursor.url='));
+    const p1 = a.send('draw a horse');
+    await tick();
+    expect(urlArg(0)).toBe('mcp_servers.clawdcursor.url="http://127.0.0.1:5555/mcp/1"');
+    a.abort();
+    expect(l.order).toEqual(['end 1', 'kill']);
+    made[0].child.emit('close', 1);
+    expect((await p1).stopped).toBe(true);
+    expect(l.ended).toEqual(['http://127.0.0.1:5555/mcp/1']);
+    const p2 = a.send('open tradingview');
+    await tick();
+    expect(urlArg(1)).toBe('mcp_servers.clawdcursor.url="http://127.0.0.1:5555/mcp/2"');
+    made[1].child.emit('close', 1);              // crashed, or finished: either way the process is gone
+    await p2;
+    expect(l.ended).toEqual(['http://127.0.0.1:5555/mcp/1', 'http://127.0.0.1:5555/mcp/2']);
+  });
+});
+
 describe('codex with the shared server', () => {
   it('gets the url and reads the token from the environment, never from the command line', () => {
     const x = codexVoiceCommand({ exe: '/bin/codex', entry: { url: 'http://127.0.0.1:5555/mcp', token: 'tok' }, workDir: '/tmp/w', lastMessagePath: '/tmp/w/l.txt', task: 'x' });

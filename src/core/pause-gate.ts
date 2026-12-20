@@ -406,6 +406,17 @@ class PauseGate {
     this.settled = this.settled.filter(s => s.owner !== owner);   // nobody is left to hand them to
   }
 
+  /**
+   * The request that asked was stopped and its agent is gone (realtime, over realtime-link.ts): a card an agent asked comes
+   * down, and no answer kept for an agent is handed over. All of realtime's requests share one MCP session, so a kept answer
+   * ("End task", a choice) would otherwise reach the NEXT request's first call. A card with no owner (realtime's own) stays.
+   */
+  withdrawOwned(): void {
+    if (this.pending?.owner) this.finish(this.pending, { outcome: 'ended' });
+    this.settled = this.settled.filter(s => !s.owner);
+    this.waiting.clear();
+  }
+
   /** A keyed caller was answered "waiting": hand its outcome over on its next call. */
   markWaiting(key: string): void {
     this.waiting.add(key);

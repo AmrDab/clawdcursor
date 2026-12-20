@@ -14,7 +14,7 @@ import { checkHotkey } from './hotkey-cmd';
 import { buildMenu, CLAUDE_ALIASES, modelText, type AgentAvail, type SpeechOption } from './menu';
 import type { RealtimeConfig } from './config';
 import type { HotkeyEvent } from './hotkey';
-import { describeAnswer, isInstruction, isLoneWord, leadOpen, matchCard, matchWake, onlyFiller, seemsIncomplete, startsMedia, stripWake, whileRunning } from './gate';
+import { describeAnswer, isInstruction, isLoneWord, isYesNo, leadOpen, matchCard, matchWake, onlyFiller, seemsIncomplete, startsMedia, stripWake, whileRunning } from './gate';
 import { afterReaction, matchInstant, matchMedia, type InstantCommand } from './instant';
 import type { CardAnswer, CardInfo, Link, PillState } from './link';
 import { FIELD_NAME, isCorrection, troubleOf, type CallRec, type RunRecord } from './learn';
@@ -158,6 +158,11 @@ export interface SessionDeps {
   agent: VoiceAgent;
   /** The shared clawdcursor server for instant commands (instant.ts); unset = every request goes to the agent. */
   instant?: ToolCaller;
+  /**
+   * Cancels every call of a request still in that server (bridge.ts stopCalls): at each Stop. A call already there (an instant
+   * command or the agent's, waiting on the pill's Pause or for the person to be idle) would otherwise act after the Stop.
+   */
+  stopCalls?: () => void;
   /** Media keys (instant.ts matchMedia): run at once, even while the agent works, outside the certainty record. */
   media?: ToolCaller;
   /** The bridge's record of the steps taken (certainty.ts): reset before each request, read after it. */
@@ -795,6 +800,7 @@ export class VoiceSession {
       const limit = setTimeout(() => {
         tooLong = true;
         this.endCard();
+        this.d.stopCalls?.();
         this.d.agent.abort();
       }, this.d.turnMaxMs ?? TURN_MAX_MS);
       limit.unref?.();
@@ -945,15 +951,18 @@ export class VoiceSession {
   private async doInstant(cmd: InstantCommand, note = true): Promise<boolean> {
     if (!this.d.instant) return false;
     const started = this.clock();
+    const epoch = this.stopEpoch;
     this.d.certainty?.reset();
     let r = await runInstant(cmd, this.d.instant);
     // The person was using the mouse or keyboard (clawdcursor refuses to act on top of them): a moment later they have usually let go,
     // and a second try is far cheaper than the agent's. Not while they hold the hotkey (they are talking), and only once.
-    if (!r.ok && USER_BUSY.test(r.text) && !this.closed) {
+    if (!r.ok && USER_BUSY.test(r.text) && !this.closed && this.stopEpoch === epoch) {
       await new Promise<void>(res => { const t = setTimeout(res, this.d.instantRetryMs ?? INSTANT_RETRY_MS); t.unref?.(); });
-      if (!this.closed && !this.recording && !this.armed) r = await runInstant(cmd, this.d.instant);
+      if (!this.closed && !this.recording && !this.armed && this.stopEpoch === epoch) r = await runInstant(cmd, this.d.instant);
     }
     if (this.closed) return true;
+    // A Stop came meanwhile: the command was cancelled with it (stopCalls), and is not tried again or reported as a failure.
+    if (this.stopEpoch !== epoch && !r.ok) return false;
     if (r.ok) { if (note) this.noteInstant(cmd.done); this.d.out(`Done in ${seconds(this.clock() - started)} (instant${this.sure() ? `, ${this.sure()}` : ''}): ${r.text}`); this.thread?.add('instant', r.text); this.lastDoneAt = this.clock(); return true; }
     const why = lastLine(r.text);
     this.d.out(`Instant command failed (${why}); passing it to the agent.`);
@@ -987,6 +996,7 @@ export class VoiceSession {
     this.queue = [];
     if (this.joining) { clearTimeout(this.joining.timer); this.joining = null; }
     this.endCard();
+    this.d.stopCalls?.();   // also with nothing running: an app being opened early (openEarly) is a call too
     if (this.working()) { this.aborting = true; this.d.agent.abort(); }
     this.d.out(had ? message : 'Nothing is running.');
   }
@@ -1329,7 +1339,8 @@ export class VoiceSession {
    *     card has a text box or options and it was `spoken` (at the microphone, or after a tap or the wake phrase): it is
    *     shown in the card's box and sent CARD_GRACE_MS after the person stops talking, with what they add meanwhile. Words
    *     that stop mid-sentence ("okay, let's say um") are never sent as they are: they wait for the rest. Fillers alone
-   *     answer nothing, and neither does quieter speech.
+   *     answer nothing, and neither does quieter speech. On a card with options, a lone yes or no that picks none of them
+   *     ("sure", "okay") is such a free answer too: the agent reads it.
    */
   private answerCard(text: string, held: boolean, typed = false, spoken = false): void {
     const card = this.card!;
@@ -1346,7 +1357,10 @@ export class VoiceSession {
     // named by itself is still that option. A yes or a no then is part of the sentence, not the card's answer.
     const picked = this.cardDraft ? [whole, text].map(t => matchCard(t, card)).find(a => !!a && 'choice' in a) : matchCard(text, card);
     if (picked) { this.sendAnswer(card, picked); return; }
-    const free = (card.input || !!card.choices?.length) && spoken && !isLoneWord(text) && !onlyFiller(text);
+    // A lone yes or no that picked no option above ("Uh sure." on [Finished / Cancel]) is an answer too, for the agent to read.
+    // Not with words already waiting: there a lone word is the middle of the sentence.
+    const yesNo = !!card.choices?.length && !this.cardDraft && isYesNo(text);
+    const free = (card.input || !!card.choices?.length) && spoken && (yesNo || (!isLoneWord(text) && !onlyFiller(text)));
     if (!free) {
       // A filler in the middle of an answer ("um") means more is coming: the words so far wait a little longer.
       if (this.cardDraft) { this.armDraft(card); return; }
@@ -1390,6 +1404,7 @@ export class VoiceSession {
     const wasRunning = this.running;
     this.stopEpoch++;
     this.queue = [];
+    this.d.stopCalls?.();
     if (this.working()) { this.aborting = true; this.d.agent.abort(); }
     if (this.card) { this.endCard(); if (this.cardForced) { this.cardForced = false; this.state = 'idle'; this.closeMic(); } }
     const wakes = this.wakes();

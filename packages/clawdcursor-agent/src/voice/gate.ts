@@ -308,7 +308,8 @@ function namedChoice(t: string, choices: string[]): number {
  *   - An option is picked by its name at any length, said exactly or nearly (namedChoice).
  *   - Anything else is the card's free reply, as it was said, when the card has a text box or options and `held` is true:
  *     the hotkey held, a typed line, or hands-free speech the session takes as an answer (session.ts answerCard). The agent
- *     reads it. A plain card (Resume / End task only) takes no free reply by voice.
+ *     reads it. A plain card (Resume / End task only) takes no free reply by voice. On a card with options, a lone yes or no
+ *     that picks none of them ("sure", "okay", or "yes" where no option is the yes one) is a free reply too (isYesNo).
  * A line typed in the terminal (`typed`) may also be just "y" or "n"; said aloud, a lone letter is never an answer.
  */
 export function matchCard(text: string, card: CardInfo, held = false, typed = false): CardAnswer | null {
@@ -344,6 +345,17 @@ const ANSWER_FILLERS = new Set(['um', 'umm', 'uh', 'uhh', 'uhm', 'erm', 'er', 'e
 export function onlyFiller(text: string): boolean {
   const words = norm(text).split(' ').filter(Boolean);
   return words.every(w => ANSWER_FILLERS.has(w));
+}
+
+/**
+ * A yes or a no and nothing else, fillers aside: "Sure.", "Uh, sure.", "okay", "yeah yeah", "nope". On a card with options
+ * that names none of them it is still an answer: it goes to the agent as the card's free reply, and the agent reads it
+ * (found live 2026-12-20: "Uh sure." on [Finished / Cancel] was refused). A filler alone ("um", "uh, so") is not one.
+ */
+const YES_NO = new Set(['yes', 'yeah', 'yep', 'yup', 'sure', 'okay', 'ok', 'no', 'nope']);
+export function isYesNo(text: string): boolean {
+  const words = norm(text).split(' ').filter(w => w && (YES_NO.has(w) || !ANSWER_FILLERS.has(w)));
+  return words.length > 0 && words.length <= MAX_ANSWER_WORDS && words.every(w => YES_NO.has(w));
 }
 
 /** Wording for the line printed when a card is answered. */

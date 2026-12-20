@@ -92,12 +92,32 @@ export const STOPPED_TEXT =
   'stopped by the user — they took control back, and nothing runs until they give it back. Do not retry. ' +
   'To ask for it, call pause_for_user with a message saying what you want to do next: their Resume click gives control back.';
 
-/** Sleep that ends early when the user stops clawdcursor. True when it was cut short. */
+/**
+ * A call its host cancelled (found live 2026-12-20). Realtime stopped a request and killed its agent, but the agent's batch
+ * was already here, waiting on the pill's Pause: the Resume let it go on, for a request the person had cancelled. Killing a
+ * host does not end the call it sent; the host's cancel does (MCP notifications/cancelled, and realtime's bridge sends it
+ * when the agent goes away). So a cancelled call never acts again: every act, every wait for the user and every step of a
+ * batch checks it where it checks the user's Stop. Only that call ends: no other call, session or process is touched.
+ */
+export const CANCELLED_TEXT =
+  'cancelled: this call was stopped with its request, and nothing more was sent. Do not retry.';
+
+/** Was the tool call being handled cancelled by its host? False outside a call. */
+export function callCancelled(): boolean {
+  return callBudget.getStore()?.signal?.aborted === true;
+}
+
+/** Why a wait was cut short (sleepUnlessStopped): the call was cancelled, or the user stopped clawdcursor. */
+export function stoppedText(): string {
+  return callCancelled() ? CANCELLED_TEXT : STOPPED_TEXT;
+}
+
+/** Sleep that ends early when the user stops clawdcursor, or the host cancels the call. True when it was cut short. */
 export async function sleepUnlessStopped(ms: number): Promise<boolean> {
   settle();
   const end = Date.now() + ms;
   for (;;) {
-    if (isStopped()) return true;
+    if (isStopped() || callCancelled()) return true;
     const left = end - Date.now();
     if (left <= 0) return false;
     await new Promise(r => setTimeout(r, Math.min(left, 250)));
@@ -273,9 +293,10 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
  * takeover at the start and another after an interruption included, end by waitMs from the call's start, so
  * the call returns its waiting reply before a host's 60 s limit, never acting later for a call the host gave up on.
  */
-const callBudget = new AsyncLocalStorage<{ until: number }>();
-export function withTurnBudget<R>(fn: () => R): R {
-  return callBudget.run({ until: Date.now() + turnTiming.waitMs }, fn);
+const callBudget = new AsyncLocalStorage<{ until: number; signal?: AbortSignal }>();
+/** `signal`: the host's cancel signal for this call (callCancelled above). */
+export function withTurnBudget<R>(fn: () => R, signal?: AbortSignal): R {
+  return callBudget.run({ until: Date.now() + turnTiming.waitMs, signal }, fn);
 }
 const byDeadline = (until: number) => Math.min(until, callBudget.getStore()?.until ?? Infinity);
 
@@ -522,6 +543,7 @@ const matches = (q: WindowQuery, f: Foreground) =>
 
 function stopCheck(): void {
   if (isStopped()) throw new Error(STOPPED_TEXT);
+  if (callCancelled()) throw new Error(CANCELLED_TEXT);
 }
 
 /**
@@ -674,12 +696,12 @@ const AI_HOST_REFUSAL = (n: string, kind: 'list' | 'ancestor') =>
   "If this assistant's window IS your target, focus it with window focus and retry.";
 
 /**
- * Is this error one of the guard's refusals (stopped, paused by the user, foreground changed, an AI assistant in front, held by confirm mode)? A tool that catches
+ * Is this error one of the guard's refusals (stopped, cancelled by the host, paused by the user, foreground changed, an AI assistant in front, held by confirm mode)? A tool that catches
  * errors from the input layer to try another way must let these through unchanged: the call was refused, it did not fail.
  */
 export function isGuardRefusal(err: unknown): boolean {
   const m = err instanceof Error ? err.message : String(err);
-  return m.startsWith('stopped by the user') || m.startsWith('paused by the user') || m.startsWith('the user is using the computer') || m.startsWith('foreground changed: ') || isFenceRefusal(err)
+  return m.startsWith('stopped by the user') || m.startsWith('cancelled: this call was stopped') || m.startsWith('paused by the user') || m.startsWith('the user is using the computer') || m.startsWith('foreground changed: ') || isFenceRefusal(err)
     || / is clawdcursor's own on-screen control — /.test(m)
     || m.startsWith('held: confirm mode') || m.startsWith('not confirmed: confirm mode')
     || /^the window in front is .+ — nothing was sent. Focus your target window first/.test(m);

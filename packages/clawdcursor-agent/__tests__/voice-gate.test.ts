@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { afterReaction, matchInstant, matchMedia } from '../src/voice/instant';
-import { isInstruction, isLoneWord, leadOpen, matchCard, matchWake, onlyFiller, seemsIncomplete, startsMedia, stripWake, whileRunning } from '../src/voice/gate';
+import { isInstruction, isLoneWord, isYesNo, leadOpen, matchCard, matchWake, onlyFiller, seemsIncomplete, startsMedia, stripWake, whileRunning } from '../src/voice/gate';
 import { DONE_FADE_MS, INSTANT_FADE_MS, Thread, rollMs } from '../src/voice/thread';
 import type { CardInfo } from '../src/voice/link';
 import { isStopWord } from '../src/voice/session';
@@ -116,6 +116,10 @@ describe('matchCard: options by name, near match and number; free replies', () =
   it('a plain card (Resume / End task) takes no free reply', () => {
     expect(matchCard('I am still looking for my password', { id: 3, message: 'Sign in, then click Resume.' }, true)).toBeNull();
     expect(matchCard('yes', { id: 3, message: 'Sign in, then click Resume.' }, true)).toEqual({ resume: true });
+  });
+  it('isYesNo: a yes or a no and nothing else, fillers aside; never a filler alone, an option, or a sentence', () => {
+    for (const t of ['Sure.', 'Uh sure.', 'yes', 'Yeah!', 'okay', 'Um, okay.', 'OK', 'no', 'Nope.', 'yeah yeah', 'oh, sure']) expect(isYesNo(t), t).toBe(true);
+    for (const t of ['', 'um', 'Uh.', 'uh, so', 'hmm, well', 'Finished.', 'Uh finished.', 'sure, the second one', 'yes but only the first', 'no thanks not now', 'sure sure sure sure sure']) expect(isYesNo(t), t).toBe(false);
   });
   it('onlyFiller: fillers alone or together answer nothing; a word of substance among them does', () => {
     for (const t of ['um', 'Um.', 'uh, okay', 'Okay.', 'um so', 'hmm, well', 'uh uh um']) expect(onlyFiller(t), t).toBe(true);

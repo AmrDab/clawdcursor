@@ -8,6 +8,11 @@
  *
  * Every tools/call passes through here, so each one is scored (certainty.ts) from clawdcursor's own result and gets one
  * line appended. Core's results and instructions are not changed.
+ *
+ * A stopped request's calls end here too (found live 2026-12-20: a killed agent's batch, waiting in clawdcursor on the
+ * pill's Pause, ran on at the Resume). Killing the agent does not end a call it already sent. So every call in flight is
+ * tracked with a cancel of its own, which reaches clawdcursor as the call's cancel (core ends a cancelled call at its next
+ * act). Each agent process gets its own address (lease): ending it cancels its calls and refuses any that come later.
  */
 import * as http from 'http';
 import { randomBytes, timingSafeEqual } from 'crypto';
@@ -39,10 +44,23 @@ export interface Upstream {
   onDeath?(fn: (e: Error) => void): void;
 }
 
+/**
+ * One agent process's way in: an address of its own. `end` (the process was stopped, or is gone) cancels its calls in flight,
+ * refuses every later one, and withdraws what it asked the person (link.ts requestEnd).
+ */
+export interface Lease { url: string; end(): void }
+
+/** What a call of a stopped request comes back with. */
+export const STOPPED_CALL = 'stopped: this request was stopped, and nothing more was sent. Do not retry.';
+
 export interface Bridge {
   /** http://127.0.0.1:<port>/mcp */
   url: string;
   token: string;
+  /** An address for one agent process (agent.ts takes one per process it starts). */
+  lease?(): Lease;
+  /** Realtime stopped the running request: every scored call in flight is cancelled, the instant runner's too, and what it asked the person is withdrawn. Calls made after it are not affected. */
+  stopCalls?(): void;
   /** The instant runner's way in: the same server, scored the same way. */
   caller: ToolCaller;
   /** The same server, not scored: a call that is not a step of any request (the media keys). */
@@ -135,11 +153,24 @@ export async function startBridge(upstream: Upstream, o: { token?: string; rtTok
   const token = o.token ?? randomBytes(32).toString('hex');
   const certainty = new Certainty();
 
-  /** One call to clawdcursor, scored; the result carries the certainty line. */
-  const forward = async (name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult> => {
-    const r = await upstream.callTool(name, args, signal);
-    const line = certainty.record({ tool: name, args }, textOf(r), r.isError === true);
-    return line ? { ...r, content: [...r.content, { type: 'text', text: line }] } : r;
+  /** The scored calls in flight, each with the lease it came in on (none: realtime's own instant command). */
+  const flying = new Map<AbortController, string | undefined>();
+  /** The leases that still answer. */
+  const leases = new Set<string>();
+  const cancelCalls = (which: (lease: string | undefined) => boolean): void => { for (const [c, l] of flying) if (which(l)) c.abort(); };
+
+  /** One call to clawdcursor, scored; the result carries the certainty line. `gone` cancels it; a cancelled call throws STOPPED_CALL. */
+  const forward = async (name: string, args: Record<string, unknown>, gone = new AbortController(), lease?: string): Promise<ToolResult> => {
+    if (gone.signal.aborted) throw new Error(STOPPED_CALL);
+    flying.set(gone, lease);
+    try {
+      const r = await upstream.callTool(name, args, gone.signal);
+      if (gone.signal.aborted) throw new Error(STOPPED_CALL);   // an upstream that answered all the same: the answer is nobody's
+      const line = certainty.record({ tool: name, args }, textOf(r), r.isError === true);
+      return line ? { ...r, content: [...r.content, { type: 'text', text: line }] } : r;
+    } catch (e) {
+      throw gone.signal.aborted ? new Error(STOPPED_CALL) : e;
+    } finally { flying.delete(gone); }
   };
 
   // Whatever goes wrong in one request is that request's 500: an unhandled rejection here would end realtime.
@@ -156,7 +187,12 @@ export async function startBridge(upstream: Upstream, o: { token?: string; rtTok
     if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return reply(res, 403, 'Host not allowed');
     const sent = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '';
     if (!sameToken(sent, token)) return reply(res, 401, 'Unauthorized');
-    if ((req.url ?? '').split('?')[0] !== '/mcp') return reply(res, 404, 'Not found');
+    // /mcp, or /mcp/<lease>: one agent process's own address.
+    const at = /^\/mcp(?:\/([0-9a-f]{1,64}))?$/.exec((req.url ?? '').split('?')[0]);
+    if (!at) return reply(res, 404, 'Not found');
+    const lease = at[1];
+    const ended = () => lease !== undefined && !leases.has(lease);
+    if (ended()) return reply(res, 410, STOPPED_CALL);
     if (req.method !== 'POST') { res.setHeader('allow', 'POST'); return reply(res, 405, 'POST only'); }
     let body: unknown;
     try {
@@ -167,6 +203,7 @@ export async function startBridge(upstream: Upstream, o: { token?: string; rtTok
 
     const refused = disallowedMethod(body);
     if (refused !== null) return reply(res, 400, `Method not allowed: ${refused.slice(0, 60)}`);
+    if (ended()) return reply(res, 410, STOPPED_CALL);   // ended while the body was read
 
     // Stateless: a server and transport for this one request, as the MCP SDK's own stateless example does.
     const s = new Server({ name: 'clawdcursor', version: '1' }, { capabilities: { tools: {} }, ...(upstream.instructions ? { instructions: upstream.instructions } : {}) });
@@ -176,7 +213,8 @@ export async function startBridge(upstream: Upstream, o: { token?: string; rtTok
     res.on('close', () => gone.abort());
     s.setRequestHandler(CallToolRequestSchema, async (q, extra) => {
       extra.signal?.addEventListener('abort', () => gone.abort());
-      try { return await forward(q.params.name, (q.params.arguments ?? {}) as Record<string, unknown>, gone.signal) as never; }
+      if (ended()) gone.abort();
+      try { return await forward(q.params.name, (q.params.arguments ?? {}) as Record<string, unknown>, gone, lease) as never; }
       catch (e) { return { content: [{ type: 'text', text: `${q.params.name}: ${(e as Error).message}` }], isError: true }; }
     });
     const t = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
@@ -191,11 +229,18 @@ export async function startBridge(upstream: Upstream, o: { token?: string; rtTok
   const link = o.rtToken && upstream.notify && upstream.onNotification ? createLink({ notify: upstream.notify.bind(upstream), onNotification: upstream.onNotification.bind(upstream) }, o.rtToken) : undefined;
   upstream.onRestart?.(() => link?.resend?.());   // a restarted server has no pill state
   port = (server.address() as { port: number }).port;
+  const url = `http://127.0.0.1:${port}/mcp`;
 
   return {
-    url: `http://127.0.0.1:${port}/mcp`,
+    url,
     token,
     certainty,
+    lease() {
+      const id = randomBytes(8).toString('hex');
+      leases.add(id);
+      return { url: `${url}/${id}`, end: () => { if (leases.delete(id)) { cancelCalls(l => l === id); link?.requestEnd?.(); } } };
+    },
+    stopCalls: () => { cancelCalls(() => true); link?.requestEnd?.(); },
     onDeath: fn => { deathFn = fn; },
     ...(link ? { link } : {}),
     direct: {

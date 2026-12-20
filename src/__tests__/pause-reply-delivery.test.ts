@@ -35,6 +35,7 @@ vi.mock('../surface/onboarding', () => ({
 import { createMcpServer, type McpServerLike, type McpToolResult } from '../surface/mcp-server';
 import { controlBanner } from '../core/banner';
 import { pauseGate, describeSettled } from '../core/pause-gate';
+import { bannerTarget, handleRealtimeNotification } from '../core/realtime-link';
 import { logger } from '../core/observability/logger';
 import type { ToolContext } from '../tools/registry';
 
@@ -143,6 +144,56 @@ describe('a reply nobody was waiting for reaches the agent on its next call', ()
     const owner = (pauseGate as unknown as { settled: Array<{ owner?: string }> }).settled[0].owner!;
     pauseGate.withdrawFor(owner);
     expect(text(await other())).toBe('mailto:a@b.com');
+  });
+
+  // Realtime's requests share one MCP session: what is kept for "the session's next call" would reach the NEXT request.
+  describe('a request realtime stopped (realtime/requestEnd)', () => {
+    const TOKEN = 't'.repeat(64);
+    const rt = (method: string, params: Record<string, unknown> = {}) => handleRealtimeNotification({ method: `realtime/${method}`, params: { token: TOKEN, ...params } }, TOKEN, bannerTarget);
+
+    it('the cancel reaches the server before the card\'s end: "End task" is not handed to the next request\'s first call', async () => {
+      const abort = new AbortController();
+      const call = pause({ message: 'Buy 10 shares?', choices: ['Buy', 'Cancel'], timeout: 30 }, { signal: abort.signal });
+      await flush();
+      const id = pauseGate.current()!.id;
+      abort.abort();                                  // the stopped request's call is cancelled (the bridge)...
+      await call;
+      expect(rt('answer', { id, end: true })).toBe(true);   // ...then realtime ends its card...
+      expect(rt('requestEnd')).toBe(true);            // ...and says the request is over
+      expect(pauseGate.current()).toBeNull();
+      expect(text(await other())).toBe('mailto:a@b.com');   // the next request's call: no "stop the task", no stale answer
+    });
+
+    it('the agent died with its card up: the card comes down, and a later call gets no answer from it', async () => {
+      const abort = new AbortController();
+      const call = pause({ message: 'Buy 10 shares?', choices: ['Buy', 'Cancel'], timeout: 30 }, { signal: abort.signal });
+      await flush();
+      abort.abort();
+      await call;
+      expect(pauseGate.current()).not.toBeNull();     // the host's cancel alone leaves the card (as for every host)
+      expect(rt('requestEnd')).toBe(true);
+      expect(pauseGate.current()).toBeNull();
+      expect(pauseGate.answer('choice', 'pill', undefined, 0)).toMatchObject({ ok: false });   // nothing left to approve
+      expect(text(await other())).toBe('mailto:a@b.com');
+    });
+
+    it('an answer already kept for the stopped request is dropped too; a card of realtime\'s own stays', async () => {
+      await pause({ message: 'Which account?', input: {}, timeout: 1 });
+      pauseGate.answer('reply', 'user', 'the work one');
+      rt('requestEnd');
+      expect(text(await other())).toBe('mailto:a@b.com');
+      const own = pauseGate.requestWithReply({ message: 'Send the report?' });   // no MCP session asked: realtime's own card
+      await flush();
+      rt('requestEnd');
+      expect(pauseGate.current()?.message).toBe('Send the report?');
+      pauseGate.answer('resume', 'pill');
+      expect((await own).outcome).toBe('resumed');
+    });
+
+    it('needs the token, and a target that cannot do it refuses', () => {
+      expect(handleRealtimeNotification({ method: 'realtime/requestEnd', params: { token: 'x'.repeat(64) } }, TOKEN, bannerTarget)).toBe(false);
+      expect(handleRealtimeNotification({ method: 'realtime/requestEnd', params: { token: TOKEN } }, TOKEN, { ...bannerTarget, requestEnd: undefined })).toBe(false);
+    });
   });
 
   it('logs the delivery (how, never the text) and a reply with nothing pending', async () => {

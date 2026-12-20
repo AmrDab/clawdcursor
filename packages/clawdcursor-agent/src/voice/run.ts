@@ -60,7 +60,7 @@ export interface VoiceDeps {
   wakeProbe?: ((r: Recognizer) => Promise<WakeStatus>) | false;
   /** Test hook: the single-instance lock (lock.ts). */
   claimLock?(ctx: CoreContext): Claim;
-  newAgent(which: 'claude' | 'codex', cli: CliStatus & { exe: string }, ctx: CoreContext, server: { url: string; token: string; runId: string }, model?: string): VoiceAgent;
+  newAgent(which: 'claude' | 'codex', cli: CliStatus & { exe: string }, ctx: CoreContext, server: { url: string; token: string; runId: string; lease?: Bridge['lease'] }, model?: string): VoiceAgent;
   /** Resolves when the person quits (Ctrl+C). */
   untilQuit(shutdown: () => void): Promise<void>;
   /** A stop (pill, `clawdcursor stop`) is the person ending realtime: call `onStop` once. Returns the function that stops watching. */
@@ -229,7 +229,7 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   // ones, never the one running.
   let wanted: { agent: 'claude' | 'codex'; cli: CliStatus & { exe: string }; model?: string } = { agent: picked.agent, cli: picked.cli, model };
   const startAgent = (w: typeof wanted): Promise<VoiceAgent> => serverP.then(async s => {
-    const a = d.newAgent(w.agent, w.cli, ctx, { url: s.url, token: s.token, runId }, w.model);
+    const a = d.newAgent(w.agent, w.cli, ctx, { url: s.url, token: s.token, runId, ...(s.lease ? { lease: () => s.lease!() } : {}) }, w.model);
     agent = a;
     const r = await (a.warm?.() ?? Promise.resolve({ ok: true } as { ok: boolean; note?: string }));
     if (!r.ok) throw new Error(`Could not start ${w.agent}: ${r.note ?? 'it exited'}`);
@@ -419,7 +419,7 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
     const addonVersion = (() => { try { return (JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8')) as { version?: string }).version ?? 'unknown'; } catch { return 'unknown'; } })();
     const report = () => sendReport(ctx.dataDir, { clawdcursor: ctx.coreVersion, addon: addonVersion, agent: wanted.agent, model: wanted.model, speech: speechId, wake: readRealtimeConfig(ctx.dataDir).wake !== false });
     session = new VoiceSession({ quit: () => stoppedByPerson('typed exit or quit'), learn, report, hook: native.hook, newMic: native.newMic, mics: native.mics, menu, platform: setup.platform, recognizer, agent: lazyAgent, out, saveAudio: opts.saveAudio,
-      instant, media, certainty, handoff: createHandoff(ctx.dataDir, runId), link: deferredLink(serverP.then(b => b.link)), wakeCheck, startDormant: !!wakeCheck && wakeWanted, wakeTrace: wakeTraceWriter(ctx.dataDir, process.env), resume: () => d.resume(ctx), stopInForce: () => d.stopped(ctx.dataDir), hotkeyLabel: describeHotkey(hotkey, setup.platform) });
+      instant, stopCalls: () => (server as Bridge | null)?.stopCalls?.(), media, certainty, handoff: createHandoff(ctx.dataDir, runId), link: deferredLink(serverP.then(b => b.link)), wakeCheck, startDormant: !!wakeCheck && wakeWanted, wakeTrace: wakeTraceWriter(ctx.dataDir, process.env), resume: () => d.resume(ctx), stopInForce: () => d.stopped(ctx.dataDir), hotkeyLabel: describeHotkey(hotkey, setup.platform) });
     session.start();
     const feed = process.env.CLAWD_REALTIME_TEST_FEED;
     if (feed) { const live = session; (d.watchFeed ?? watchTestFeed)(feed, line => live.feedLine(line)); }

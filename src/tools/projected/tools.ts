@@ -37,7 +37,7 @@ import { findActionButton, findInputField, type FindResult } from '../../core/se
 import { inferCapabilities } from '../../core/sense/ui-map-normalize';
 import type { UIMap, UIElement } from '../../core/sense/ui-map-types';
 import { pasteChoice, CLIPBOARD_HELD_REFUSAL, waitForPaste, writeClipboardVerified, readBackTyped, setResult, setVerdict, fieldRead, typesAsKeys, EMPTY_AFTER_TYPING, selectAllScope, type Retyped } from '../paste-guard';
-import { sleepUnlessStopped, STOPPED_TEXT, isAgentWindow } from '../../core/control';
+import { sleepUnlessStopped, stoppedText, isAgentWindow } from '../../core/control';
 import { timeWait } from '../../core/observability/steps';
 import { unguarded } from '../../platform/pointer-guard';
 import { preferControl, notSelectableReason, failReason, sameElement, inside } from '../../platform/prefer-control';
@@ -1823,7 +1823,7 @@ async function clickPath(args: Record<string, unknown>, ctx: AgentToolContext) {
     : { x: scaleCoord(Number(p.x), 1), y: scaleCoord(Number(p.y), 1) });
   const before = await readFront(ctx.platform).catch(() => null);
   for (let i = 0; i < scaled.length; i++) {
-    if (i > 0 && await timeWait(() => sleepUnlessStopped(interval))) throw new Error(`${STOPPED_TEXT} (${i} of ${scaled.length} points were clicked first)`);
+    if (i > 0 && await timeWait(() => sleepUnlessStopped(interval))) throw new Error(`${stoppedText()} (${i} of ${scaled.length} points were clicked first)`);
     try { await ctx.platform.mouseClick(scaled[i].x, scaled[i].y, { button, count }); }
     catch (e) {
       if (i === 0) throw e;
