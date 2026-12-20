@@ -1,8 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { claudeMcpConfig, claudeTaskCommand, codexTaskCommand, mcpEntry, SYSTEM_PROMPT } from '../src/runners';
-import { resolveRunner } from '../src/task';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { resolveRunner, runTask } from '../src/task';
 import type { CliStatus } from '../src/detect';
-import { claudeAuthLine, claudeAuthOf, parseClaudeAuth, parseCodexLogin } from '../src/detect';
+import { ALLOW_KEY_ENV, claudeAuthLine, claudeAuthOf, codexAuthOf, confirmKeyUse, keyUse, parseClaudeAuth, parseCodexLogin } from '../src/detect';
 import { hostSessionEnv } from '../src/hosts';
 
 const entry = mcpEntry({ node: '/usr/bin/node', coreEntry: '/opt/clawdcursor/dist/surface/cli.js', runId: '2026-11-15T07-00-43-532Z' });
@@ -177,10 +180,129 @@ describe('a key in the environment does not take the place of the sign-in', () =
   it('one line says which it runs on; nothing when that is not known', () => {
     expect(claudeAuthLine(cli('claude', { detail: 'claude.ai, max subscription', dropEnv: ['ANTHROPIC_API_KEY'] })))
       .toBe('Claude Code runs on your sign-in (claude.ai, max subscription): ANTHROPIC_API_KEY in the environment is not passed to it.');
-    expect(claudeAuthLine(cli('claude', { detail: 'api_key', keyEnv: ['ANTHROPIC_API_KEY'] })))
-      .toBe("Claude Code runs on ANTHROPIC_API_KEY from the environment (it is not signed in to a plan): requests are billed to that key's account.");
+    expect(claudeAuthLine(cli('claude', { detail: 'api_key', keyEnv: ['ANTHROPIC_API_KEY'] }))).toBeNull();   // a key is asked about (confirmKeyUse), not just said
+    expect(claudeAuthLine(cli('codex', { detail: 'Logged in using ChatGPT', dropEnv: ['CODEX_API_KEY'] }))).toBe('Codex runs on your sign-in: CODEX_API_KEY in the environment is not passed to it.');
     expect(claudeAuthLine(cli('claude', { detail: 'claude.ai, max subscription' }))).toBe('Claude Code runs on your sign-in (claude.ai, max subscription).');
     expect(claudeAuthLine(cli('claude', { signedIn: null }))).toBeNull();
     expect(claudeAuthLine(cli('codex', { detail: 'Logged in using ChatGPT' }))).toBeNull();
+  });
+});
+
+describe('an agent on an API key is asked about before anything runs', () => {
+  const gate = (o: { isTTY?: boolean; answer?: string; env?: NodeJS.ProcessEnv; other?: string } = {}) => {
+    const lines: string[] = [];
+    const asked: string[] = [];
+    return { lines, asked, io: { isTTY: o.isTTY ?? true, ask: async (q: string) => { asked.push(q); return o.answer ?? ''; }, out: (l: string) => lines.push(l), env: o.env ?? {}, other: o.other } };
+  };
+  const onEnvKey = cli('claude', { detail: 'api_key', keyEnv: ['ANTHROPIC_API_KEY'] });
+  const signIn = 'run `claude` once and sign in';
+
+  it('what counts as a key: one from the environment, or a sign-in that is itself an API key; a plan sign-in does not', () => {
+    expect(keyUse(onEnvKey)).toBe('ANTHROPIC_API_KEY from the environment');
+    expect(keyUse(cli('claude', { signedIn: null, keyEnv: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'] }))).toBe('ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN from the environment');
+    expect(keyUse(cli('codex', { keyLogin: true }))).toBe('the API key it is signed in with');
+    expect(keyUse(cli('claude', { detail: 'claude.ai, max subscription', dropEnv: ['ANTHROPIC_API_KEY'] }))).toBeNull();
+    expect(keyUse(cli('codex', { detail: 'Logged in using ChatGPT' }))).toBeNull();
+  });
+  it('on a plan: no question and no line', async () => {
+    const g = gate();
+    expect(await confirmKeyUse(cli('claude', { detail: 'claude.ai, max subscription' }), g.io)).toBe(true);
+    expect(g.lines).toEqual([]);
+    expect(g.asked).toEqual([]);
+  });
+  it('in a terminal: two choices in plain words, saying who is billed and how to sign in; "1" uses the key', async () => {
+    const g = gate({ answer: ' 1 ' });
+    expect(await confirmKeyUse(onEnvKey, g.io)).toBe(true);
+    expect(g.lines.slice(0, 3)).toEqual([
+      'Claude Code is not signed in to a plan. It would run on ANTHROPIC_API_KEY from the environment.',
+      "  1. Use the key: requests are billed to that key's account.",
+      `  2. Stop. To use your plan, ${signIn}.`,
+    ]);
+    expect(g.asked).toEqual(['Type 1 or 2, then Enter [2]: ']);
+    expect(g.lines[3]).toBe(`Using the key: requests are billed to that key's account. Set ${ALLOW_KEY_ENV}=1 to skip this question.`);
+  });
+  it('in a terminal: anything but "1" stops (Enter alone, "2", "y", "yes")', async () => {
+    for (const answer of ['', '2', 'y', 'yes', '11']) {
+      const g = gate({ answer });
+      expect(await confirmKeyUse(onEnvKey, g.io)).toBe(false);
+      expect(g.lines.at(-1)).toBe(`Stopped. Nothing was run, so nothing was billed. To use your plan, ${signIn}.`);
+    }
+  });
+  it('no terminal to ask in: it does not run, is not asked, and says both ways on', async () => {
+    const g = gate({ isTTY: false, other: 'Or use Codex.' });
+    expect(await confirmKeyUse(onEnvKey, g.io)).toBe(false);
+    expect(g.asked).toEqual([]);
+    expect(g.lines).toEqual([`Claude Code is not signed in to a plan. It would run on ANTHROPIC_API_KEY from the environment. Nothing was run, so nothing was billed. To use your plan, ${signIn}. To run on the key, set ${ALLOW_KEY_ENV}=1. Or use Codex.`]);
+  });
+  it(`${ALLOW_KEY_ENV}=1: runs with one line and no question, with or without a terminal; any other value does not count`, async () => {
+    for (const isTTY of [true, false]) {
+      const g = gate({ isTTY, env: { [ALLOW_KEY_ENV]: '1' } });
+      expect(await confirmKeyUse(onEnvKey, g.io)).toBe(true);
+      expect(g.asked).toEqual([]);
+      expect(g.lines).toEqual([`Claude Code runs on ANTHROPIC_API_KEY from the environment (${ALLOW_KEY_ENV} is set): requests are billed to that key's account.`]);
+    }
+    expect(await confirmKeyUse(onEnvKey, gate({ isTTY: false, env: { [ALLOW_KEY_ENV]: 'true' } }).io)).toBe(false);
+  });
+  it('Codex signed in with an API key is the same question, with its own sign-in step', async () => {
+    const g = gate({ answer: '2' });
+    expect(await confirmKeyUse(cli('codex', { detail: 'Logged in using an API key', keyLogin: true }), g.io)).toBe(false);
+    expect(g.lines[0]).toBe('Codex is not signed in to a plan. It would run on the API key it is signed in with.');
+    expect(g.lines[2]).toBe('  2. Stop. To use your plan, run `codex login` and sign in with your plan.');
+  });
+
+  it('Claude Code signed in with an API key and no key in the environment is on a key too', () => {
+    const own = parseClaudeAuth(JSON.stringify({ loggedIn: true, authMethod: 'api_key', apiProvider: 'firstParty' }));
+    expect(own.key).toBe(true);
+    expect(claudeAuthOf([], own, null)).toEqual({ signedIn: true, detail: 'api_key', keyLogin: true });
+    expect(parseClaudeAuth(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' })).key).toBeUndefined();
+  });
+  it('codex login status with an API key: known as a key, and no part of the key is kept', () => {
+    const r = parseCodexLogin({ code: 0, out: 'Logged in using an API key - sk-proj-abc***wxyz\n' });
+    expect(r).toEqual({ signedIn: true, detail: 'Logged in using an API key', key: true });
+    expect(JSON.stringify(r)).not.toContain('sk-');
+  });
+  it('Codex: a ChatGPT sign-in drops CODEX_API_KEY from the environment; an API-key sign-in is a key either way; signed out stays signed out', () => {
+    const plan = parseCodexLogin({ code: 0, out: 'Logged in using ChatGPT\n' });
+    const key = parseCodexLogin({ code: 0, out: 'Logged in using an API key - sk-***\n' });
+    expect(codexAuthOf([], plan)).toEqual({ signedIn: true, detail: 'Logged in using ChatGPT' });
+    expect(codexAuthOf(['CODEX_API_KEY'], plan)).toEqual({ signedIn: true, detail: 'Logged in using ChatGPT', dropEnv: ['CODEX_API_KEY'] });
+    expect(codexAuthOf([], key)).toMatchObject({ keyLogin: true });
+    expect(codexAuthOf(['CODEX_API_KEY'], key)).toMatchObject({ keyEnv: ['CODEX_API_KEY'] });
+    expect(codexAuthOf(['CODEX_API_KEY'], parseCodexLogin({ code: 1, out: 'Not logged in\n' }))).toEqual({ signedIn: false, detail: null });
+  });
+  it('the codex command drops the named variables, and leaves the environment alone otherwise', () => {
+    const o = { exe: '/bin/codex', entry, workDir: '/tmp/w', lastMessagePath: '/tmp/w/last.txt', task: 't' };
+    expect(codexTaskCommand({ ...o, dropEnv: ['CODEX_API_KEY'] }).unsetEnv).toEqual(['CODEX_API_KEY']);
+    expect(codexTaskCommand(o).unsetEnv).toBeUndefined();
+  });
+
+  describe('clawdcursor task', () => {
+    const run = async (keyGate: { isTTY: boolean; ask?: () => Promise<string>; env?: NodeJS.ProcessEnv }, status: CliStatus = { ...onEnvKey, exe: path.join(os.tmpdir(), 'no-such-claude-binary') }) => {
+      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'task-key-'));
+      const lines: string[] = [];
+      try {
+        const r = await runTask({ task: 'open notepad', with: status.id }, { coreVersion: '0', coreEntry: '/c/cli.js', node: 'node', dataDir },
+          { out: l => lines.push(l), color: false, keyGate: { env: {}, ...keyGate }, detect: { claude: async () => status, codex: async () => status } });
+        return { r, lines, files: fs.readdirSync(dataDir) };
+      } finally { fs.rmSync(dataDir, { recursive: true, force: true }); }
+    };
+    it('with no terminal it does not start: no run id, no run log, nothing spawned', async () => {
+      const { r, lines, files } = await run({ isTTY: false });
+      expect(r).toMatchObject({ exitCode: 1, runId: null, runFile: null, reason: 'not run: it would have been billed to an API key' });
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(/^Claude Code is not signed in to a plan\. It would run on ANTHROPIC_API_KEY from the environment\. Nothing was run/);
+      expect(files).toEqual([]);
+    });
+    it('in a terminal, "2" stops it the same way; Codex on an API key too', async () => {
+      expect((await run({ isTTY: true, ask: async () => '2' })).r).toMatchObject({ exitCode: 1, runId: null });
+      const codex = await run({ isTTY: false }, cli('codex', { keyLogin: true }));
+      expect(codex.r).toMatchObject({ exitCode: 1, runId: null });
+      expect(codex.files).toEqual([]);
+    });
+    it('in a terminal, "1" goes on to the run (here the binary does not exist, so the run itself fails)', async () => {
+      const { r, lines } = await run({ isTTY: true, ask: async () => '1' });
+      expect(lines.some(l => l.startsWith('Using the key'))).toBe(true);
+      expect(r.runId).not.toBeNull();
+    });
   });
 });

@@ -23,7 +23,7 @@ export function reviewCommand(which: 'claude' | 'codex', o: { exe: string; model
     };
   }
   return {
-    cmd: o.exe,
+    cmd: o.exe, ...(o.dropEnv?.length ? { unsetEnv: o.dropEnv } : {}),
     args: ['exec', ...CODEX_ISOLATION, ...(o.model ? ['--model', o.model] : []), '--cd', o.workDir, '--output-last-message', o.lastMessagePath, '-'],
     stdin: o.prompt,
   };

@@ -65,7 +65,8 @@ export function claudeTaskCommand(o: { exe: string; model?: string; mcpConfigPat
  * codex exec --json with clawdcursor as its only MCP server: none of the owner's config.toml, plugins, shell tool or
  * AGENTS.md. Codex has no system prompt flag here, so the instructions lead the prompt on stdin. `model` unset = Codex's default.
  */
-export function codexTaskCommand(o: { exe: string; model?: string; entry: McpEntry | McpHttp; workDir: string; lastMessagePath: string; task: string; systemPrompt?: string }): CliCommand {
+export function codexTaskCommand(o: { exe: string; model?: string; entry: McpEntry | McpHttp; workDir: string; lastMessagePath: string; task: string; systemPrompt?: string;
+  /** As for Claude Code (detect.ts `dropEnv`). */ dropEnv?: string[] }): CliCommand {
   const s = `mcp_servers.${SERVER_NAME}`;
   const e = o.entry;
   const server = 'url' in e
@@ -73,6 +74,7 @@ export function codexTaskCommand(o: { exe: string; model?: string; entry: McpEnt
     : ['-c', `${s}.command=${toml(e.command)}`, '-c', `${s}.args=${toml(e.args)}`, ...Object.entries(e.env).flatMap(([k, v]) => ['-c', `${s}.env.${k}=${toml(v)}`])];
   return {
     cmd: o.exe,
+    ...(o.dropEnv?.length ? { unsetEnv: o.dropEnv } : {}),
     ...('url' in e ? { env: { [BRIDGE_TOKEN_ENV]: e.token } } : {}),
     args: [
       'exec', '--json',
