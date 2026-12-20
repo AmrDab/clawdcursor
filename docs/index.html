@@ -553,7 +553,7 @@
     <p class="sub">The same tools are behind all four. clawdcursor has no model of its own: your AI app or your Claude Code or Codex sign-in brings it.</p>
     <div class="modes-grid">
       <div class="mode-card b">
-        <h3>1. MCP server <span style="font-size:0.7rem;font-weight:500;color:var(--accent2);letter-spacing:0.04em;">clawdcursor mcp</span></h3>
+        <h3>MCP server <span style="font-size:0.7rem;font-weight:500;color:var(--accent2);letter-spacing:0.04em;">clawdcursor mcp</span></h3>
         <p style="margin:8px 0 12px;color:var(--text2);font-size:0.85rem;line-height:1.5;">For an AI app that calls tools: Claude Code, Claude Desktop, Codex, Cursor and others. The app starts clawdcursor over stdio and gets six tools. No daemon, no port. Config shapes for Codex, VS Code, Zed and opencode are in the <a href="https://github.com/AmrDab/clawdcursor#install" target="_blank" rel="noopener" style="color:var(--accent2);">README</a>.</p>
         <pre style="background:rgba(0,0,0,0.4);border:1px solid var(--border);border-radius:6px;padding:10px;font-size:0.72rem;color:var(--accent2);overflow-x:auto;margin-bottom:12px;"><code>{
   "mcpServers": {
@@ -570,22 +570,22 @@
         </div>
       </div>
       <div class="mode-card a">
-        <h3>2. Skill <span style="font-size:0.7rem;font-weight:500;color:var(--text3);letter-spacing:0.04em;">SKILL.md</span></h3>
+        <h3>Skill <span style="font-size:0.7rem;font-weight:500;color:var(--accent2);letter-spacing:0.04em;">SKILL.md</span></h3>
         <p style="margin:8px 0 12px;color:var(--text2);font-size:0.85rem;line-height:1.5;">The usage guide your agent loads next to the tools. It teaches the order to work in: act by name first, then by visible label, and take a screenshot only for a target with no name and no text.</p>
         <p style="margin:0 0 12px;color:var(--text2);font-size:0.85rem;line-height:1.5;">The Claude Code plugin bundles it. With the npm install, <code style="font-size:0.85em">clawdcursor consent</code> registers it in each agent it detects (Claude Code, Codex, Cursor). To register it again:</p>
         <pre style="background:rgba(0,0,0,0.4);border:1px solid var(--border);border-radius:6px;padding:10px;font-size:0.72rem;color:var(--accent2);overflow-x:auto;"><code>clawdcursor register-skill</code></pre>
       </div>
       <div class="mode-card a">
-        <h3>3. Direct agent <span style="font-size:0.7rem;font-weight:500;color:var(--text3);letter-spacing:0.04em;">clawdcursor task</span></h3>
+        <h3>Direct agent <span style="font-size:0.7rem;font-weight:500;color:var(--accent2);letter-spacing:0.04em;">clawdcursor task</span></h3>
         <p style="margin:8px 0 12px;color:var(--text2);font-size:0.85rem;line-height:1.5;">Give it a task from a terminal. Your installed Claude Code or Codex does the task on your own sign-in, with clawdcursor as its only tool, and ends with PASS or FAIL. No API key needed.</p>
         <pre style="background:rgba(0,0,0,0.4);border:1px solid var(--border);border-radius:6px;padding:10px;font-size:0.72rem;color:var(--accent2);overflow-x:auto;margin-bottom:12px;"><code>clawdcursor task "Open a text editor and type hello"
 clawdcursor logs --run last</code></pre>
         <p style="color:var(--text2);font-size:0.85rem;line-height:1.5;">Made for testing an agent with clawdcursor alone. It comes from the optional <code style="font-size:0.85em">clawdcursor-agent</code> add-on, downloaded on first use, after asking.</p>
       </div>
       <div class="mode-card b">
-        <h3>4. Realtime <span style="font-size:0.7rem;font-weight:500;color:var(--accent2);letter-spacing:0.04em;">clawdcursor realtime</span></h3>
+        <h3>Realtime <span style="font-size:0.7rem;font-weight:500;color:var(--accent2);letter-spacing:0.04em;">clawdcursor realtime</span></h3>
         <p style="margin:8px 0 12px;color:var(--text2);font-size:0.85rem;line-height:1.5;">Talk to your computer. Tap or hold Ctrl+Win (macOS: Ctrl+Cmd, Linux: Ctrl+Super), or say "hey realtime", and say what you want done. Your own Claude Code or Codex does it through clawdcursor, and the pill on screen shows the work (Windows, macOS; on Linux its messages print in the terminal).</p>
-        <pre style="background:rgba(0,0,0,0.4);border:1px solid var(--border);border-radius:6px;padding:10px;font-size:0.72rem;color:var(--accent2);overflow-x:auto;margin-bottom:12px;"><code>clawdcursor            <span style="color:var(--text3)"># in a terminal; same as clawdcursor realtime</span></code></pre>
+        <pre style="background:rgba(0,0,0,0.4);border:1px solid var(--border);border-radius:6px;padding:10px;font-size:0.72rem;color:var(--accent2);overflow-x:auto;margin-bottom:12px;"><code>clawdcursor   <span style="color:var(--text3)"># or: clawdcursor realtime</span></code></pre>
         <p style="color:var(--text2);font-size:0.85rem;line-height:1.5;">Speech is turned into text on your computer, with a one-time download of about 488 MB. Windows, macOS on Apple silicon, Linux (X11). Same add-on. How to start: <a href="https://realtime.clawdcursor.com" style="color:var(--accent2);">realtime.clawdcursor.com</a>.</p>
       </div>
     </div>
@@ -599,7 +599,7 @@ clawdcursor logs --run last</code></pre>
       <div class="feat-card" style="min-width:0;">
         <h4>Claude Code</h4>
         <p>Install the plugin. It registers the MCP server and bundles the skill:</p>
-        <pre style="background:rgba(0,0,0,0.4);border:1px solid var(--border);border-radius:6px;padding:10px;font-size:0.72rem;color:var(--accent2);margin-top:8px;"><code>claude plugin marketplace add AmrDab/clawdcursor
+        <pre style="background:rgba(0,0,0,0.4);border:1px solid var(--border);border-radius:6px;padding:10px;font-size:0.72rem;color:var(--accent2);margin-top:8px;white-space:pre-wrap;overflow-wrap:anywhere;"><code>claude plugin marketplace add AmrDab/clawdcursor
 claude plugin install clawdcursor@clawdcursor</code></pre>
       </div>
       <div class="feat-card">
