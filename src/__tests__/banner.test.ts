@@ -12,7 +12,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
-import { controlBanner, outlineFlags, glowFlags, glowColorFlags, outlineWindowNumber } from '../core/banner';
+import { controlBanner, cutWords, outlineFlags, glowFlags, glowColorFlags, outlineWindowNumber } from '../core/banner';
 import { stopControl, __setControlDirForTests, __setForegroundReaderForTests, isHeld, releaseHold } from '../core/control';
 import { guardInputMethods, setOwnUiPids, agentWaiting } from '../platform/pointer-guard';
 import { withForegroundBurst } from '../platform/foreground-burst';
@@ -777,16 +777,52 @@ describe('the pill\'s Pause and Resume', () => {
     }
   });
 
+  it('a text over the pill\'s limit ends on a whole word and "…": never in the middle of a word, never with no sign that more followed', () => {
+    expect(cutWords('Pressing keys in Google Chrome', 60)).toBe('Pressing keys in Google Chrome');
+    const long = 'Clicking the Add to basket and continue to checkout button in Microsoft Edge';
+    const cutAt = cutWords(long, 60);
+    expect(cutAt).toBe('Clicking the Add to basket and continue to checkout button\u2026');
+    expect(Array.from(cutAt).length).toBeLessThanOrEqual(60);
+    expect(long.startsWith(cutAt.slice(0, -1))).toBe(true);
+    expect(long[cutAt.length - 1]).toBe(' ');                              // the cut is at a space of the original
+    expect(cutWords('x'.repeat(80), 60)).toBe('x'.repeat(59) + '\u2026');   // one word longer than the limit: cut inside, marked
+  });
+
+  it('the words said so far in answer to a card go to the card\'s text box (DRAFT, base64): Windows and macOS, a card with a box only', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    try {
+      for (const os of ['win32', 'darwin', 'linux']) {
+        Object.defineProperty(process, 'platform', { value: os });
+        controlBanner.__resetForTests();
+        expect(controlBanner.cardDraft('no card')).toBe(false);
+        controlBanner.showPaused({ id: 1, message: 'Which one?', since: 0, choices: ['A', 'B'] }, () => {});
+        expect(controlBanner.cardDraft('no box on this card'), os).toBe(false);
+        controlBanner.showRunning();
+        controlBanner.showPaused({ id: 2, message: 'Who to?', since: 0, input: {} }, () => {});
+        const took = controlBanner.cardDraft('Just say hi,\nhow are you? \u{1F600}');
+        const sent = spawned.at(-1)!.written.filter(l => l.startsWith('DRAFT '));
+        if (os === 'linux') { expect(took).toBe(false); expect(sent).toEqual([]); }
+        else {
+          expect(took, os).toBe(true);
+          expect(sent.map(l => Buffer.from(l.slice(6), 'base64').toString('utf8')), os).toEqual(['Just say hi, how are you? \u{1F600}']);
+        }
+        controlBanner.showRunning();
+      }
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   it.runIf(process.platform === 'win32')('text bound for the pill is cut by code point: an emoji at the limit is whole or gone, never half', () => {
     controlBanner.pin();
     controlBanner.realtimeMic('idle');
-    controlBanner.realtimeLines([{ t: 'a'.repeat(299) + '\u{1F600}tail' }]);
+    controlBanner.realtimeLines([{ t: 'a'.repeat(598) + '\u{1F600}tail' }]);
     const sent = spawned[0].written.filter(l => l.startsWith('LINES ')).at(-1)!;
-    expect(JSON.parse(sent.slice(6))[0].t).toBe('a'.repeat(299) + '\u{1F600}');
-    controlBanner.setActivity('b'.repeat(59) + '\u{1F600}tail');
+    expect(JSON.parse(sent.slice(6))[0].t).toBe('a'.repeat(598) + '\u{1F600}\u2026');
+    controlBanner.setActivity('b'.repeat(58) + '\u{1F600}tail');
     const act = spawned[0].written.filter(l => l.startsWith('ACTIVITY ')).at(-1)!;
     expect(act).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
-    expect(act).toContain('\u{1F600}');
+    expect(act).toContain('\u{1F600}\u2026');
     expect(controlBanner.realtimeMenu({ title: 'x', state: 'c'.repeat(79) + '\u{1F600}z', kind: 'ok', items: [{ id: 'a', label: 'd'.repeat(59) + '\u{1F600}z' }] })).toBe(true);
     const menu = spawned[0].written.filter(l => l.startsWith('MENU ')).at(-1)!;
     expect(menu).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
@@ -1276,12 +1312,13 @@ describe('the pill\'s thread rolls up like a teleprompter and its text is heavie
   it('a ThreadLine rolls on a timer that stops on the last row and is disposed', () => {
     expect(threadLine).toContain('Timer timer = new Timer()');
     expect(threadLine).toMatch(/RollPos\(\) >= rows\.Count - 1\) timer\.Stop\(\)/);
+    expect(ps).toContain('double hold = Math.Max(1200, 60 * rows[i].Length);');   // in class PillText, which ThreadLine rolls by
     expect(threadLine).toMatch(/protected override void Dispose\(bool disposing\) \{\s*if \(disposing\) timer\.Dispose\(\);/);
-    expect(threadLine).toContain('Math.Max(1200, 60 * rows[i].Length)');
   });
 
-  it('a dim line never rolls and keeps its ellipsis', () => {
-    expect(threadLine).toContain('if (Dim || Width <= 0)');
+  it('a dimmed line rolls like any other: no line is cut to one row and "..." (2.6.0 cut every older line)', () => {
+    expect(threadLine).not.toContain('if (Dim ||');
+    expect(threadLine).toContain('if (Width <= 0 || W(g, t) + labelW <= Width)');
     expect(threadLine).toContain('one ? f | TextFormatFlags.EndEllipsis : f');
   });
 

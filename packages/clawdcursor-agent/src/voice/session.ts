@@ -14,9 +14,9 @@ import { checkHotkey } from './hotkey-cmd';
 import { buildMenu, CLAUDE_ALIASES, modelText, type AgentAvail, type SpeechOption } from './menu';
 import type { RealtimeConfig } from './config';
 import type { HotkeyEvent } from './hotkey';
-import { describeAnswer, isInstruction, isLoneWord, leadOpen, matchCard, matchWake, seemsIncomplete, startsMedia, stripWake, whileRunning } from './gate';
+import { describeAnswer, isInstruction, isLoneWord, leadOpen, matchCard, matchWake, onlyFiller, seemsIncomplete, startsMedia, stripWake, whileRunning } from './gate';
 import { afterReaction, matchInstant, matchMedia, type InstantCommand } from './instant';
-import type { CardInfo, Link, PillState } from './link';
+import type { CardAnswer, CardInfo, Link, PillState } from './link';
 import { FIELD_NAME, isCorrection, troubleOf, type CallRec, type RunRecord } from './learn';
 import { REPORT_DETAIL, REPORT_QUESTION } from './report';
 import { Thread } from './thread';
@@ -70,12 +70,15 @@ export const EARLY_PAUSE_MS = 300;
 /** Speech that stops a running request with a new instruction must be at least this long and this loud (mean RMS of its loud chunks): more than it takes to be heard at all. */
 export const INTERRUPT_MIN_SECONDS = 0.5;
 export const INTERRUPT_RMS = 2 * SPEECH_RMS;
-/** A spoken answer to a card's text box must be as loud as that (said at the mic, not across the room) for at least this long: a one-word answer ("fifteen") is shorter than an instruction. */
+/** A spoken answer to a card must be as loud as that (said at the mic, not across the room) for at least this long: a one-word answer ("fifteen") is shorter than an instruction. */
 export const ANSWER_MIN_SECONDS = 0.2;
-/** A text box takes a hands-free answer of at most this many words: a longer one is more likely talk near the mic, and is dictated with the hotkey held. */
-export const ANSWER_MAX_WORDS = 12;
+/** A free answer to a card (its text box, or words that name none of its options) is sent this long after the person stops talking; what they say within it is added. */
+export const CARD_GRACE_MS = 1500;
+/** ...and while they speak, the card's text box shows what has been heard so far, decoded again each time this much more has been said. */
+export const CARD_PARTIAL_SECONDS = 1.5;
+/** An answer still being said or decoded holds the send back, for at most this long. */
+const CARD_SPEECH_WAIT_MS = 8000;
 const LEVEL_EVERY_MS = 100;
-const MAX_STEP_WORDS = 4;
 /** The note given to the agent about instant commands: the last few, and not longer than this. */
 const MAX_INSTANT_NOTES = 3;
 const MAX_INSTANT_CHARS = 400;
@@ -195,6 +198,8 @@ export interface SessionDeps {
   followMs?: number;
   joinMs?: number;
   incompleteMs?: number;
+  /** How long after the person stops talking a free answer to a card is sent (default CARD_GRACE_MS). */
+  cardGraceMs?: number;
   postRollMs?: number;
   armTimeoutMs?: number;
 }
@@ -234,11 +239,13 @@ export class VoiceSession {
   private pillState: PillState | null = null;
   private thread: Thread | null = null;
   private card: CardInfo | null = null;
-  private cardWakeHinted = false;
   private cardFromDormant = false;                  // the card woke it from dormant: back to dormant when it ends
   private cardForced = false;                         // hands-free was started only to hear this card's answer
   private cardWrong = false;
   private cardHinted = false;
+  private cardWaitHinted = false;
+  /** The free answer being said to the open card: shown in its text box, sent CARD_GRACE_MS after the person stops (answerCard). */
+  private cardDraft: { text: string; timer: ReturnType<typeof setTimeout> | null; since: number } | null = null;
   private resumeNeeded = false;                    // the pill's Stop is still in force: the next request gives control back first
   private resuming: Promise<boolean> | null = null;
   /** A short hands-free request held back for the rest of the sentence (see holdShort). */
@@ -287,7 +294,7 @@ export class VoiceSession {
     this.thread = new Thread(lines => link.lines(lines));
     link.onCard = c => this.cardUp(c);
     link.onCardEnd = id => this.cardDown(id);
-    link.onStep = text => { this.thread?.add('step', text.split(/\s+/).slice(0, MAX_STEP_WORDS).join(' ')); this.step = text; this.refreshMenu(); };
+    link.onStep = text => { this.thread?.add('step', text); this.step = text; this.refreshMenu(); };   // whole: a long one rolls on the pill, none of its words are cut
     link.onChoose = id => this.choose(id);
     link.onListen = () => this.listenNow();
     link.onHeld = on => { this.held = on; this.refreshMenu(); };
@@ -603,19 +610,19 @@ export class VoiceSession {
     // A stop behind a short reaction ("Perfect. Stop.") is a stop too. Not at a card: there "no, cancel" is its answer.
     const order = this.card ? text : afterReaction(text);
     if (stoppedEarly && isStopWord(order, true)) { this.showPill(); return; }   // the stop its early decode already acted on
-    // The wider stop words ("wait", "hold on") only while something runs, and never from the room at a card that woke realtime.
-    if (isStopWord(order, this.running && !(source === 'hf' && this.cardFromDormant && !woke.woke))) { this.abortAll(`Stopped (${typed ? 'typed' : 'heard'} ${quoted(text)}).`); return; }
+    // Said at the microphone, or to realtime (after the wake phrase or a tap): what a hands-free answer to a card must be.
+    const spoken = source === 'hf' && !typed && (woke.woke || this.addressed || !!said?.near);
+    // A card that came up while realtime was not listening (dormant, or with hands-free off) is answered by speech at the
+    // microphone only: talk across the room answers nothing, and stops nothing.
+    const fromRoom = source === 'hf' && !typed && !spoken && !!this.card && (this.cardFromDormant || this.cardForced);
+    // A word that is one of the card's own options ("Stop", "Cancel") picks that option: it is the answer, not a stop.
+    const option = !fromRoom && this.card?.choices?.length ? matchCard(text, this.card) : null;
+    const picks = !!option && 'choice' in option;
+    // The wider stop words ("wait", "hold on") only while something runs, and never from the room at such a card.
+    if (!picks && isStopWord(order, this.running && !fromRoom)) { this.abortAll(`Stopped (${typed ? 'typed' : 'heard'} ${quoted(text)}).`); return; }
     if (this.card) {
-      // A card that woke a dormant realtime is not an invitation to anything said in the room: a spoken hands-free answer counts
-      // only after the wake phrase ("hey realtime, yes"). Held-key and typed answers always count.
-      if (this.cardFromDormant && source === 'hf' && !typed && !woke.woke) {
-        if (!this.cardWakeHinted) { this.cardWakeHinted = true; this.d.out(this.card.input ? 'Say "hey realtime" and your answer, or type it.' : 'Say "hey realtime, yes" or tap the card.'); }
-        this.showPill();
-        return;
-      }
-      // A text box takes what is said hands-free when it was said to realtime: after the wake phrase or a tap, or at the mic
-      // (near). Quieter speech is the room, and fills nothing in.
-      this.answerCard(text, source === 'ptt', typed, source === 'hf' && !typed && (woke.woke || this.addressed || !!said?.near));
+      if (fromRoom) { this.hintUnclear(); this.showPill(); return; }
+      this.answerCard(text, source === 'ptt', typed, spoken);
       return;
     }
     // A lone filler, "okay", "and" or "yes" (the start of a sentence, or said to oneself) is never a request, follow-up or not. Keep listening, still addressed if it was.
@@ -967,6 +974,7 @@ export class VoiceSession {
     const c = this.card;
     if (!c) return;
     this.card = null;
+    this.dropDraft();
     this.d.link?.answer(c.id, { end: true });
   }
 
@@ -1168,7 +1176,29 @@ export class VoiceSession {
   private resetHf(): void { this.hf = freshUtterance(); }
 
   /** Hands-free listening: cut the audio into utterances at pauses (an energy threshold), and decode each. */
-  private hfFeed(c: Float32Array): void { this.feedUtterance(this.hf, c, () => this.endUtterance()); this.early(this.hf); }
+  private hfFeed(c: Float32Array): void { this.feedUtterance(this.hf, c, () => this.endUtterance()); this.early(this.hf); this.cardPartial(this.hf); }
+
+  /** Loud enough, for long enough, to be speech at the microphone (an answer to a card), not talk across the room. */
+  private near(h: Utterance): boolean { return h.loud >= ANSWER_MIN_SECONDS * SAMPLE_RATE && h.power / h.loud >= INTERRUPT_RMS; }
+
+  /**
+   * The answer to a card with a text box, while it is still being said: every CARD_PARTIAL_SECONDS of speech the utterance so
+   * far is decoded and shown in the box, after what was already heard. Only speech that counts as an answer (at the microphone,
+   * or after a tap or the wake phrase), one decode at a time, and not on a computer too slow for the wake word: there the box
+   * fills when the sentence ends.
+   */
+  private cardPartial(h: Utterance): void {
+    const card = this.card;
+    if (!card?.input || !h.speaking || this.earlyBusy || this.hfDecoding > 0 || this.inflight > 0 || this.wakeOff) return;
+    if (h.samples - h.shownAt < CARD_PARTIAL_SECONDS * SAMPLE_RATE) return;
+    h.shownAt = h.samples;
+    if (!this.addressed && !this.near(h)) return;
+    this.decodeEarly(joined(h, h.samples), heard => {
+      const text = stripWake(heard).text;
+      if (this.card !== card || this.state !== 'listening' || h.ended || this.hf !== h || !text || onlyFiller(text)) return;   // answered, or the whole of it is on its way
+      this.d.link?.draft?.(card.id, joinAnswer(this.cardDraft?.text, text));
+    });
+  }
 
   /** An app named at the start of a sentence may be opened before the sentence ends: instant commands are on, nothing runs or waits, and control is not stopped. */
   private canOpenEarly(): boolean { return !!this.d.instant && !this.running && !this.queue.length && !this.joining && !this.card && !this.resumeNeeded; }
@@ -1234,7 +1264,7 @@ export class VoiceSession {
     if (spoken < MIN_UTTERANCE_SECONDS * SAMPLE_RATE) return;
     h.ended = true;
     h.said.sure = h.loud >= INTERRUPT_MIN_SECONDS * SAMPLE_RATE && h.power / h.loud >= INTERRUPT_RMS;
-    h.said.near = h.loud >= ANSWER_MIN_SECONDS * SAMPLE_RATE && h.power / h.loud >= INTERRUPT_RMS;
+    h.said.near = this.near(h);
     this.hfDecoding++;
     this.showPill();
     const started = this.clock();
@@ -1250,10 +1280,12 @@ export class VoiceSession {
 
   private cardUp(c: CardInfo): void {
     if (this.closed) return;
-    this.card = c; this.cardWrong = false; this.cardHinted = false; this.cardWakeHinted = false;
+    this.dropDraft();
+    this.card = c; this.cardWrong = false; this.cardHinted = false; this.cardWaitHinted = false;
     this.d.out(`Question: ${c.message}${c.choices ? `  [${c.choices.join(' / ')}]` : ''}  (say your answer)`);
-    // Hands-free is started just for the answer (and ended after it) when it was not on.
-    if (this.state === 'idle') { this.cardForced = true; this.startListening(true); }
+    // A card is listened to at once, whatever realtime was doing, and with no wake word. Hands-free is started just for the
+    // answer (and ended after it) when it was not on; with no microphone the card is still typed into or clicked.
+    if (this.state === 'idle') { this.startListening(true); this.cardForced = (this.state as string) === 'listening'; }
     else if (this.state === 'dormant') {
       // Listening just for the answer: not a wake (nothing said after it is for realtime unasked), and dormant again after it.
       this.cardFromDormant = true;
@@ -1264,26 +1296,88 @@ export class VoiceSession {
   private cardDown(id: number): void {
     if (this.card && this.card.id !== id) return;
     this.card = null;
+    this.dropDraft();
     if (this.cardForced) { this.cardForced = false; this.state = 'idle'; this.closeMic(); }
     if (this.cardFromDormant) { this.cardFromDormant = false; if (this.state === 'listening') this.goDormant('answered', true); }
     this.armIdle();
     this.showPill();
   }
 
+  /** Said once a card: speech that was not clearly an answer said at the microphone. */
+  private hintUnclear(): void {
+    if (this.cardHinted) return;
+    this.cardHinted = true;
+    this.d.out(`Not heard clearly: say it again closer to the mic, or hold ${this.key()} to dictate.`);
+  }
+
+  private dropDraft(): void {
+    if (this.cardDraft?.timer) clearTimeout(this.cardDraft.timer);
+    this.cardDraft = null;
+  }
+
+  private sendAnswer(card: CardInfo, a: CardAnswer): void {
+    this.card = null;
+    this.dropDraft();
+    this.d.out(`Answered: ${describeAnswer(a, card)}`);
+    this.d.link?.answer(card.id, a);
+  }
+
+  /**
+   * What was said or typed to the open card.
+   *   - Held dictation and a typed line are deliberate: a yes, a no, an option, or the card's free reply, sent at once.
+   *   - Hands-free: a yes, a no, or an option by its number or name is sent at once. Anything else is a free answer when the
+   *     card has a text box or options and it was `spoken` (at the microphone, or after a tap or the wake phrase): it is
+   *     shown in the card's box and sent CARD_GRACE_MS after the person stops talking, with what they add meanwhile. Words
+   *     that stop mid-sentence ("okay, let's say um") are never sent as they are: they wait for the rest. Fillers alone
+   *     answer nothing, and neither does quieter speech.
+   */
   private answerCard(text: string, held: boolean, typed = false, spoken = false): void {
     const card = this.card!;
-    // A text box is filled in by what is dictated with the hotkey held, or said hands-free to realtime (`spoken`), as it was
-    // said. A lone filler ("um") is not an answer, nor is a hands-free one longer than ANSWER_MAX_WORDS.
-    const a = matchCard(text, card, held || (spoken && !isLoneWord(text) && text.trim().split(/\s+/).length <= ANSWER_MAX_WORDS), typed);
-    if (!a) {
-      // Anything else is only said once what to do.
-      if (card.input && !held) { if (!this.cardHinted) { this.cardHinted = true; this.d.out(`Not heard clearly: say it again closer to the mic, or hold ${this.key()} to dictate.`); } return; }
+    if (held) {
+      const a = matchCard(text, card, true, typed);
+      if (a) { this.sendAnswer(card, a); return; }
       if (!this.cardWrong) { this.cardWrong = true; this.d.out('I did not catch which: say yes, no, the number or the name.'); }
       return;
     }
-    this.card = null;
-    this.d.out(`Answered: ${describeAnswer(a, card)}`);
-    this.d.link?.answer(card.id, a);
+    // "Send it" after words that were waiting for their end sends them as they are.
+    if (this.cardDraft && SEND_NOW.test(text.trim())) { this.sendAnswer(card, { reply: this.cardDraft.text }); return; }
+    const whole = joinAnswer(this.cardDraft?.text, text);
+    // With words already waiting, the two halves may name an option together ("Draw on the ... checkerboard"); and an option
+    // named by itself is still that option. A yes or a no then is part of the sentence, not the card's answer.
+    const picked = this.cardDraft ? [whole, text].map(t => matchCard(t, card)).find(a => !!a && 'choice' in a) : matchCard(text, card);
+    if (picked) { this.sendAnswer(card, picked); return; }
+    const free = (card.input || !!card.choices?.length) && spoken && !isLoneWord(text) && !onlyFiller(text);
+    if (!free) {
+      // A filler in the middle of an answer ("um") means more is coming: the words so far wait a little longer.
+      if (this.cardDraft) { this.armDraft(card); return; }
+      // Anything else is only said once what to do.
+      if (card.input) this.hintUnclear();
+      else if (!this.cardWrong) { this.cardWrong = true; this.d.out('I did not catch which: say yes, no, the number or the name.'); }
+      return;
+    }
+    this.cardDraft = { text: whole, timer: this.cardDraft?.timer ?? null, since: this.clock() };
+    this.d.link?.draft?.(card.id, whole);
+    this.armDraft(card);
+  }
+
+  /** (Re)start the wait before the free answer is sent. Words that stop mid-sentence are not sent: they wait for the rest. */
+  private armDraft(card: CardInfo): void {
+    const d = this.cardDraft;
+    if (!d) return;
+    if (d.timer) { clearTimeout(d.timer); d.timer = null; }
+    d.since = this.clock();
+    if (seemsIncomplete(d.text)) {
+      if (!this.cardWaitHinted) { this.cardWaitHinted = true; this.d.out('(waiting for the rest of your answer: keep talking, or say "send it")'); }
+      return;
+    }
+    const fire = (): void => {
+      if (this.cardDraft !== d || this.card !== card || this.closed) return;
+      // The person is talking again (or it is being decoded): what they say is added when it arrives, so wait for it (up to a limit).
+      if ((this.hf.speaking || this.hfDecoding > 0 || this.recording || this.inflight > 0) && this.clock() - d.since < CARD_SPEECH_WAIT_MS) { d.timer = setTimeout(fire, 100); d.timer.unref?.(); return; }
+      this.sendAnswer(card, { reply: d.text });
+    };
+    d.timer = setTimeout(fire, this.d.cardGraceMs ?? CARD_GRACE_MS);
+    d.timer.unref?.();
   }
 
   /**
@@ -1524,6 +1618,7 @@ export class VoiceSession {
   shutdown(): void {
     if (this.closed) return;
     this.closed = true;
+    this.dropDraft();
     this.recording = false; this.armed = false; this.releasing = null;
     // Each step on its own: one that fails must not skip the rest (the server is closed after this returns).
     const safely = (fn: () => void): void => { try { fn(); } catch { /* shutting down */ } };
@@ -1554,10 +1649,12 @@ interface Utterance {
   pre: Float32Array[]; preSamples: number; chunks: Float32Array[]; samples: number; speaking: boolean; silent: number;
   /** Its loud chunks: how many samples, and their RMS summed over those samples (the mean level is power / loud). */
   loud: number; power: number;
+  /** How much of it had been said when a card's text box last showed it (cardPartial). */
+  shownAt: number;
   /** Early decodes: how many of EARLY_SECONDS are used, whether the one at a pause is, and what they did. `ended`: cut and sent to be decoded whole. */
   tries: number; paused: boolean; ended: boolean; said: Said;
 }
-const freshUtterance = (): Utterance => ({ pre: [], preSamples: 0, chunks: [], samples: 0, speaking: false, silent: 0, loud: 0, power: 0, tries: 0, paused: false, ended: false, said: {} });
+const freshUtterance = (): Utterance => ({ pre: [], preSamples: 0, chunks: [], samples: 0, speaking: false, silent: 0, loud: 0, power: 0, shownAt: 0, tries: 0, paused: false, ended: false, said: {} });
 
 /** The first `max` samples of an utterance as one array. */
 function joined(h: Utterance, max: number): Float32Array {
@@ -1621,12 +1718,23 @@ function rms(c: Float32Array): number {
 
 const seconds = (ms: number) => `${(Math.max(0, ms) / 1000).toFixed(1)} s`;
 
-/** The whole final reply on one line (newlines become spaces), cut at MAX_REPLY_CHARS: the result is usually the first sentence, not the last line. */
+/** Said after an answer that is waiting for its end: send it as it is. */
+const SEND_NOW = /^(?:send(?: it| that)?|that's it|that is it|that's all|that is all)[.!]?$/i;
+/** What was already heard of an answer, and what was said next, as one text. */
+const joinAnswer = (before: string | undefined, more: string): string => (before ? `${before} ${more}` : more);
+
+/**
+ * The whole final reply on one line (newlines become spaces): the result is usually the first sentence, not the last line.
+ * A reply over MAX_REPLY_CHARS ends on a whole word and "…": never in the middle of a word.
+ */
 export const MAX_REPLY_CHARS = 300;
 export function wholeReply(t: string): string {
   const one = t.split('\n').map(l => l.trim()).filter(Boolean).join(' ');
   if (!one) return '(no reply)';
-  return one.length > MAX_REPLY_CHARS ? `${one.slice(0, MAX_REPLY_CHARS - 1).trimEnd()}…` : one;
+  if (one.length <= MAX_REPLY_CHARS) return one;
+  const head = one.slice(0, MAX_REPLY_CHARS - 1);
+  const at = head.lastIndexOf(' ');
+  return `${(at >= MAX_REPLY_CHARS / 2 ? head.slice(0, at) : head).replace(/[\s,;:]+$/, '')}…`;
 }
 
 function lastLine(t: string): string {

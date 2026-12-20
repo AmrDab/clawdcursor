@@ -18,6 +18,8 @@ import { wavBytes } from '../src/voice/wav';
 import type { CardAnswer, CardInfo, Link, PillLine, PillState } from '../src/voice/link';
 
 const tick = () => new Promise(r => setImmediate(r));
+/** Real time: for a card's free answer, sent a moment after the person stops (the grace is 0 ms in these tests unless one sets it). */
+const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
 const seconds = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE)).fill(0.1);
 
 class FakeMic implements Mic {
@@ -40,7 +42,7 @@ class FakeAgent implements VoiceAgent {
   close() { this.closed = true; }
 }
 
-function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; media?: ToolCaller; link?: Link; wakeCheck?: Promise<boolean>; startDormant?: boolean; resume?: () => Promise<boolean>; idleMs?: number; followMs?: number; joinMs?: number; incompleteMs?: number; learn?: LearnDeps; clock?: () => number; certainty?: { reset(): void; describe(): string }; instantRetryMs?: number } = {}) {
+function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolCaller; media?: ToolCaller; link?: Link; wakeCheck?: Promise<boolean>; startDormant?: boolean; resume?: () => Promise<boolean>; idleMs?: number; followMs?: number; joinMs?: number; incompleteMs?: number; cardGraceMs?: number; learn?: LearnDeps; clock?: () => number; certainty?: { reset(): void; describe(): string }; instantRetryMs?: number } = {}) {
   const lines: string[] = [];
   const mics: FakeMic[] = [];
   const agent = new FakeAgent();
@@ -48,7 +50,7 @@ function rig(opts: { saveAudio?: string; transcripts?: string[]; instant?: ToolC
   const hook: Hook & { stopped: boolean } = { stopped: false, start() { /* the test calls onKey */ }, stop() { this.stopped = true; } };
   const recognizer = { transcribe: vi.fn(async () => heard.shift() ?? '') };
   const session = new VoiceSession({ postRollMs: 0,
-    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, wakeCheck: opts.wakeCheck, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, micRetryMs: opts.micRetryMs, turnMaxMs: opts.turnMaxMs, instantRetryMs: opts.instantRetryMs ?? 5, followMs: opts.followMs, joinMs: opts.joinMs ?? 0, incompleteMs: opts.incompleteMs ?? 0, learn: opts.learn, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
+    hook, newMic: () => { const m = new FakeMic(); mics.push(m); return m; }, recognizer, agent, instant: opts.instant, media: opts.media, link: opts.link, wakeCheck: opts.wakeCheck, startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, micRetryMs: opts.micRetryMs, turnMaxMs: opts.turnMaxMs, instantRetryMs: opts.instantRetryMs ?? 5, followMs: opts.followMs, joinMs: opts.joinMs ?? 0, incompleteMs: opts.incompleteMs ?? 0, cardGraceMs: opts.cardGraceMs ?? 0, learn: opts.learn, clock: opts.clock, certainty: opts.certainty, out: l => lines.push(l),
     saveAudio: opts.saveAudio, now: () => new Date('2026-12-15T12:00:00Z'),
   });
   /** hold, speak `s` seconds, release */
@@ -792,23 +794,24 @@ describe('the Done line carries the whole final reply', () => {
 // ── hands-free, the pill, voice answers ──
 
 class FakeLink implements Link {
-  pills: PillState[] = []; levels: number[] = []; threads: PillLine[][] = []; answers: [number, CardAnswer][] = [];
+  pills: PillState[] = []; levels: number[] = []; threads: PillLine[][] = []; answers: [number, CardAnswer][] = []; drafts: [number, string][] = [];
   onCard?: (c: CardInfo) => void; onCardEnd?: (id: number) => void; onStep?: (t: string) => void; onListen?: () => void;
   menu() { /* not under test here */ }
   pill(s: PillState) { this.pills.push(s); }
   level(v: number) { this.levels.push(v); }
   lines(l: PillLine[]) { this.threads.push(l); }
   answer(id: number, a: CardAnswer) { this.answers.push([id, a]); }
+  draft(id: number, text: string) { this.drafts.push([id, text]); }
   get thread() { return (this.threads.at(-1) ?? []).map(l => l.t); }
 }
 const loud = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE)).fill(0.1);
 const quiet = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE));
 
 type LearnDeps = NonNullable<ConstructorParameters<typeof VoiceSession>[0]['learn']>;
-function hands(opts: { learn?: LearnDeps; transcripts?: string[]; wake?: boolean; wakeCheck?: Promise<boolean>; idleMs?: number; instant?: ToolCaller; media?: ToolCaller; followMs?: number; joinMs?: number; incompleteMs?: number; startDormant?: boolean; resume?: () => Promise<boolean>; certainty?: { reset(): void; describe(): string } } = {}) {
+function hands(opts: { learn?: LearnDeps; transcripts?: string[]; wake?: boolean; wakeCheck?: Promise<boolean>; idleMs?: number; instant?: ToolCaller; media?: ToolCaller; followMs?: number; joinMs?: number; incompleteMs?: number; cardGraceMs?: number; startDormant?: boolean; resume?: () => Promise<boolean>; certainty?: { reset(): void; describe(): string } } = {}) {
   const link = new FakeLink();
   let t = 1_000_000;
-  const r = rig({ transcripts: opts.transcripts, link, wakeCheck: opts.wake === false ? undefined : opts.wakeCheck ?? Promise.resolve(true), startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, followMs: opts.followMs, joinMs: opts.joinMs, incompleteMs: opts.incompleteMs, instant: opts.instant, media: opts.media, certainty: opts.certainty, learn: opts.learn, clock: () => t });
+  const r = rig({ transcripts: opts.transcripts, link, wakeCheck: opts.wake === false ? undefined : opts.wakeCheck ?? Promise.resolve(true), startDormant: opts.startDormant, resume: opts.resume, idleMs: opts.idleMs, followMs: opts.followMs, joinMs: opts.joinMs, incompleteMs: opts.incompleteMs, cardGraceMs: opts.cardGraceMs, instant: opts.instant, media: opts.media, certainty: opts.certainty, learn: opts.learn, clock: () => t });
   const advance = (ms: number) => { t += ms; };
   /** a quick tap of the hotkey */
   const tap = async () => { r.session.onKey('down'); advance(100); r.session.onKey('up'); await tick(); };
@@ -1282,16 +1285,16 @@ describe('cards answered by voice', () => {
     await tick(); await tick();
     expect(h.link.answers).toEqual([[7, { choice: 1 }]]);
   });
-  it('something else is not an answer: said once what to say, the card stays open, nothing goes to the agent', async () => {
-    const h = hands({ transcripts: ['mumble mumble', 'maybe later'] });
+  it('speech at the mic that names no option is the card\'s free reply: the agent reads it, it is not a new request', async () => {
+    const h = hands({ transcripts: ['only if the attachment is there'] });
     h.session.start();
     await h.tap(); h.mics[0].onChunk!(quiet(0.1));
     h.link.onCard!(card);
-    await h.say(); await h.say();
-    expect(h.link.answers).toEqual([]);
+    await h.say(); await wait(5);
+    expect(h.link.answers).toEqual([[7, { reply: 'only if the attachment is there' }]]);
     expect(h.agent.sent).toEqual([]);
-    expect(h.lines.filter(l => /I did not catch which/.test(l))).toHaveLength(1);
-    expect(h.link.pills.at(-1)).not.toBe('dormant');
+    expect(h.lines).toContain('Answered: only if the attachment is there');
+    expect(h.lines.filter(l => /I did not catch which|Not heard clearly/.test(l))).toEqual([]);
   });
   it('a card while push-to-talk only: hands-free is on just for the answer, then off', async () => {
     const h = hands({ transcripts: ['the second one'] });
@@ -1317,7 +1320,7 @@ describe('cards answered by voice', () => {
 });
 
 describe('the thread under the pill', () => {
-  it('a step from clawdcursor shows in at most four words; the done line carries the result and the certainty', async () => {
+  it('a step from clawdcursor shows whole, none of its words cut; the done line carries the result and the certainty', async () => {
     const certainty = { reset() {}, describe: () => 'certainty 95%' };
     const r = hands({ transcripts: ['open paint'], certainty });
     const link = r.link;
@@ -1325,7 +1328,7 @@ describe('the thread under the pill', () => {
     r.session.onKey('down'); r.advance(1000); r.mics[0].onChunk!(loud(1)); r.session.onKey('up');
     await tick(); await tick();
     link.onStep!('Typing in Microsoft Edge right now');
-    expect(link.thread.at(-1)).toBe('Typing in Microsoft Edge');
+    expect(link.thread.at(-1)).toBe('Typing in Microsoft Edge right now');
     r.agent.settle({ ok: true, text: "Opened Paint.\nNo upgrade banner." });
     await tick(); await tick();
     expect(link.thread.at(-1)).toBe('Opened Paint. No upgrade banner. (certainty 95%)');
@@ -1532,16 +1535,15 @@ describe('a card from dormant: answered, then dormant again, nothing addressed',
     await h.say();
     expect(h.agent.sent).toEqual([]);
   });
-  it('a bare spoken "yes" does not answer a card that arrived while dormant; one hint line, once; typed and "hey realtime, yes" and a held key do', async () => {
-    const h = hands({ startDormant: true, transcripts: ['yes', 'yeah', 'hey realtime yes'] });
+  it('a card that arrives while dormant is answered by a plain "yes" at the mic, with no wake word; typed and a held key answer it too', async () => {
+    const h = hands({ startDormant: true, transcripts: ['yes'] });
     h.session.start();
     h.link.onCard!(card);
     h.mics[0].onChunk!(quiet(0.1));
-    await h.say(); await h.say();
-    expect(h.link.answers).toEqual([]);
-    expect(h.lines.filter(l => l === 'Say "hey realtime, yes" or tap the card.')).toHaveLength(1);
+    expect(h.link.pills.at(-1)).toBe('listening');   // at once: nothing to say first
     await h.say();
     expect(h.link.answers).toEqual([[5, { choice: 0 }]]);
+    expect(h.lines.filter(l => /hey realtime/.test(l))).toEqual([]);   // no hint that asks for the wake word
     const t = hands({ startDormant: true });
     t.session.start(); t.link.onCard!(card);
     t.session.typed('yes'); await tick();
@@ -1551,6 +1553,34 @@ describe('a card from dormant: answered, then dormant again, nothing addressed',
     k.session.onKey('down'); k.advance(1000); k.mics.at(-1)!.onChunk!(loud(1)); k.session.onKey('up');
     await tick(); await tick();
     expect(k.link.answers).toEqual([[5, { choice: 1 }]]);
+  });
+  it('talk across the room answers no card that arrived while dormant: not a yes, not an option, not a stop word; one hint, once', async () => {
+    const far = (h: ReturnType<typeof hands>) => async () => {   // heard (above SPEECH_RMS), not at the mic (below INTERRUPT_RMS)
+      await tick(); const m = h.mics.at(-1)!;
+      m.onChunk!(new Float32Array(Math.round(0.6 * SAMPLE_RATE)).fill(0.02)); m.onChunk!(quiet(1));
+      await tick(); await tick(); await tick();
+    };
+    const h = hands({ startDormant: true, transcripts: ['yes', 'the second one', 'hold on', 'no'] });
+    h.session.start();
+    h.link.onCard!(card);
+    h.mics[0].onChunk!(quiet(0.1));
+    const sayFar = far(h);
+    await sayFar(); await sayFar(); await sayFar();
+    expect(h.link.answers).toEqual([]);
+    expect(h.lines.filter(l => /^Not heard clearly: say it again closer to the mic/.test(l))).toHaveLength(1);
+    await h.say();                                   // the same card, said at the mic
+    expect(h.link.answers).toEqual([[5, { choice: 1 }]]);
+  });
+  it('the same holds for a card that came with hands-free off (the mic opened only for it)', async () => {
+    const h = hands({ transcripts: ['yes', 'yes'] });
+    h.session.start();
+    h.link.onCard!(card);
+    await tick(); const m = h.mics.at(-1)!;
+    m.onChunk!(new Float32Array(Math.round(0.6 * SAMPLE_RATE)).fill(0.02)); m.onChunk!(quiet(1));
+    await tick(); await tick(); await tick();
+    expect(h.link.answers).toEqual([]);
+    await h.say();
+    expect(h.link.answers).toEqual([[5, { choice: 0 }]]);
   });
   it('a card while already listening stays listening after', async () => {
     const h = hands({ transcripts: ['yes'] });
@@ -1654,48 +1684,127 @@ describe('voice answers: short and clear only', () => {
     return { ...h, sayAt };
   };
   const HINT = /^Not heard clearly: say it again closer to the mic, or hold the hotkey to dictate\.$/;
-  it('a clear spoken answer fills a text card hands-free, as it was said', async () => {
+  it('a clear spoken answer fills a text card hands-free, as it was said: shown in the box, then sent', async () => {
     const h = await askAge(['fifteen.']);
     await h.sayAt(0.1);
+    expect(h.link.drafts).toEqual([[8, 'fifteen.']]);   // in the card's box first
+    await wait(5);
     expect(h.link.answers).toEqual([[8, { reply: 'fifteen.' }]]);
     expect(h.lines).toContain('Answered: fifteen.');
     expect(h.lines.filter(l => HINT.test(l))).toEqual([]);
     expect(h.agent.sent).toHaveLength(1);   // the answer went to the card, not to the agent as a request
   });
-  it('one short word at the mic is enough (shorter than it takes to interrupt), and so is a long answer', async () => {
+  it('one short word at the mic is enough (shorter than it takes to interrupt)', async () => {
     const h = await askAge(['Ten.']);
     await h.sayAt(0.1, 0.45);   // under INTERRUPT_MIN_SECONDS: not "sure", still near
+    await wait(5);
     expect(h.link.answers).toEqual([[8, { reply: 'Ten.' }]]);
-    const long = await askAge(['call it the quarterly report for the board']);
-    await long.sayAt(0.1, 2);
-    expect(long.link.answers).toEqual([[8, { reply: 'call it the quarterly report for the board' }]]);
+  });
+  it('an answer of any length counts: the 17 words the 12-word cap threw away are the answer', async () => {
+    const said = 'Just say hi, how are you? and send it to my brother and just show me the email.';
+    expect(said.split(' ').length).toBeGreaterThan(12);
+    const h = await askAge([said]);
+    await h.sayAt(0.1, 1);
+    await wait(5);
+    expect(h.link.answers).toEqual([[8, { reply: said }]]);
+    expect(h.lines.filter(l => HINT.test(l))).toEqual([]);
   });
   it('quiet or far speech does not fill it in: one hint line, once, and the card stays open', async () => {
     const h = await askAge(['fifteen', 'she said fifteen people came', 'fifteen']);
     await h.sayAt(0.02); await h.sayAt(0.02, 3);   // heard (above SPEECH_RMS), not at the mic (below INTERRUPT_RMS)
+    await wait(5);
     expect(h.link.answers).toEqual([]);
+    expect(h.link.drafts).toEqual([]);
     expect(h.lines.filter(l => HINT.test(l))).toHaveLength(1);
     expect(h.agent.sent).toHaveLength(1);
     await h.sayAt(0.1);                            // said again, closer
+    await wait(5);
     expect(h.link.answers).toEqual([[8, { reply: 'fifteen' }]]);
   });
-  it('hands-free, a long sentence at the mic is not an answer: talk near the mic, dictated with the hotkey held instead', async () => {
-    const h = await askAge(['yeah so I was telling him the meeting moved to Thursday because the room was booked all week']);
-    await h.sayAt(0.1, 4);
+  it('words that stop mid-sentence are never sent as the answer: they wait in the box, and what is said next is added', async () => {
+    const h = await askAge(["Okay, let's say um", 'just say hi and send it to my brother.']);
+    await h.sayAt(0.1);
+    await wait(20);
+    expect(h.link.answers).toEqual([]);                                   // 2.6.0 answered "Okay, let's say um"
+    expect(h.link.drafts).toEqual([[8, "Okay, let's say um"]]);
+    expect(h.lines.filter(l => /^\(waiting for the rest of your answer/.test(l))).toHaveLength(1);
+    await h.sayAt(0.1);
+    expect(h.link.drafts.at(-1)).toEqual([8, "Okay, let's say um just say hi and send it to my brother."]);
+    await wait(5);
+    expect(h.link.answers).toEqual([[8, { reply: "Okay, let's say um just say hi and send it to my brother." }]]);
+  });
+  it('talking on within the grace adds to the answer; it is sent once, after the last of it', async () => {
+    const h = await askAge(['Send it to Dana.', 'And copy Sam.'], { cardGraceMs: 60 });
+    await h.sayAt(0.1);
+    expect(h.link.answers).toEqual([]);                                   // not yet: the grace
+    await h.sayAt(0.1);
     expect(h.link.answers).toEqual([]);
-    expect(h.lines.filter(l => HINT.test(l))).toHaveLength(1);
+    expect(h.link.drafts.map(d => d[1])).toEqual(['Send it to Dana.', 'Send it to Dana. And copy Sam.']);
+    await wait(120);
+    expect(h.link.answers).toEqual([[8, { reply: 'Send it to Dana. And copy Sam.' }]]);
+  });
+  it('the send waits while the person is still talking', async () => {
+    const h = await askAge(['Send it to Dana.', 'And copy Sam.'], { cardGraceMs: 30 });
+    await h.sayAt(0.1);
+    h.mics.at(-1)!.onChunk!(loud(0.6));              // talking again, not finished
+    await wait(90);
+    expect(h.link.answers).toEqual([]);
+    h.mics.at(-1)!.onChunk!(quiet(1));               // the pause that ends it
+    await tick(); await tick(); await tick(); await wait(90);
+    expect(h.link.answers).toEqual([[8, { reply: 'Send it to Dana. And copy Sam.' }]]);
+  });
+  it('"send it" sends words that were waiting for their end, as they are', async () => {
+    const h = await askAge(['The one I gave the keys to', 'Send it.']);
+    await h.sayAt(0.1); await wait(10);
+    expect(h.link.answers).toEqual([]);
+    await h.sayAt(0.1);
+    expect(h.link.answers).toEqual([[8, { reply: 'The one I gave the keys to' }]]);
+  });
+  it('a filler in the middle of an answer holds the send back; fillers alone answer nothing', async () => {
+    const h = await askAge(['Send it to Dana.', 'Um.', 'Uh, okay.'], { cardGraceMs: 80 });
+    await h.sayAt(0.1); await wait(50);
+    await h.sayAt(0.1); await wait(50);              // "Um." came 50 ms in: the 80 ms start again
+    expect(h.link.answers).toEqual([]);
+    await wait(80);
+    expect(h.link.answers).toEqual([[8, { reply: 'Send it to Dana.' }]]);
+    const f = await askAge(['Um.', 'Uh, okay.', 'um so']);
+    await f.sayAt(0.1); await f.sayAt(0.1); await f.sayAt(0.1); await wait(5);
+    expect(f.link.answers).toEqual([]);
+    expect(f.link.drafts).toEqual([]);
+  });
+  it('the box fills while the person speaks: what has been heard so far, every 1.5 s of speech', async () => {
+    const h = await askAge(['Just say hi', 'Just say hi, how are you? and send it', 'Just say hi, how are you? and send it to Dana.']);
+    await tick(); const m = h.mics.at(-1)!;
+    const part = () => new Float32Array(Math.round(0.5 * SAMPLE_RATE)).fill(0.1);
+    for (let i = 0; i < 3; i++) m.onChunk!(part());            // 1.5 s said
+    await tick(); await tick();
+    expect(h.link.drafts).toEqual([[8, 'Just say hi']]);
+    for (let i = 0; i < 3; i++) m.onChunk!(part());            // 3 s said
+    await tick(); await tick();
+    expect(h.link.drafts.at(-1)).toEqual([8, 'Just say hi, how are you? and send it']);
+    expect(h.link.answers).toEqual([]);                        // nothing is sent while they speak
+    m.onChunk!(quiet(1)); await tick(); await tick(); await tick(); await wait(5);
+    expect(h.link.answers).toEqual([[8, { reply: 'Just say hi, how are you? and send it to Dana.' }]]);
+  });
+  it('quiet speech is never shown in the box while it is said', async () => {
+    const h = await askAge(['she said fifteen people came']);
+    await tick(); const m = h.mics.at(-1)!;
+    m.onChunk!(new Float32Array(2 * SAMPLE_RATE).fill(0.02)); await tick(); await tick();
+    expect(h.link.drafts).toEqual([]);
+    expect(h.recognizer.transcribe).toHaveBeenCalledTimes(1);   // only the request before the card: the room is not decoded early
   });
   it('a lone filler is not an answer, however clear', async () => {
     const h = await askAge(['Um.']);
-    await h.sayAt(0.1);
+    await h.sayAt(0.1); await wait(5);
     expect(h.link.answers).toEqual([]);
   });
-  it('a text card that came while dormant still needs the wake word first; after it, quiet or not, the answer counts', async () => {
-    const h = await askAge(['fifteen', 'hey realtime, fifteen'], { startDormant: true });
-    await h.sayAt(0.1);
+  it('a text card that came while dormant listens for the answer right away, with no wake word; the room still fills nothing in', async () => {
+    const h = await askAge(['she said fifteen', 'fifteen'], { startDormant: true });
+    await h.sayAt(0.02); await wait(5);              // across the room
     expect(h.link.answers).toEqual([]);
-    expect(h.lines.filter(l => l === 'Say "hey realtime" and your answer, or type it.')).toHaveLength(1);
-    await h.sayAt(0.02);
+    expect(h.lines.filter(l => HINT.test(l))).toHaveLength(1);
+    expect(h.lines.filter(l => /hey realtime/.test(l))).toEqual([]);
+    await h.sayAt(0.1); await wait(5);               // at the mic: the answer
     expect(h.link.answers).toEqual([[8, { reply: 'fifteen' }]]);
   });
   it('typed in the terminal, a reply fills it in', async () => {
@@ -1703,14 +1812,66 @@ describe('voice answers: short and clear only', () => {
     h.session.typed('fifteen'); await tick();
     expect(h.link.answers).toEqual([[8, { reply: 'fifteen' }]]);
   });
-  it('a choice card is unchanged: clear speech that names no choice answers nothing', async () => {
-    const h = hands({ transcripts: ['fifteen', 'she said yes to all of them in the end'] });
+  const paint: CardInfo = { id: 9, message: 'Car window closed. Draw on checkerboard Paint?', choices: ['Draw on the checkerboard', 'Open a new blank canvas', 'Stop'] };
+  /** A choice card put up by a running request: what is said next is not addressed by the tap any more. */
+  const askPaint = async (answers: string[], opts: Parameters<typeof hands>[0] = {}) => {
+    const h = hands({ ...opts, transcripts: ['draw a car', ...answers] });
     h.session.start();
-    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
-    h.link.onCard!({ id: 9, message: 'Send it?', choices: ['Yes, send it', "No, don't"] });
-    await h.say(); await h.say();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1)); await h.say(); expect(h.agent.sent).toHaveLength(1);
+    h.link.onCard!(paint);
+    const sayAt = async (level: number, secs = 0.6) => {
+      await tick(); const m = h.mics.at(-1)!;
+      m.onChunk!(new Float32Array(Math.round(secs * SAMPLE_RATE)).fill(level)); m.onChunk!(quiet(1));
+      await tick(); await tick(); await tick();
+    };
+    return { ...h, sayAt };
+  };
+  it('a choice card: the option by its name (of any length), a near match, its number', async () => {
+    for (const [said, at] of [['Open a new blank canvas.', 1], ['Draw on the checker board', 0], ['a new blank canvass', 1], ['the second one', 1], ['the last one', 2], ['Draw on the checkerboard, please.', 0]] as const) {
+      const h = await askPaint([said]);
+      await h.sayAt(0.1);
+      expect(h.link.answers, said).toEqual([[9, { choice: at }]]);
+    }
+  });
+  it('a choice card: an option called Stop is picked by "stop" (the card\'s answer), and the running request is not killed', async () => {
+    const h = await askPaint(['Stop.']);
+    await h.sayAt(0.1);
+    expect(h.link.answers).toEqual([[9, { choice: 2 }]]);
+    expect(h.agent.aborted).toBe(0);
+    const none = hands({ transcripts: ['draw a car', 'stop'] });   // a card with no such option: "stop" stops, as before
+    none.session.start();
+    await none.tap(); none.mics[0].onChunk!(quiet(0.1)); await none.say();
+    none.link.onCard!({ id: 9, message: 'Send it?', choices: ['Yes, send it', "No, don't"] });
+    await none.say();
+    expect(none.link.answers).toEqual([[9, { end: true }]]);
+    expect(none.agent.aborted).toBe(1);
+  });
+  it('a choice card: clear speech that names no option goes to the agent as the free reply, not dropped', async () => {
+    const h = await askPaint(['Use the canvas that is already open in the other window.']);
+    await h.sayAt(0.1, 1); await wait(5);
+    expect(h.link.answers).toEqual([[9, { reply: 'Use the canvas that is already open in the other window.' }]]);
+    expect(h.lines.filter(l => /Not heard clearly|I did not catch which/.test(l))).toEqual([]);
+  });
+  it('a choice card: an option named after words that were waiting picks it', async () => {
+    const h = await askPaint(['I think the', 'checkerboard.']);
+    await h.sayAt(0.1); await wait(10);
+    expect(h.link.answers).toEqual([]);              // "I think the" stops mid-sentence: it waits
+    await h.sayAt(0.1);
+    expect(h.link.answers).toEqual([[9, { choice: 0 }]]);
+  });
+  it('a choice card: quiet speech that names no option answers nothing, and neither does filler; said once what to say', async () => {
+    const h = await askPaint(['fifteen', 'she said yes to all of them in the end', 'Um, okay.']);
+    await h.sayAt(0.02); await h.sayAt(0.02, 2); await h.sayAt(0.1); await wait(5);
     expect(h.link.answers).toEqual([]);
     expect(h.lines.filter(l => /I did not catch which/.test(l))).toHaveLength(1);
+  });
+  it('a plain card (Resume / End task) takes no free reply by voice: talk at the mic during a sign-in does not end the wait', async () => {
+    const h = hands({ transcripts: ['draw a car', 'I think my password is in the other notebook'] });
+    h.session.start();
+    await h.tap(); h.mics[0].onChunk!(quiet(0.1)); await h.say();
+    h.link.onCard!({ id: 4, message: 'Sign in to GitHub, then click Resume.' });
+    await h.say(); await wait(5);
+    expect(h.link.answers).toEqual([]);
   });
   it('held, a reply of any length counts', async () => {
     const h = hands({ transcripts: ['call it the quarterly report for the board'] });
@@ -1719,6 +1880,25 @@ describe('voice answers: short and clear only', () => {
     h.session.onKey('down'); h.advance(1000); h.mics.at(-1)!.onChunk!(loud(1)); h.session.onKey('up');
     await tick(); await tick();
     expect(h.link.answers).toEqual([[8, { reply: 'call it the quarterly report for the board' }]]);
+  });
+  it('held or typed, words that name no option are the free reply of a choice card too, sent at once', async () => {
+    const h = hands({ transcripts: ['use the one that is already open'] });
+    h.session.start();
+    h.link.onCard!(paint);
+    h.session.onKey('down'); h.advance(1000); h.mics.at(-1)!.onChunk!(loud(1)); h.session.onKey('up');
+    await tick(); await tick();
+    expect(h.link.answers).toEqual([[9, { reply: 'use the one that is already open' }]]);
+    const t = hands();
+    t.session.start(); t.link.onCard!(paint);
+    t.session.typed('neither, close Paint'); await tick();
+    expect(t.link.answers).toEqual([[9, { reply: 'neither, close Paint' }]]);
+  });
+  it('a card that ends (clicked, or the task stopped) drops the words that were waiting: nothing is sent to a card that is gone', async () => {
+    const h = await askAge(['Send it to Dana.'], { cardGraceMs: 40 });
+    await h.sayAt(0.1);
+    h.link.onCardEnd!(8);
+    await wait(90);
+    expect(h.link.answers).toEqual([]);
   });
   it('background speech with a yes in it does not approve', async () => {
     const h = hands({ transcripts: ['yes I think we should go to the cinema tonight'] });

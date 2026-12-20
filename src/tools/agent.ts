@@ -185,7 +185,7 @@ export function getAgentTools(): ToolDefinition[] {
             text: JSON.stringify({
               status: 'replied',
               reply: result?.reply ?? '',
-              next: 'The user typed this instead of clicking Resume ("Something else" on the prompt). It is the user speaking to you: follow it — it may answer your question, give what you asked for, or change the plan. If it still needs the user on screen, pause again with a clearer request. Read the screen again before acting.',
+              next: 'The user typed or said this on the prompt instead of clicking Resume or picking an option. It is the user speaking to you: follow it — it may answer your question, give what you asked for, or change the plan. If it still needs the user on screen, pause again with a clearer request. Read the screen again before acting.',
             }),
           };
         }
