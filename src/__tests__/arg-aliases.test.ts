@@ -30,10 +30,10 @@ vi.mock('../platform/mac-ax', async (orig) => ({ ...(await orig<typeof import('.
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createMcpServer, batchActs } from '../surface/mcp-server';
+import { createMcpServer } from '../surface/mcp-server';
 import { __setControlDirForTests } from '../core/control';
 import { getCompactTools, getTool, type ToolContext } from '../tools/registry';
-import { executeBatch, getBatchTools } from '../tools/batch';
+import { executeBatch } from '../tools/batch';
 import { withArgAliases, ARG_ALIASES } from '../tools/arg-aliases';
 import { isImagePointerCall } from '../tools/screen-guard';
 import { COMPOUND_ROUTE_INDEX } from '../tools/compact-routes';
@@ -167,39 +167,6 @@ describe('a batch step', () => {
     expect(r).toMatchObject({ allDone: true, completed: 2 });
     expect(drew(platform)).toBe(true);
     expect(platform.mouseClick).toHaveBeenCalledTimes(3);
-  });
-
-  for (const key of ['input', 'params', 'parameters'] as const) {
-    it(`a step's arguments written as \`${key}\` are its arguments`, async () => {
-      const { platform, ctx } = fake();
-      const r = await getBatchTools()[0].handler({ steps: [{ name: 'computer', [key]: { action: 'drag_path', path: PTS, space: 'screen' } }] }, ctx);
-      expect(r.isError).toBeFalsy();
-      expect(drew(platform)).toBe(true);
-    });
-  }
-
-  it('a step that names its tool `tool` runs, and the pill shows for it', async () => {
-    const { platform, ctx } = fake();
-    const steps = [{ tool: 'computer', input: { action: 'drag_path', points: PTS, space: 'screen' } }];
-    expect(batchActs(steps)).toBe(true);
-    const r = await getBatchTools()[0].handler({ steps }, ctx);
-    expect(r.isError).toBeFalsy();
-    expect(drew(platform)).toBe(true);
-    expect(r.steps).toEqual([expect.objectContaining({ tool: 'computer', action: 'drag_path', status: 'ok' })]);
-  });
-
-  it('`name` and `arguments` win over the near-miss names; a step with neither name is still refused', async () => {
-    const { platform, ctx } = fake();
-    const r = await getBatchTools()[0].handler({ steps: [
-      { name: 'computer', tool: 'no_such_tool', arguments: { action: 'drag_path', path: PTS, space: 'screen' }, input: { action: 'wait' } },
-    ] }, ctx);
-    expect(r.isError).toBeFalsy();
-    expect(drew(platform)).toBe(true);
-    const none = await getBatchTools()[0].handler({ steps: [{ arguments: { action: 'wait', seconds: 0 } }] }, ctx);
-    expect(none.text).toBe('batch: every step needs a string `name` (the tool to call).');
-    // Not an object: not arguments.
-    const text = await getBatchTools()[0].handler({ steps: [{ name: 'computer', input: 'hello' }] }, ctx);
-    expect(text.text).toMatch(/computer: "action" is required/);
   });
 });
 

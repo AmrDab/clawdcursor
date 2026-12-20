@@ -39,7 +39,7 @@ import { quoteScreenText } from '../core/untrusted-screen-content';
 import { refusalBefore, afterCall, forgetScreenIfActed, guardedCall } from '../tools/call-guards';
 import { OPAQUE_MARK } from '../tools/blind-hints';
 import { BATCH_MAX_STEPS } from '../core/stated-limits';
-import { bareStepName, stepArgs, stepName, type BatchStep } from '../tools/batch';
+import { bareStepName } from '../tools/batch';
 import { withArgAliases } from '../tools/arg-aliases';
 
 // ── Typed SDK boundary (#115) ────────────────────────────────────────────────
@@ -123,9 +123,9 @@ export function batchActs(steps: unknown): boolean {
   if (typeof steps === 'string') { try { steps = JSON.parse(steps); } catch { return false; } }
   if (!Array.isArray(steps)) return false;
   return steps.some(s => {
-    const name = stepName(s);
-    const action = stepArgs((s ?? {}) as BatchStep).action;
-    return name !== undefined && isActingCall(bareStepName(name), typeof action === 'string' ? action : undefined);
+    const step = (s ?? {}) as { name?: unknown; arguments?: { action?: unknown }; args?: { action?: unknown } };
+    const action = step.arguments?.action ?? step.args?.action;
+    return typeof step.name === 'string' && isActingCall(bareStepName(step.name), typeof action === 'string' ? action : undefined);
   });
 }
 

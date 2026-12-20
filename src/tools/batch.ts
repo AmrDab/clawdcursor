@@ -102,18 +102,8 @@ function withResultLine(text: string, isError: boolean, acting: boolean): string
   return c ? `${text}\n${renderResultLine(c)}` : text;
 }
 
-/** A step's arguments. `args` is the known alias; `input`, `params` and `parameters` are what other tool-call formats
- *  name the same object, and on a step they can mean nothing else. A step written with one ran with no arguments at all. */
-export function stepArgs(step: BatchStep): Record<string, unknown> {
-  const s = step as BatchStep & { input?: unknown; params?: unknown; parameters?: unknown };
-  const near = [s.input, s.params, s.parameters].find(v => !!v && typeof v === 'object' && !Array.isArray(v)) as Record<string, unknown> | undefined;
-  return step.arguments ?? step.args ?? near ?? {};
-}
-
-/** A step's tool name: `name`, or `tool` when there is no `name` (on a step it can mean nothing else). */
-export function stepName(step: unknown): string | undefined {
-  const s = (step ?? {}) as { name?: unknown; tool?: unknown };
-  return typeof s.name === 'string' ? s.name : typeof s.tool === 'string' ? s.tool : undefined;
+function stepArgs(step: BatchStep): Record<string, unknown> {
+  return step.arguments ?? step.args ?? {};
 }
 
 function labelFor(step: BatchStep): string {
@@ -303,11 +293,10 @@ export function getBatchTools(): ToolDefinition[] {
           return { text: 'batch: `steps` must be a non-empty array of { name, arguments, expect? }.', isError: true };
         }
         for (const s of steps) {
-          if (stepName(s) === undefined) {
+          if (!s || typeof s.name !== 'string') {
             return { text: 'batch: every step needs a string `name` (the tool to call).', isError: true };
           }
         }
-        steps = steps.map(s => typeof s.name === 'string' ? s : { ...s, name: stepName(s)! });
 
         // Once per batch: what the window in front did across all its steps (#357), by identity, never by title.
         const window = () => ctx.platform ? readFront(ctx.platform).catch(() => null) : Promise.resolve(null);
