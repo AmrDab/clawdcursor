@@ -5,7 +5,7 @@
  */
 import * as path from 'path';
 import * as readline from 'readline';
-import { claudeAuthLine, detectClaude, detectCodex, type CliStatus } from '../detect';
+import { askLine, claudeAuthLine, confirmKeyUse, detectClaude, detectCodex, keyAllowed, keyUse, type CliStatus } from '../detect';
 import { mcpEntry } from '../runners';
 import type { CoreContext } from '../task';
 import { createAgent, pickAgent, type VoiceAgent } from './agent';
@@ -74,6 +74,9 @@ export interface VoiceDeps {
   watchFeed?(file: string, onLine: (line: string) => void): () => void;
   /** Lines typed in realtime's terminal (readTyped). */
   typedInput?(onLine: (line: string) => void): (() => void) | null;
+  /** Test hooks: the answer to the question before running on an API key (detect.ts confirmKeyUse), and the environment it reads. */
+  askLine?(question: string): Promise<string>;
+  env?: NodeJS.ProcessEnv;
 }
 
 /**
@@ -157,8 +160,16 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   const [claude, codex] = await Promise.all([d.detect.claude(), d.detect.codex()]);
   const picked = pickAgent(opts.agent ?? saved.agent, claude, codex);
   if ('error' in picked) return fail(picked.error);
-  // Said once: whether Claude Code runs on the person's sign-in or on a key from the environment (a key there would otherwise be billed unnoticed).
-  const authLine = picked.agent === 'claude' ? claudeAuthLine(picked.cli) : null;
+  // An agent on an API key, not a plan, is billed per request: asked before anything runs, never billed unnoticed.
+  const usable = (c: CliStatus) => !!c.exe && c.signedIn !== false && !keyUse(c);
+  const otherCli = picked.agent === 'claude' ? codex : claude;
+  const other = usable(otherCli) ? `Or use ${otherCli.id === 'codex' ? 'Codex' : 'Claude Code'}, which is signed in: \`clawdcursor realtime --agent ${otherCli.id}\`.` : undefined;
+  if (!(await confirmKeyUse(picked.cli, { isTTY: setup.isTTY, ask: d.askLine ?? askLine, out, env: d.env, other }))) return { exitCode: 1 };
+  /** The agents the person agreed to run on a key: the pill menu offers no other one that is on a key (there is no terminal question there). */
+  const keyOk = new Set<string>(keyUse(picked.cli) ? [picked.agent] : []);
+  const mayRun = (c: CliStatus) => !keyUse(c) || keyOk.has(c.id) || keyAllowed(d.env);
+  // Said once: the sign-in it runs on, and a key in the environment that is not passed to it.
+  const authLine = claudeAuthLine(picked.cli);
   if (authLine) out(authLine);
   // The saved model belongs to the saved agent: another agent given with --agent runs on its own default.
   const model = opts.model ?? (picked.agent === saved.agent ? saved.model : undefined);
@@ -268,23 +279,30 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   // Counts "stop"s. A request still waiting for the agent to start (or for a model switch's fresh one) has no process to kill:
   // it notices the count moved when the agent is up, and is not sent.
   let aborts = 0;
+  let sending = false;
+  /** The menu chose another agent or model: a fresh conversation on it is started (and warmed), and the old one closed. */
+  const useWanted = (): void => {
+    const key = `${wanted.agent}:${wanted.model ?? ''}`;
+    if (key === current.key) return;
+    const old = current.p;
+    current = { key, p: startAgent(wanted) };
+    current.p.catch(() => undefined);   // a failed start is the reply of the request that uses it
+    void old.then(a => a.close(), () => undefined);
+  };
   const lazyAgent: VoiceAgent = {
     get followUps() { return wanted.agent === 'claude'; },
     runId,
     async send(text) {
       const abortsAtStart = aborts;
       if (!agentUp) once('server', 'Still starting clawdcursor ...');
-      const key = `${wanted.agent}:${wanted.model ?? ''}`;
-      if (key !== current.key) {   // the menu chose another model: this request starts a fresh conversation on it
-        const old = current.p;
-        current = { key, p: startAgent(wanted) };
-        void old.then(a => a.close(), () => undefined);
-      }
+      useWanted();
+      sending = true;
       try {
         const a = await current.p;
         if (aborts !== abortsAtStart) return { ok: false, text: 'stopped', stopped: true };
         return await a.send(text);
       } catch (e) { return { ok: false, text: (e as Error).message }; }
+      finally { sending = false; useWanted(); }   // a choice made on the menu during the request
     },
     abort() { aborts++; (ready as VoiceAgent | null)?.abort(); },
     close() { agent?.close(); },
@@ -349,7 +367,7 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   wakeCheck?.catch(() => undefined);
   // The pill's right-click menu: what it may change, and what it reads (menu.ts). The CLIs are asked again, in the background, now and then.
   let statuses = { claude, codex };
-  const availOf = (c: CliStatus): AgentAvail => (!c.exe ? 'missing' : c.signedIn === false ? 'signin' : 'ok');
+  const availOf = (c: CliStatus): AgentAvail => (!c.exe ? 'missing' : c.signedIn === false || !mayRun(c) ? 'signin' : 'ok');
   const wakeWanted = saved.wake !== false;
   const menu: MenuDeps = {
     agent: picked.agent, model, avail: { claude: availOf(claude), codex: availOf(codex) }, wake: wakeWanted, mic: saved.mic,
@@ -360,8 +378,9 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
     },
     switchAgent(which, m) {
       const cli = statuses[which];
-      if (!cli.exe || cli.signedIn === false) return false;
+      if (availOf(cli) !== 'ok') return false;
       wanted = { agent: which, cli: cli as CliStatus & { exe: string }, model: m };
+      if (!sending) useWanted();   // started now, not at the next request; one that is running is left alone
       return true;
     },
     save(patch) { try { writeRealtimeConfig(ctx.dataDir, { ...readRealtimeConfig(ctx.dataDir), ...patch }); } catch (e) { out(`Could not save the setting: ${(e as Error).message}`); } },

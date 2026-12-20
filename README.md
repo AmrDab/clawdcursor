@@ -535,6 +535,8 @@ clawdcursor doctor --setup                               # pick the default runn
   your own sign-in. The agent gets one MCP server, this clawdcursor (`mcp --compact`, or `--granular`), and none of its
   built-in tools, settings, plugins or skills. `--with claude|codex` picks one; by default it is the one `doctor --setup`
   chose, else the installed and signed-in CLI, Claude Code first. `--model` names a model.
+  If that CLI would run on an API key and not a plan, `task` asks first, and does not run when there is no terminal to
+  ask in (`CLAWDCURSOR_ALLOW_API_KEY=1` runs on the key without the question).
 - **API keys are optional:** `--with anthropic` (`ANTHROPIC_API_KEY`, or a key stored by `doctor --setup`) and
   `--with openai-compatible` (base URL, key and model: OpenAI, Ollama, LM Studio, OpenRouter) run a small tool-calling
   loop over the same MCP server.

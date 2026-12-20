@@ -9,7 +9,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { ANTHROPIC_DEFAULT_MODEL, runApi } from './api';
 import { RUNNERS, apiKeyOf, readConfig, type AgentConfig, type Runner } from './config';
-import { detectClaude, detectCodex, type CliStatus } from './detect';
+import { askLine, confirmKeyUse, detectClaude, detectCodex, type CliStatus, type KeyGateIo } from './detect';
 import { killTree, runCli, type CliCommand } from './hosts';
 import { actedLine, newRunId, openRunLog, sessionOfRun, sessionsDir, withoutImages } from './runlog';
 import { claudeMcpConfig, claudeTaskCommand, codexTaskCommand, displayCommand, mcpEntry } from './runners';
@@ -31,7 +31,7 @@ export interface CoreContext {
 
 export interface TaskOptions { task: string; with?: string; model?: string; granular?: boolean }
 export interface TaskResult { exitCode: number; verdict: 'PASS' | 'FAIL' | null; runId: string | null; runFile: string | null; session: string | null; finalText: string; reason?: string }
-export interface TaskIo { out?(line: string): void; color?: boolean }
+export interface TaskIo { out?(line: string): void; color?: boolean; /** Test hook: the question before a run on an API key (detect.ts confirmKeyUse). */ keyGate?: Partial<KeyGateIo>; detect?: Detect }
 
 type Detect = { claude(): Promise<CliStatus>; codex(): Promise<CliStatus> };
 const DETECT: Detect = { claude: detectClaude, codex: detectCodex };
@@ -58,8 +58,12 @@ export async function runTask(opts: TaskOptions, ctx: CoreContext, io: TaskIo = 
   const fail = (reason: string): TaskResult => { out(p.red(reason)); return { exitCode: 1, verdict: null, runId: null, runFile: null, session: null, finalText: '', reason }; };
 
   const cfg = readConfig(ctx.dataDir);
-  const picked = await resolveRunner(opts.with, cfg);
+  const picked = await resolveRunner(opts.with, cfg, io.detect);
   if ('error' in picked) return fail(picked.error);
+  // Claude Code or Codex on an API key, not a plan: asked first, never billed unnoticed (`--with anthropic` is the person's own choice of a key).
+  if (picked.cli && !(await confirmKeyUse(picked.cli, { isTTY: process.stdin.isTTY === true && process.stdout.isTTY === true, ask: askLine, out, ...io.keyGate }))) {
+    return { exitCode: 1, verdict: null, runId: null, runFile: null, session: null, finalText: '', reason: 'not run: it would have been billed to an API key' };
+  }
   const { runner } = picked;
   let model = opts.model ?? (runner === cfg.runner ? cfg.model : undefined);
   let apiKey: string | undefined;
@@ -133,7 +137,7 @@ export async function runTask(opts: TaskOptions, ctx: CoreContext, io: TaskIo = 
         fs.writeFileSync(mcpConfigPath, claudeMcpConfig(entry), { flag: 'wx', mode: 0o600 });
         command = claudeTaskCommand({ exe, model, mcpConfigPath, task: opts.task, dropEnv: picked.cli!.dropEnv });
       } else {
-        command = codexTaskCommand({ exe, model, entry, workDir, lastMessagePath, task: opts.task });
+        command = codexTaskCommand({ exe, model, entry, workDir, lastMessagePath, task: opts.task, dropEnv: picked.cli!.dropEnv });
       }
       log.write({ type: 'run', id: runId, task: opts.task, runner, model: model ?? null, command: displayCommand(command), coreVersion: ctx.coreVersion,
         surface: opts.granular ? 'granular' : 'compact' });
@@ -204,7 +208,7 @@ export function reasonOf(r: { interrupted: boolean; claimed: 'PASS' | 'FAIL' | n
   const lastLine = (t: string) => t.split('\n').map(l => l.trim()).filter(Boolean).pop()?.slice(0, 300) ?? '';
   const error = r.finalError ? lastLine(r.finalText) : lastLine(r.lastError);
   if (error) {
-    const login = /\b401\b|authenticat|unauthori[sz]ed/i.test(error)
+    const login = /\b401\b|authenticat|unauthori[sz]ed|api key|not logged in|\/login/i.test(error)
       ? r.runner === 'claude' ? ' (sign in again: run `claude`, then /login)' : r.runner === 'codex' ? ' (sign in again: `codex login`)' : ''
       : '';
     return `${r.runner} ended with an error: ${error}${login}`;

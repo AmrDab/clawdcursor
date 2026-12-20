@@ -16,7 +16,7 @@ vi.mock('fs', async importOriginal => {
 vi.mock('../src/hosts', async importOriginal => ({ ...(await importOriginal<typeof import('../src/hosts')>()), killTree: vi.fn() }));
 import { killTree } from '../src/hosts';
 import { SYSTEM_PROMPT, mcpEntry } from '../src/runners';
-import { ClaudeVoiceAgent, CodexVoiceAgent, VOICE_PROMPT, claudeVoiceCommand, codexVoiceCommand, pickAgent } from '../src/voice/agent';
+import { ClaudeVoiceAgent, CodexVoiceAgent, ROTATE_AFTER_MS, VOICE_PROMPT, claudeVoiceCommand, codexVoiceCommand, pickAgent } from '../src/voice/agent';
 import type { CliStatus } from '../src/detect';
 import { agentTrace } from '../src/voice/agent-trace';
 import { relevantLessons } from '../src/voice/learn';
@@ -98,7 +98,8 @@ describe('the agent command line', () => {
     expect(VOICE_PROMPT).toMatch(/A desktop app: element names \(accessibility invoke and set_value\), smart_click by visible label, keyboard shortcuts, window open_app\. Do not start with a screenshot/);
     // Drawing and canvas work: the one case that starts with a screenshot.
     expect(VOICE_PROMPT).toMatch(/Drawing, or placing or moving things on a canvas or board \(Paint, a whiteboard, sticky notes on a board\): one screenshot at the start/);
-    expect(VOICE_PROMPT).toMatch(/plan every stroke or move and send them in ONE batch \(up to 40 steps; drag_path takes many points\), then one screenshot_region check/);
+    expect(VOICE_PROMPT).toMatch(/plan every stroke or move and send them in ONE batch \(up to 40 steps; one drag_path draws a whole stroke through its path, an array of \{"x":n,"y":n\}\), then one screenshot_region check/);
+    expect(VOICE_PROMPT).not.toMatch(/\bpoints\b/);   // the argument is `path`: a run sent `points` and lost a turn (2026-12-20)
     expect(VOICE_PROMPT).toMatch(/In that batch pick tools and colours by name \(accessibility invoke or smart_click\): only strokes and moves use coordinates\./);
     expect(VOICE_PROMPT).toMatch(/Otherwise, a screenshot only after a name-based action has failed/);
   });
@@ -158,16 +159,18 @@ describe('Claude Code as one long-running process', () => {
     expect(msgs.map(m => m.message.content[0].text)).toEqual(['open the first email', 'now the second one']);
     a.close();
   });
-  it('abort kills the process and the next request starts a fresh one', async () => {
+  it('abort kills the process and starts a fresh one at once, so the next request does not pay for the start', async () => {
     const a = agent();
     const p1 = a.send('do a long thing');
     await tick();
     a.abort();
     expect(await p1).toEqual({ ok: false, text: 'stopped', stopped: true });
     expect(killTree).toHaveBeenCalledWith(4242);
+    expect(spawn).toHaveBeenCalledTimes(2);        // already started, before any request
+    expect(made[1].written).toEqual([]);           // waiting on stdin: no model call
     const p2 = a.send('something else');
     await tick();
-    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(spawn).toHaveBeenCalledTimes(2);        // the request used it
     made[0].child.emit('close', 1);   // the killed process closing late must not touch the new request
     made[1].child.stdout.write(resultLine('Done.'));
     expect(await p2).toEqual({ ok: true, text: 'Done.' });
@@ -331,6 +334,52 @@ describe('the conversation is rotated after 10 minutes idle', () => {
     made[1].child.stdout.write(resultLine('third'));
     expect((await p3).text).toBe('third');
     a.close();
+  });
+  it('the idle conversation is dropped on time and a fresh process is waiting, with nothing sent to it, before the next request', async () => {
+    spawn.mockClear(); made.length = 0; (killTree as ReturnType<typeof vi.fn>).mockClear();
+    vi.useFakeTimers();
+    try {
+      const a = new ClaudeVoiceAgent({ cli: { ...status('claude'), exe: '/bin/claude' }, node: 'node', coreEntry: '/c/cli.js', spawn: spawn as never });
+      const p1 = a.send('one');
+      made[0].child.stdout.write(resultLine('first'));
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await p1).text).toBe('first');
+      await vi.advanceTimersByTimeAsync(ROTATE_AFTER_MS - 1000);
+      expect(spawn).toHaveBeenCalledTimes(1);                       // still the same conversation
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(killTree).toHaveBeenCalledWith(4242);
+      expect(spawn).toHaveBeenCalledTimes(2);                       // re-warmed with no request
+      expect(made[1].written).toEqual([]);                          // an idle process on stdin: no model call, no tokens
+      const p2 = a.send('two');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(spawn).toHaveBeenCalledTimes(2);                       // the request goes to the waiting process
+      expect(made[1].written.join('')).toContain('two');
+      made[1].child.stdout.write(resultLine('second'));
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await p2).text).toBe('second');
+      a.close();
+      expect(spawn).toHaveBeenCalledTimes(2);                       // close starts nothing
+      await vi.advanceTimersByTimeAsync(ROTATE_AFTER_MS * 2);
+      expect(spawn).toHaveBeenCalledTimes(2);                       // and leaves no timer behind
+    } finally { vi.useRealTimers(); }
+  });
+  it('a request that is running is never rotated, however long it takes', async () => {
+    spawn.mockClear(); made.length = 0;
+    vi.useFakeTimers();
+    try {
+      const a = new ClaudeVoiceAgent({ cli: { ...status('claude'), exe: '/bin/claude' }, node: 'node', coreEntry: '/c/cli.js', spawn: spawn as never });
+      const p1 = a.send('one');
+      made[0].child.stdout.write(resultLine('first'));
+      await vi.advanceTimersByTimeAsync(1);
+      await p1;
+      const p2 = a.send('a long one');
+      await vi.advanceTimersByTimeAsync(ROTATE_AFTER_MS * 2);
+      expect(spawn).toHaveBeenCalledTimes(1);
+      made[0].child.stdout.write(resultLine('done'));
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await p2).text).toBe('done');
+      a.close();
+    } finally { vi.useRealTimers(); }
   });
   it('a process that was only warmed up has no conversation to drop', async () => {
     spawn.mockClear(); made.length = 0;
@@ -537,6 +586,20 @@ describe('the agent runs on the sign-in, not on a key found in the environment',
     expect(env).not.toHaveProperty('ANTHROPIC_API_KEY');
     expect(env).not.toHaveProperty('ANTHROPIC_AUTH_TOKEN');
     expect(env.MCP_TIMEOUT).toBe('60000');   // the rest of its environment is as before
+  });
+  it('Codex signed in to a plan: CODEX_API_KEY in the environment does not reach it either', async () => {
+    vi.stubEnv('CODEX_API_KEY', 'test-key');
+    const spawn = vi.fn((..._a: unknown[]) => fakeChild().child as never);
+    const envOfCodex = async (cli: Partial<CliStatus>) => {
+      spawn.mockClear();
+      const a = new CodexVoiceAgent({ cli: { ...status('codex', cli), exe: '/bin/codex' }, node: 'node', coreEntry: '/c/cli.js', spawn: spawn as never });
+      void a.send('open paint');
+      await tick();
+      a.close();
+      return (spawn.mock.calls[0] as unknown as [string, string[], { env: NodeJS.ProcessEnv }])[2].env;
+    };
+    expect(await envOfCodex({ dropEnv: ['CODEX_API_KEY'] })).not.toHaveProperty('CODEX_API_KEY');
+    expect((await envOfCodex({ keyEnv: ['CODEX_API_KEY'] })).CODEX_API_KEY).toBe('test-key');
   });
   it('not signed in: the environment is left alone, so the key still works', async () => {
     const env = await envOf({ keyEnv: ['ANTHROPIC_API_KEY'] });
