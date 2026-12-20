@@ -58,6 +58,7 @@ process.on('unhandledRejection', (reason: any) => {
 });
 
 import './quiet-warnings';   // first: before any dependency can emit DEP0040
+import { guardStdio } from './stdio-guard';
 import { Command } from 'commander';
 import { VERSION } from '../version';
 import { authHeaders } from './auth';
@@ -66,6 +67,9 @@ import { migrateFromLegacyDir } from '../paths';
 import { stopHostApp } from '../platform/native-helper';
 import { stopControl, giveControlBack } from '../core/control';
 import { foreignOverlayState } from '../core/overlay-state';
+
+// A closed stdout or stderr (the host is gone, a pipe to `head`) ends the process quietly, never as an uncaught EPIPE.
+guardStdio();
 
 migrateFromLegacyDir();
 

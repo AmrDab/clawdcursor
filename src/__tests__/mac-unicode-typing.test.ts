@@ -35,7 +35,7 @@ vi.mock('child_process', () => ({
     pb.push({ cmd, env: opts?.env });
     return {
       on: (ev: string, fn: (code: number) => void) => { if (ev === 'close') queueMicrotask(() => fn(0)); },
-      stdin: { write: () => {}, end: () => {} },
+      stdin: { on: () => {}, write: () => {}, end: () => {} },
     };
   },
 }));

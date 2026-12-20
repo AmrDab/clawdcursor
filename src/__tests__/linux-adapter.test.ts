@@ -171,7 +171,7 @@ describe('L2 — writeClipboard returns when xclip exits, not when its pipes clo
     h.spawn = (_cmd, _args, opts) => {
       spawnOpts = opts;
       proc = new EventEmitter();
-      proc.stdin = { write: vi.fn(), end: vi.fn() };
+      proc.stdin = { on: vi.fn(), write: vi.fn(), end: vi.fn() };
       proc.kill = vi.fn();
       // xclip forks: the parent exits immediately, the forked selection server
       // keeps stdout/stderr open indefinitely → 'close' never arrives.

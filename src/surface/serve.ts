@@ -21,6 +21,7 @@ import { startAgentLiveLog, type LiveLog } from './live-log';
 import { claimPidFile, releasePidFile, recordLockPort, isProcessAlive, DAEMON_LOCK } from './pidfile';
 import { spoolBeforeExit } from '../core/observability/telemetry';
 import { logger } from '../core/observability/logger';
+import { onStdioLost } from './stdio-guard';
 import { controlBanner } from '../core/banner';
 import { stopControl, resumeControl, isStopped } from '../core/control';
 import { chooseLinuxDisplay } from '../platform/x-display';
@@ -135,6 +136,14 @@ async function serveStdio(opts: ServeOptions): Promise<void> {
   // connected (live, 2026-10). The lock existed to stop orphans piling up;
   // each copy now reaps itself instead (stdin EOF + parent-PID watchdog below).
 
+  // The host can close our pipes at any moment, start-up included. One exit routine from the first line on: until the
+  // session log exists it writes the exit line itself, then the session log does. A lost stdout or stderr (EPIPE) ends the
+  // server through it, like stdin closing (stdio-guard.ts).
+  let endSessions = (reason: string): void => { logger.info('mcp.exit', { reason, pid: process.pid }); };
+  let release: (() => void | Promise<void>) | undefined;
+  const exit = exitRoutine(reason => endSessions(reason), () => release?.());
+  onStdioLost(exit);
+
   // MCP mode: stdout is protocol, logs go to stderr
   const stderrWrite = (prefix: string, args: unknown[]) =>
     process.stderr.write(`${prefix}${args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' ')}\n`);
@@ -187,7 +196,8 @@ async function serveStdio(opts: ServeOptions): Promise<void> {
   announceStart('stdio', opts.compact);
   initInBackground(ctx);
 
-  const exit = exitRoutine(reason => sessionLog.end(reason), () => ctx.cdp?.closeAgentBrowser());
+  endSessions = reason => sessionLog.end(reason);
+  release = () => ctx.cdp?.closeAgentBrowser();
   process.on('SIGINT', () => exit('SIGINT (Ctrl+C or the host stopping the server)'));
   process.on('SIGTERM', () => exit('SIGTERM (the host or a kill stopped the server)'));
 
@@ -285,6 +295,8 @@ async function serveHttp(opts: ServeOptions): Promise<void> {
   }
   let liveLog: LiveLog | null = null;
   const exit = exitRoutine(endAllSessions, async () => { releasePidFile(DAEMON_LOCK); liveLog?.stop(); await ctx.cdp?.closeAgentBrowser(); });
+  // The terminal or pipe the daemon writes to is gone: the same exit, so the lock is released and the sessions are closed.
+  onStdioLost(exit);
   const app = createUtilityServer({
     host: BIND_HOST,
     // POST /stop (and the dashboard Stop) exits like Ctrl+C: the lock is released, so `stop` never meets a stale one.
