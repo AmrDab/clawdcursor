@@ -572,7 +572,7 @@
       <div class="mode-card a">
         <h3>2. Skill <span style="font-size:0.7rem;font-weight:500;color:var(--text3);letter-spacing:0.04em;">SKILL.md</span></h3>
         <p style="margin:8px 0 12px;color:var(--text2);font-size:0.85rem;line-height:1.5;">The usage guide your agent loads next to the tools. It teaches the order to work in: act by name first, then by visible label, and take a screenshot only for a target with no name and no text.</p>
-        <p style="margin:0 0 12px;color:var(--text2);font-size:0.85rem;line-height:1.5;">The Claude Code plugin bundles it. With the npm install, <code style="font-size:0.85em">clawdcursor consent</code> registers it in each agent it detects (Claude Code, OpenClaw, Codex, Cursor). To register it again:</p>
+        <p style="margin:0 0 12px;color:var(--text2);font-size:0.85rem;line-height:1.5;">The Claude Code plugin bundles it. With the npm install, <code style="font-size:0.85em">clawdcursor consent</code> registers it in each agent it detects (Claude Code, Codex, Cursor). To register it again:</p>
         <pre style="background:rgba(0,0,0,0.4);border:1px solid var(--border);border-radius:6px;padding:10px;font-size:0.72rem;color:var(--accent2);overflow-x:auto;"><code>clawdcursor register-skill</code></pre>
       </div>
       <div class="mode-card a">
@@ -584,7 +584,7 @@ clawdcursor logs --run last</code></pre>
       </div>
       <div class="mode-card b">
         <h3>4. Realtime <span style="font-size:0.7rem;font-weight:500;color:var(--accent2);letter-spacing:0.04em;">clawdcursor realtime</span></h3>
-        <p style="margin:8px 0 12px;color:var(--text2);font-size:0.85rem;line-height:1.5;">Talk to your computer. Tap or hold Ctrl+Win (macOS: Ctrl+Cmd, Linux: Ctrl+Super), or say "hey realtime", and say what you want done. Your own Claude Code or Codex does it through clawdcursor, and the pill on screen shows the work.</p>
+        <p style="margin:8px 0 12px;color:var(--text2);font-size:0.85rem;line-height:1.5;">Talk to your computer. Tap or hold Ctrl+Win (macOS: Ctrl+Cmd, Linux: Ctrl+Super), or say "hey realtime", and say what you want done. Your own Claude Code or Codex does it through clawdcursor, and the pill on screen shows the work (Windows, macOS; on Linux its messages print in the terminal).</p>
         <pre style="background:rgba(0,0,0,0.4);border:1px solid var(--border);border-radius:6px;padding:10px;font-size:0.72rem;color:var(--accent2);overflow-x:auto;margin-bottom:12px;"><code>clawdcursor            <span style="color:var(--text3)"># in a terminal; same as clawdcursor realtime</span></code></pre>
         <p style="color:var(--text2);font-size:0.85rem;line-height:1.5;">Speech is turned into text on your computer, with a one-time download of about 488 MB. Windows, macOS on Apple silicon, Linux (X11). Same add-on. How to start: <a href="https://realtime.clawdcursor.com" style="color:var(--accent2);">realtime.clawdcursor.com</a>.</p>
       </div>
@@ -632,7 +632,7 @@ claude plugin install clawdcursor@clawdcursor</code></pre>
       </div>
     </div>
 
-    <p class="sub" style="text-align:center;max-width:640px;margin:14px auto 0;">Then run <code style="font-size:0.95em">clawdcursor consent --accept</code>. On macOS also run <code style="font-size:0.95em">clawdcursor grant</code>. To update: <code style="font-size:0.95em">npm i -g clawdcursor@latest</code> (from 2.1: <code style="font-size:0.95em">clawdcursor update</code>). The direct agent and Realtime also need Claude Code or Codex, installed and signed in.</p>
+    <p class="sub" style="text-align:center;max-width:640px;margin:14px auto 0;">Then run <code style="font-size:0.95em">clawdcursor consent --accept</code>. On macOS also run <code style="font-size:0.95em">clawdcursor grant</code>. Already installed? Run <code style="font-size:0.95em">clawdcursor update</code>. The direct agent and Realtime also need Claude Code or Codex, installed and signed in.</p>
   </section>
 
   <!-- How it works: the fastest way in first -->
