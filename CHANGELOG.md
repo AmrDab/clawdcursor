@@ -15,6 +15,13 @@ All notable changes to Clawd Cursor will be documented in this file.
   card's option of that name when it has one.
 - **Pill: no words are cut.** Every long line rolls through all its rows, older lines too, on Windows and macOS. Steps
   show whole, a text over the limit ends on a whole word, and a long answer stays until its last row has been read.
+- **A stopped request does nothing more.** When realtime stops a request (a stop word, "hey realtime", a new
+  instruction, the pill's Stop), a step its agent had already sent is cancelled with it: it does not run when you click
+  Resume, and the request's question is closed so its answer does not reach your next request. In every MCP host, a
+  tool call the host cancels no longer acts: a call waiting on Pause or on you ends at the cancel, and a batch runs no
+  further step. Other calls and sessions are not affected.
+- **Realtime: a "yes", "sure", "okay" or "no" said to a card with options** that names none of them reaches the agent
+  as your reply.
 - **Realtime and `clawdcursor task` ask before running on an API key.** If Claude Code or Codex is not signed in to a
   plan and would run on an API key, you are asked first: use the key (requests are billed to that key's account), or
   stop and sign in. With no terminal to ask in, nothing runs. Set `CLAWDCURSOR_ALLOW_API_KEY=1` to run on the key
