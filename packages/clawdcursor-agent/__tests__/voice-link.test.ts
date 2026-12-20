@@ -23,6 +23,12 @@ describe('the realtime link', () => {
       ['realtime/answer', { token: TOKEN, id: 4, resume: true }],
     ]);
   });
+  it('the words said so far in answer to a card go out as realtime/draft, with the token', () => {
+    const x = wire();
+    const link = createLink(x.w, TOKEN);
+    link.draft!(4, 'Just say hi');
+    expect(x.sent).toEqual([['realtime/draft', { token: TOKEN, id: 4, text: 'Just say hi' }]]);
+  });
   it('a card, its end and a step come in with the token; the same without it or with another is ignored', () => {
     const x = wire();
     const link = createLink(x.w, TOKEN);
