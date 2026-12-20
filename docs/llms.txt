@@ -7,7 +7,7 @@
 > runs with the user's own OS permissions. It is a tool layer: no model, no API key
 > and no agent loop of its own. It is not an AI agent, and it is not
 > responsible for the actions the model takes. Local-only (HTTP binds 127.0.0.1 with a bearer
-> token), Windows / macOS / Linux, any model with tool calling. Current version: 2.6.0.
+> token), Windows / macOS / Linux, any model with tool calling. Current version: 2.6.1.
 
 How it works: you (the agent) drive six tools and choose each step yourself. Read
 the screen blind first: the accessibility tree, then the window's text, then OCR,

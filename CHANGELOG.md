@@ -2,6 +2,34 @@
 
 All notable changes to Clawd Cursor will be documented in this file.
 
+## [2.6.1] - 2026-12-20
+
+### Fixed
+- **Realtime: every question card is answered by voice.** A card listens for your answer right away, also when realtime
+  was dormant: no wake word is needed. Only speech at the microphone counts, so talk across the room answers nothing.
+- **Realtime: a spoken answer to a card's text box can be any length.** Your words show in the box as you speak and are
+  sent when you stop; what you add before then joins them. Words that stop mid-sentence ("okay, let's say um") wait for
+  the rest, or say "send it". Fillers alone answer nothing.
+- **Realtime: pick a card's option by voice.** Say its name at any length, a near match or its number ("the second one").
+  Anything else you say clearly to a card with options goes to the agent as your reply. "Stop" or "Cancel" picks the
+  card's option of that name when it has one.
+- **Pill: no words are cut.** Every long line rolls through all its rows, older lines too, on Windows and macOS. Steps
+  show whole, a text over the limit ends on a whole word, and a long answer stays until its last row has been read.
+- **Realtime and `clawdcursor task` ask before running on an API key.** If Claude Code or Codex is not signed in to a
+  plan and would run on an API key, you are asked first: use the key (requests are billed to that key's account), or
+  stop and sign in. With no terminal to ask in, nothing runs. Set `CLAWDCURSOR_ALLOW_API_KEY=1` to run on the key
+  without the question.
+- **Codex signed in to a plan no longer picks up `CODEX_API_KEY` from the environment.** It runs on your plan. The pill
+  menu does not switch to an agent that is on an API key.
+- **Realtime: the request after an idle period, a Stop or a model change starts sooner.** Claude Code is started ahead
+  of the request; it waits and makes no model call.
+- **`points` is accepted for `path`** in computer click, drag and drag_path, in single calls and batch steps, and
+  realtime's drawing guidance names `path`. A drawing no longer loses a turn to that name.
+- **The server exits cleanly when the host closes the connection.** A write to a closed stdout or stderr was reported
+  as a crash (EPIPE) and could skip the exit steps (closing the agent's browser, saving error reports). A helper process
+  that exits early (the Windows bridge, the clipboard tools) can no longer crash the server on a write to it.
+- **`clawdcursor task`: "Invalid API key" and "Not logged in" now say how to sign in again.**
+
 ## [2.6.0] - 2026-12-19
 
 ### Added

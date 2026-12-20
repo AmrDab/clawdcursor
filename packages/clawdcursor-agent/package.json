@@ -1,6 +1,6 @@
 {
   "name": "clawdcursor-agent",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "description": "Optional developer add-on for clawdcursor: `clawdcursor task` (a test agent on your Claude Code or Codex sign-in, with clawdcursor as its only tool), `clawdcursor logs` and `clawdcursor realtime`. clawdcursor downloads it on first use, after asking.",
   "homepage": "https://clawdcursor.com",
   "repository": {
@@ -20,7 +20,7 @@
     "build": "tsc -p ."
   },
   "peerDependencies": {
-    "clawdcursor": "2.6.0"
+    "clawdcursor": "2.6.1"
   },
   "peerDependenciesMeta": {
     "clawdcursor": {
