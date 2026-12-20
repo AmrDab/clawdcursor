@@ -632,6 +632,7 @@ export class AccessibilityBridge {
           const proc = execFile('pbcopy', [], { timeout: 2000, env: utf8ClipboardEnv() }, (err) => {
             if (err) reject(err); else resolve();
           });
+          proc.stdin?.on('error', () => { /* reported by the exit callback */ });
           proc.stdin?.write(text);
           proc.stdin?.end();
         });
@@ -640,6 +641,7 @@ export class AccessibilityBridge {
           const proc = execFile('sh', ['-lc', 'if command -v wl-copy >/dev/null 2>&1; then wl-copy; elif command -v xclip >/dev/null 2>&1; then xclip -selection clipboard; elif command -v xsel >/dev/null 2>&1; then xsel --clipboard --input; else exit 1; fi'], { timeout: 2000 }, (err) => {
             if (err) reject(err); else resolve();
           });
+          proc.stdin?.on('error', () => { /* reported by the exit callback */ });
           proc.stdin?.write(text);
           proc.stdin?.end();
         });

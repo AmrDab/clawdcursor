@@ -1342,6 +1342,7 @@ export class LinuxAdapter implements PlatformAdapter {
           clearTimeout(timer);
           resolve();
         });
+        proc.stdin.on('error', () => { /* reported by the exit and error handlers */ });
         proc.stdin.write(text);
         proc.stdin.end();
       } catch {

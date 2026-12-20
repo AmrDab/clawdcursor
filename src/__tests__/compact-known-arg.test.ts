@@ -46,10 +46,11 @@ describe('compound dispatch: known-but-unused arguments', () => {
 
 describe('compound dispatch: a missing field names what the action does not take', () => {
   const computer = () => getCompactTools().find(t => t.name === 'computer')!;
-  it('drag_path with points and no path names both', async () => {
-    const r = await computer().handler({ action: 'drag_path', points: [[1, 2], [3, 4]] } as any, ctx() as any);
+  // `points` itself is read as `path` now (arg-aliases.test.ts); any other name is still named as not taken.
+  it('drag_path with strokes and no path names both', async () => {
+    const r = await computer().handler({ action: 'drag_path', strokes: [[1, 2], [3, 4]] } as any, ctx() as any);
     expect(r.isError).toBe(true);
-    expect(r.text).toBe('computer drag_path: missing required field(s): path. It does not take: points.');
+    expect(r.text).toBe('computer drag_path: missing required field(s): path. It does not take: strokes.');
   });
   it('a missing field with no surplus keys is unchanged', async () => {
     const r = await system().handler({ action: 'clipboard_write' } as any, ctx() as any);

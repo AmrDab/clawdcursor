@@ -1018,6 +1018,7 @@ export class MacOSAdapter implements PlatformAdapter {
         if (code === 0) resolve();
         else reject(new Error(`pbcopy exit ${code}`));
       });
+      proc.stdin.on('error', () => { /* reported by the close handler or the timeout */ });
       proc.stdin.write(text);
       proc.stdin.end();
     });

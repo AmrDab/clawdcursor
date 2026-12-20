@@ -33,6 +33,7 @@ import { clipScreenText, quoteScreenText } from '../core/untrusted-screen-conten
 import { actedIn, actRecord } from '../core/control';
 import { effectLine } from '../core/effect';
 import { compactCall } from './compact-routes';
+import { withArgAliases } from './arg-aliases';
 import { classifyResult, renderResultLine, isActingAction, partialMatchNames } from '../core/result-codes';
 
 /** Resolve a step's tool by name from EITHER surface — a granular tool
@@ -174,8 +175,10 @@ export async function executeBatch(
     }
 
     const guard = step.precheck ?? step.expect;
-    const args = stepArgs(step);
-    const stepAction = typeof args.action === 'string' ? args.action : undefined;
+    const given = stepArgs(step);
+    const stepAction = typeof given.action === 'string' ? given.action : undefined;
+    // Before the guards read the arguments: a near-miss name is read as the real one (arg-aliases.ts).
+    const args = withArgAliases(tool.name, stepAction, given);
     // Refused as the same call made directly would be (call-guards.ts), before the precondition, which reads the screen.
     const call = guardedCall(tool.name, stepAction, args, !!guard);
     const refused = await refusalBefore(call, ctx);

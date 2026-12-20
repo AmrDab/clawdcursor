@@ -190,3 +190,52 @@ describe.skipIf(isHeadlessLinux)('mcp orphan-teardown stdin handler', () => {
     expectCleanExit(await waitForExit(child, EXIT_BUDGET_MS));
   }, 60_000);
 });
+
+/**
+ * The host closes all of the server's pipes at once. A write to a closed stderr or stdout fails with EPIPE as an
+ * asynchronous stream error: with no listener that was an uncaught exception, so the server "crashed" (exit 1, a crash
+ * report) on its way out. Seen at start-up (the first stderr line) and at the stdin-EOF exit (the `mcp.exit` log line).
+ */
+describe.skipIf(isHeadlessLinux)('mcp: the host closed stderr (EPIPE)', () => {
+  type LogLine = { msg: string; meta?: { reason?: string; code?: string } };
+  function startWithLog(): { proc: ChildProcessWithoutNullStreams; log: () => LogLine[] } {
+    const env = seedHome();
+    const dir = path.join(tmpHome, 'day-logs');
+    const proc = startMcp({ ...env, CLAWDCURSOR_LOG_DIR: dir });
+    const log = () => (fs.existsSync(dir) ? fs.readdirSync(dir) : []).filter(f => f.endsWith('.log'))
+      .flatMap(f => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as LogLine));
+    return { proc, log };
+  }
+  function waitForText(proc: ChildProcessWithoutNullStreams, text: string, timeoutMs: number): Promise<void> {
+    return new Promise((resolve, reject) => {
+      let buf = '';
+      const timer = setTimeout(() => reject(new Error(`no "${text}" within ${timeoutMs}ms; stderr so far:\n${buf}`)), timeoutMs);
+      proc.stderr.on('data', (chunk: Buffer) => {
+        buf += chunk.toString('utf-8');
+        if (buf.includes(text)) { clearTimeout(timer); resolve(); }
+      });
+    });
+  }
+
+  it('at start-up: a quiet exit with its reason in the log, not a crash', async () => {
+    const { proc, log } = startWithLog();
+    child = proc;
+    const exited = waitForExit(proc, READY_BUDGET_MS);
+    proc.stderr.destroy();   // the host's end of stderr is gone before the server's first line
+    expectCleanExit(await exited);
+    expect(log().filter(l => l.msg === 'crash' || l.msg === 'unhandledRejection')).toEqual([]);
+    expect(log().find(l => l.msg === 'mcp.exit')?.meta?.reason).toMatch(/^the host closed the connection \(stderr closed/);
+  }, 45_000);
+
+  it('at the stdin-EOF exit: the exit line cannot be written to stderr, and that is still a clean exit', async () => {
+    const { proc, log } = startWithLog();
+    child = proc;
+    await waitForText(proc, 'MCP ready', READY_BUDGET_MS);
+    const exited = waitForExit(proc, EXIT_BUDGET_MS);
+    proc.stderr.destroy();
+    proc.stdin.end();
+    expectCleanExit(await exited);
+    expect(log().filter(l => l.msg === 'crash' || l.msg === 'unhandledRejection')).toEqual([]);
+    expect(log().find(l => l.msg === 'mcp.exit')?.meta?.reason).toMatch(/^the host closed the connection \(std(in|err) /);
+  }, 45_000);
+});
