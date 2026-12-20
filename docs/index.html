@@ -40,11 +40,23 @@
     Use it as the fallback when no API, CLI or file edit does the job.
 
     ── CHANGED IN 2.0.0 (first published as 1.6.0, which is deprecated) ────────
-    Removed: the built-in agent loop, the `task` tool, `clawdcursor task`, the
-    scheduler, every provider / model / API-key setting and flag, and the
-    policy gate (tiers, confirm, blocked labels). `clawdcursor doctor` is a
-    diagnostic only. A thin outline around the working window replaced the
-    full-screen glow.
+    Removed: the built-in agent loop, the `task` tool, the scheduler, every
+    provider / model / API-key setting and flag, and the policy gate (tiers,
+    confirm, blocked labels). The MCP server still runs no model.
+
+    ── FOUR WAYS TO USE IT (2.6) ───────────────────────────────────────────────
+    1. MCP server: `clawdcursor mcp --compact` (stdio), or `clawdcursor agent`
+       (HTTP MCP on 127.0.0.1:3847/mcp).
+    2. Skill: SKILL.md, the usage guide. `clawdcursor consent` registers it in
+       detected agents; `clawdcursor register-skill` does it again; the Claude
+       Code plugin bundles it.
+    3. Direct agent: `clawdcursor task "<task>"` runs the user's Claude Code or
+       Codex on their own sign-in with clawdcursor as its only tool, and ends
+       with PASS or FAIL. Back since 2.1 as the optional `clawdcursor-agent`
+       add-on, downloaded on first use after asking.
+    4. Realtime: `clawdcursor realtime` (or bare `clawdcursor` in a terminal):
+       the user talks, their Claude Code or Codex does it through clawdcursor.
+       Same add-on. https://realtime.clawdcursor.com
 
     ── TOOL SURFACE ────────────────────────────────────────────────────────────
     6 compact tools (--compact, recommended), about 7,000 tokens of catalog:
@@ -520,7 +532,7 @@
       </div>
     </div>
     <p style="color:var(--text2);font-size:0.88rem;margin-top:18px;line-height:1.65;">
-      <strong style="color:var(--text);">Uninterrupted workflow.</strong> When your AI needs you for a step only you can take, such as a sign-in, a 2FA code or a choice, the screen glows blue and a card says what it needs. You do that one step, and your AI carries on with the task where it left off, with nothing to redo. If you take the mouse or keyboard mid-task, it waits and then picks up again.
+      <strong style="color:var(--text);">Uninterrupted workflow.</strong> When your AI needs you for a step only you can take, such as a sign-in, a 2FA code or a choice, the screen glows blue and a card says what it needs. You do that one step, and your AI carries on where it left off. More in <a href="#safety" style="color:var(--accent2);">what protects you</a>.
     </p>
     <p class="sub" style="margin:18px 0 10px;">Works with any AI that can call tools:</p>
     <div class="tag-row">
@@ -531,6 +543,158 @@
       <span class="tag">Windsurf</span>
       <span class="tag">Zed</span>
       <span class="tag">local models</span>
+    </div>
+  </section>
+
+  <!-- Four ways to use it. Keeps the id "modes": the stdio and HTTP transports are in the first card. -->
+  <section class="sect" id="modes">
+    <div class="sect-label">Four ways to use it</div>
+    <h2>Pick how you want to use it.</h2>
+    <p class="sub">The same tools are behind all four. clawdcursor is not an AI agent and has no model of its own: your AI app or your Claude Code or Codex sign-in brings the model, and the model decides every action.</p>
+    <div class="modes-grid">
+      <div class="mode-card b">
+        <h3>MCP server <span style="font-size:0.7rem;font-weight:500;color:var(--accent2);letter-spacing:0.04em;">clawdcursor mcp</span></h3>
+        <p style="margin:8px 0 12px;color:var(--text2);font-size:0.85rem;line-height:1.5;">For an AI app that calls tools: Claude Code, Claude Desktop, Codex, Cursor and others. The app starts clawdcursor over stdio and gets six tools. No daemon, no port. Config shapes for Codex, VS Code, Zed and opencode are in the <a href="https://github.com/AmrDab/clawdcursor#install" target="_blank" rel="noopener" style="color:var(--accent2);">README</a>.</p>
+        <pre style="background:rgba(0,0,0,0.4);border:1px solid var(--border);border-radius:6px;padding:10px;font-size:0.72rem;color:var(--accent2);overflow-x:auto;margin-bottom:12px;"><code>{
+  "mcpServers": {
+    "clawdcursor": {
+      "command": "clawdcursor",
+      "args": ["mcp", "--compact"]
+    }
+  }
+}</code></pre>
+        <p style="color:var(--text2);font-size:0.85rem;line-height:1.5;"><strong style="color:var(--text);">Over HTTP:</strong> <code style="font-size:0.85em">clawdcursor agent</code> serves the same tools on <code style="font-size:0.85em">127.0.0.1:3847/mcp</code>, for an agent that speaks MCP over HTTP. Every request needs the bearer token in <code style="font-size:0.85em">~/.clawdcursor/token</code>. Loopback only; use an SSH tunnel from another machine, on the same local port as the daemon's.</p>
+        <div class="mode-stats">
+          <div><div class="mode-stat-val">6 / 90</div><div class="mode-stat-lbl">Compact / Granular tools</div></div>
+          <div><div class="mode-stat-val">stdio</div><div class="mode-stat-lbl">Transport, or HTTP on :3847</div></div>
+        </div>
+      </div>
+      <div class="mode-card a">
+        <h3>Skill <span style="font-size:0.7rem;font-weight:500;color:var(--accent2);letter-spacing:0.04em;">SKILL.md</span></h3>
+        <p style="margin:8px 0 12px;color:var(--text2);font-size:0.85rem;line-height:1.5;">The usage guide your agent loads next to the tools. It teaches the order to work in: act by name first, then by visible label, and take a screenshot only for a target with no name and no text.</p>
+        <p style="margin:0 0 12px;color:var(--text2);font-size:0.85rem;line-height:1.5;">The Claude Code plugin bundles it. With the npm install, <code style="font-size:0.85em">clawdcursor consent</code> registers it in each agent it detects (Claude Code, Codex, Cursor). To register it again:</p>
+        <pre style="background:rgba(0,0,0,0.4);border:1px solid var(--border);border-radius:6px;padding:10px;font-size:0.72rem;color:var(--accent2);overflow-x:auto;"><code>clawdcursor register-skill</code></pre>
+      </div>
+      <div class="mode-card a">
+        <h3>Direct agent <span style="font-size:0.7rem;font-weight:500;color:var(--accent2);letter-spacing:0.04em;">clawdcursor task</span></h3>
+        <p style="margin:8px 0 12px;color:var(--text2);font-size:0.85rem;line-height:1.5;">Give it a task from a terminal. Your installed Claude Code or Codex does the task on your own sign-in, with clawdcursor as its only tool, and ends with PASS or FAIL. No API key needed.</p>
+        <pre style="background:rgba(0,0,0,0.4);border:1px solid var(--border);border-radius:6px;padding:10px;font-size:0.72rem;color:var(--accent2);overflow-x:auto;margin-bottom:12px;"><code>clawdcursor task "Open a text editor and type hello"
+clawdcursor logs --run last</code></pre>
+        <p style="color:var(--text2);font-size:0.85rem;line-height:1.5;">Made for testing an agent with clawdcursor alone. It comes from the optional <code style="font-size:0.85em">clawdcursor-agent</code> add-on, downloaded on first use, after asking.</p>
+      </div>
+      <div class="mode-card b">
+        <h3>Realtime <span style="font-size:0.7rem;font-weight:500;color:var(--accent2);letter-spacing:0.04em;">clawdcursor realtime</span></h3>
+        <p style="margin:8px 0 12px;color:var(--text2);font-size:0.85rem;line-height:1.5;">Talk to your computer. Tap or hold Ctrl+Win (macOS: Ctrl+Cmd, Linux: Ctrl+Super), or say "hey realtime", and say what you want done. Your own Claude Code or Codex does it through clawdcursor, and the pill on screen shows the work (Windows, macOS; on Linux its messages print in the terminal).</p>
+        <pre style="background:rgba(0,0,0,0.4);border:1px solid var(--border);border-radius:6px;padding:10px;font-size:0.72rem;color:var(--accent2);overflow-x:auto;margin-bottom:12px;"><code>clawdcursor   <span style="color:var(--text3)"># or: clawdcursor realtime</span></code></pre>
+        <p style="color:var(--text2);font-size:0.85rem;line-height:1.5;">Speech is turned into text on your computer, with a one-time download of about 488 MB. Windows, macOS on Apple silicon, Linux (X11). Same add-on. How to start: <a href="https://realtime.clawdcursor.com" style="color:var(--accent2);">realtime.clawdcursor.com</a>.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Install -->
+  <section id="install" class="sect">
+    <div class="sect-label">Install</div>
+    <h2>Install it once, for all four.</h2>
+    <div class="feat-grid" style="margin-bottom:18px;">
+      <div class="feat-card" style="min-width:0;">
+        <h4>Claude Code</h4>
+        <p>Install the plugin. It registers the MCP server and bundles the skill:</p>
+        <pre style="background:rgba(0,0,0,0.4);border:1px solid var(--border);border-radius:6px;padding:10px;font-size:0.72rem;color:var(--accent2);margin-top:8px;white-space:pre-wrap;overflow-wrap:anywhere;"><code>claude plugin marketplace add AmrDab/clawdcursor
+claude plugin install clawdcursor@clawdcursor</code></pre>
+      </div>
+      <div class="feat-card">
+        <h4>Claude Desktop</h4>
+        <p>Open the <code>.mcpb</code> extension from the <a href="https://github.com/AmrDab/clawdcursor/releases/latest" target="_blank" rel="noopener" style="color:var(--accent2);">latest release</a>. No Node.js needed.</p>
+      </div>
+      <div class="feat-card">
+        <h4>Codex, Cursor and others</h4>
+        <p>Install with npm (below), then add <code>clawdcursor mcp --compact</code> as an MCP server in your app.</p>
+      </div>
+    </div>
+
+    <div class="code-box install-card">
+      <div class="code-hd install-hd">
+        <div class="dot r"></div><div class="dot y"></div><div class="dot g"></div>
+        <div class="inst-methods">
+          <button class="inst-tab" data-m="oneliner" onclick="pickMethod('oneliner')">One-liner</button>
+          <button class="inst-tab active" data-m="npm" onclick="pickMethod('npm')">npm</button>
+          <button class="inst-tab" data-m="source" onclick="pickMethod('source')">Source</button>
+        </div>
+        <div class="inst-os">
+          <button class="inst-os-tab" data-o="unix" onclick="pickOS('unix')">macOS &amp; Linux</button>
+          <button class="inst-os-tab active" data-o="win" onclick="pickOS('win')">Windows</button>
+        </div>
+      </div>
+      <div class="code-body">
+        <button class="copy-btn" onclick="copyInstall(this)" aria-label="Copy command" title="Copy command"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button>
+        <pre><code><span class="c-comment" id="inst-comment"></span>
+<span class="c-prompt">$ </span><span id="inst-cmd"></span></code></pre>
+      </div>
+    </div>
+
+    <p class="sub" style="text-align:center;max-width:640px;margin:14px auto 0;">Then run <code style="font-size:0.95em">clawdcursor consent --accept</code>. On macOS also run <code style="font-size:0.95em">clawdcursor grant</code>. Already installed? Run <code style="font-size:0.95em">clawdcursor update</code>. The direct agent and Realtime also need Claude Code or Codex, installed and signed in.</p>
+  </section>
+
+  <!-- How it works: the fastest way in first -->
+  <section class="sect" id="how">
+    <div class="sect-label">How it works</div>
+    <h2>The fastest way in first. Screenshots last.</h2>
+    <p class="sub">Your AI tries these in order and uses the first that works. Your AI makes every decision; clawdcursor carries it out and checks it.</p>
+
+    <div class="pipe-flow four">
+      <div class="pipe-step router">
+        <h4><span class="pipe-num">1</span> The page</h4>
+        <span class="pipe-tag">Its own browser window</span>
+        <p>It opens its own Chrome or Edge window, with its own profile, and works on the web page itself through Playwright. A page already open in your own browser is read through the accessibility tree.</p>
+      </div>
+      <div class="pipe-arrow" aria-hidden="true">→</div>
+      <div class="pipe-step agent">
+        <h4><span class="pipe-num">2</span> The tree</h4>
+        <span class="pipe-tag">Desktop apps, your browser</span>
+        <p>Apps list their buttons, fields and menus by name for screen readers. clawdcursor reads that list and acts on each part by name.</p>
+      </div>
+      <div class="pipe-arrow" aria-hidden="true">→</div>
+      <div class="pipe-step verifier">
+        <h4><span class="pipe-num">3</span> Text recognition</h4>
+        <span class="pipe-tag">No tree</span>
+        <p>When an app lists nothing, it reads the words on the screen (OCR) and can click a visible label.</p>
+      </div>
+      <div class="pipe-arrow" aria-hidden="true">→</div>
+      <div class="pipe-step shot">
+        <h4><span class="pipe-num">4</span> Screenshot</h4>
+        <span class="pipe-tag">Last</span>
+        <p>Only when nothing else works, such as on drawing canvases and 3D views. Your AI then gets a picture of the screen.</p>
+      </div>
+    </div>
+
+    <div class="pipe-legacy">
+      <strong style="color:var(--text);">After every action</strong> clawdcursor reads the result back and ends its answer with one word:
+      <code>confirmed</code> (it saw the change), <code>unverified</code> (nothing could check it) or <code>failed</code> (with the reason and what to try next).
+      <code>refused</code> means one of the protections below stopped the action.
+    </div>
+
+    <h3 style="font-size:1.05rem;font-weight:700;margin:32px 0 12px;">The words, in plain terms</h3>
+    <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:0;overflow-x:auto;-webkit-overflow-scrolling:touch;">
+      <table style="width:100%;border-collapse:collapse;font-size:0.85rem;">
+        <tbody>
+            <tr style="border-bottom:1px solid var(--border);">
+              <td style="padding:12px 16px;vertical-align:top;color:var(--text);font-weight:600;">MCP</td>
+              <td style="padding:12px 16px;vertical-align:top;color:var(--text2);">Model Context Protocol: the standard way to plug tools into an AI app.</td>
+            </tr>
+            <tr style="border-bottom:1px solid var(--border);">
+              <td style="padding:12px 16px;vertical-align:top;color:var(--text);font-weight:600;">Accessibility tree</td>
+              <td style="padding:12px 16px;vertical-align:top;color:var(--text2);">The list of buttons, fields and menus an app gives the system, each with a name. Screen readers for blind people use the same list.</td>
+            </tr>
+            <tr style="border-bottom:1px solid var(--border);">
+              <td style="padding:12px 16px;vertical-align:top;color:var(--text);font-weight:600;">OCR</td>
+              <td style="padding:12px 16px;vertical-align:top;color:var(--text2);">Text recognition: reading the words in a picture of the screen. It runs on your computer.</td>
+            </tr>
+            <tr>
+              <td style="padding:12px 16px;vertical-align:top;color:var(--text);font-weight:600;">Playwright</td>
+              <td style="padding:12px 16px;vertical-align:top;color:var(--text2);">A library that controls Chrome and Edge from the inside, through the browser's own debugging connection. Apps built on a browser engine (Electron or WebView2) can be reached the same way.</td>
+            </tr>
+        </tbody>
+      </table>
     </div>
   </section>
 
@@ -639,77 +803,6 @@
     </p>
   </section>
 
-  <!-- How it works: the fastest way in first -->
-  <section class="sect" id="how">
-    <div class="sect-label">How it works</div>
-    <h2>The fastest way in first. Screenshots last.</h2>
-    <p class="sub">Your AI tries these in order and uses the first that works. Your AI makes every decision; clawdcursor carries it out and checks it.</p>
-
-    <div class="pipe-flow four">
-      <div class="pipe-step router">
-        <h4><span class="pipe-num">1</span> The page</h4>
-        <span class="pipe-tag">Its own browser window</span>
-        <p>It opens its own Chrome or Edge window, with its own profile, and works on the web page itself through Playwright. A page already open in your own browser is read through the accessibility tree.</p>
-      </div>
-      <div class="pipe-arrow" aria-hidden="true">→</div>
-      <div class="pipe-step agent">
-        <h4><span class="pipe-num">2</span> The tree</h4>
-        <span class="pipe-tag">Desktop apps, your browser</span>
-        <p>Apps list their buttons, fields and menus by name for screen readers. clawdcursor reads that list and acts on each part by name.</p>
-      </div>
-      <div class="pipe-arrow" aria-hidden="true">→</div>
-      <div class="pipe-step verifier">
-        <h4><span class="pipe-num">3</span> Text recognition</h4>
-        <span class="pipe-tag">No tree</span>
-        <p>When an app lists nothing, it reads the words on the screen (OCR) and can click a visible label.</p>
-      </div>
-      <div class="pipe-arrow" aria-hidden="true">→</div>
-      <div class="pipe-step shot">
-        <h4><span class="pipe-num">4</span> Screenshot</h4>
-        <span class="pipe-tag">Last</span>
-        <p>Only when nothing else works, such as on drawing canvases and 3D views. Your AI then gets a picture of the screen.</p>
-      </div>
-    </div>
-
-    <div class="pipe-legacy">
-      <strong style="color:var(--text);">After every action</strong> clawdcursor reads the result back and ends its answer with one word:
-      <code>confirmed</code> (it saw the change), <code>unverified</code> (nothing could check it) or <code>failed</code> (with the reason and what to try next).
-      <code>refused</code> means one of the protections below stopped the action.
-    </div>
-
-    <h3 style="font-size:1.05rem;font-weight:700;margin:32px 0 12px;">The words, in plain terms</h3>
-    <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:0;overflow-x:auto;-webkit-overflow-scrolling:touch;">
-      <table style="width:100%;border-collapse:collapse;font-size:0.85rem;">
-        <tbody>
-            <tr style="border-bottom:1px solid var(--border);">
-              <td style="padding:12px 16px;vertical-align:top;color:var(--text);font-weight:600;">MCP</td>
-              <td style="padding:12px 16px;vertical-align:top;color:var(--text2);">Model Context Protocol: the standard way to plug tools into an AI app. clawdcursor is the tool side; your AI app (Claude Code, Codex, Cursor and others) connects to it.</td>
-            </tr>
-            <tr style="border-bottom:1px solid var(--border);">
-              <td style="padding:12px 16px;vertical-align:top;color:var(--text);font-weight:600;">Accessibility tree</td>
-              <td style="padding:12px 16px;vertical-align:top;color:var(--text2);">The list of buttons, fields and menus an app gives the system, each with a name. Screen readers for blind people use the same list.</td>
-            </tr>
-            <tr style="border-bottom:1px solid var(--border);">
-              <td style="padding:12px 16px;vertical-align:top;color:var(--text);font-weight:600;">Acting by name</td>
-              <td style="padding:12px 16px;vertical-align:top;color:var(--text2);">Pressing "Send" because it is called Send, not because it sits at a spot on the screen.</td>
-            </tr>
-            <tr style="border-bottom:1px solid var(--border);">
-              <td style="padding:12px 16px;vertical-align:top;color:var(--text);font-weight:600;">OCR</td>
-              <td style="padding:12px 16px;vertical-align:top;color:var(--text2);">Text recognition: reading the words in a picture of the screen. It runs on your computer.</td>
-            </tr>
-            <tr style="border-bottom:1px solid var(--border);">
-              <td style="padding:12px 16px;vertical-align:top;color:var(--text);font-weight:600;">Playwright</td>
-              <td style="padding:12px 16px;vertical-align:top;color:var(--text2);">A library that controls Chrome and Edge from the inside, through the browser's own debugging connection. Apps built on a browser engine (Electron or WebView2) can be reached the same way.</td>
-            </tr>
-            <tr>
-              <td style="padding:12px 16px;vertical-align:top;color:var(--text);font-weight:600;">Compact tools</td>
-              <td style="padding:12px 16px;vertical-align:top;color:var(--text2);">The six tools your AI sees with <code>--compact</code>: accessibility, system, window, browser, computer and batch. Without it there are 90 smaller tools, one per action.</td>
-            </tr>
-        </tbody>
-      </table>
-    </div>
-  </section>
-
   <!-- Limits -->
   <section class="sect" id="limits">
     <div class="sect-label">Limits</div>
@@ -773,6 +866,9 @@
     <p style="color:var(--text2);font-size:0.88rem;margin-top:18px;line-height:1.65;">
       <strong style="color:var(--text);">It waits while you use the computer</strong> (Windows, macOS). It never types or moves the mouse while your hands are on it: it waits until you have been idle for 1 s. If you take over mid-action, nothing more is sent, and it carries on by itself once you are idle again: no Resume click needed.
     </p>
+    <p id="disclaimer" style="color:var(--text2);font-size:0.88rem;margin-top:12px;line-height:1.65;">
+      <strong style="color:var(--text);">Not an AI agent.</strong> clawdcursor has no model of its own and does not decide what to do. The model you connect does: your AI app over MCP, or your own Claude Code or Codex for the direct agent and Realtime. clawdcursor carries out what the model asks and reports what happened, and is not responsible for the actions the model takes. It is free software, provided as is, without warranty (<a href="https://github.com/AmrDab/clawdcursor/blob/main/LICENSE" target="_blank" rel="noopener" style="color:var(--accent2);">MIT license</a>).
+    </p>
     <p style="color:var(--text2);font-size:0.88rem;margin-top:12px;line-height:1.65;">
       <strong style="color:var(--text);">No built-in policy engine.</strong> clawdcursor does not decide what your AI may do: your AI and your MCP host's approval prompts do. If your host approves every tool call on its own, nothing asks before your AI sends, deletes or pays, unless you turn on confirm mode (from 2.1,
       <a href="https://github.com/AmrDab/clawdcursor/issues/373" target="_blank" rel="noopener" style="color:var(--accent2);">#373</a>): with <code>CLAWD_CONFIRM=1</code>, or the Claude Desktop extension's "Ask before Send / Delete / Pay / Close" setting, it waits on the pause card until you click Resume.
@@ -809,108 +905,33 @@
       Reports go over HTTPS to <code>telemetry.clawdcursor.com</code>, a Cloudflare Worker run by the project. It checks every event against the same fixed lists and drops anything else, does not read or store your IP address or request headers, and deletes events after 90 days.
       To turn them off, run <code>clawdcursor optout</code> (<code>clawdcursor optin</code> turns them back on), ask your AI to opt out for you (it can only turn them off), or set <code>CLAWD_TELEMETRY=0</code> or <code>DO_NOT_TRACK=1</code>. They are always off in CI and in test runs.
       From 2.1, <code>clawdcursor telemetry</code> prints the status and every field it sends.
+      Realtime's "Send report" (pill menu, Windows and macOS) is separate and optional: it asks first, and it includes the text of your recent requests that went wrong.
     </p>
   </section>
 
-  <!-- Install -->
-  <section id="install" class="sect">
-    <div class="sect-label">Install</div>
-    <h2>Install it for your AI app.</h2>
-    <div class="feat-grid" style="margin-bottom:18px;">
-      <div class="feat-card" style="min-width:0;">
-        <h4>Claude Code</h4>
-        <p>Install the plugin:</p>
-        <pre style="background:rgba(0,0,0,0.4);border:1px solid var(--border);border-radius:6px;padding:10px;font-size:0.72rem;color:var(--accent2);margin-top:8px;"><code>claude plugin marketplace add AmrDab/clawdcursor
-claude plugin install clawdcursor@clawdcursor</code></pre>
-      </div>
-      <div class="feat-card">
-        <h4>Claude Desktop</h4>
-        <p>Open the <code>.mcpb</code> extension from the <a href="https://github.com/AmrDab/clawdcursor/releases/latest" target="_blank" rel="noopener" style="color:var(--accent2);">latest release</a>. No Node.js needed.</p>
-      </div>
-      <div class="feat-card">
-        <h4>Codex, Cursor and others</h4>
-        <p>Install with npm (below), then add <code>clawdcursor mcp --compact</code> as an MCP server in your app.</p>
-      </div>
-    </div>
-
-    <div class="code-box install-card">
-      <div class="code-hd install-hd">
-        <div class="dot r"></div><div class="dot y"></div><div class="dot g"></div>
-        <div class="inst-methods">
-          <button class="inst-tab" data-m="oneliner" onclick="pickMethod('oneliner')">One-liner</button>
-          <button class="inst-tab active" data-m="npm" onclick="pickMethod('npm')">npm</button>
-          <button class="inst-tab" data-m="source" onclick="pickMethod('source')">Source</button>
-        </div>
-        <div class="inst-os">
-          <button class="inst-os-tab" data-o="unix" onclick="pickOS('unix')">macOS &amp; Linux</button>
-          <button class="inst-os-tab active" data-o="win" onclick="pickOS('win')">Windows</button>
-        </div>
-      </div>
-      <div class="code-body">
-        <button class="copy-btn" onclick="copyInstall(this)" aria-label="Copy command" title="Copy command"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button>
-        <pre><code><span class="c-comment" id="inst-comment"></span>
-<span class="c-prompt">$ </span><span id="inst-cmd"></span></code></pre>
-      </div>
-    </div>
-
-    <p class="sub" style="text-align:center;max-width:640px;margin:14px auto 0;">Then run <code style="font-size:0.95em">clawdcursor consent --accept</code>. On macOS also run <code style="font-size:0.95em">clawdcursor grant</code>. To update: <code style="font-size:0.95em">npm i -g clawdcursor@latest</code> (from 2.1: <code style="font-size:0.95em">clawdcursor update</code>).</p>
-  </section>
-
-  <!-- Two modes -->
-  <section class="sect" id="modes">
-    <div class="sect-label">Connect</div>
-    <h2>How will your agent talk to it?</h2>
-    <p class="sub">Same tools over two transports. clawdcursor never runs a model: your agent's host brings it.</p>
-    <div class="modes-grid">
-      <div class="mode-card b">
-        <h3>clawdcursor mcp <span style="font-size:0.7rem;font-weight:500;color:var(--accent2);letter-spacing:0.04em;">recommended</span></h3>
-        <p style="margin:8px 0 12px;color:var(--text2);font-size:0.85rem;line-height:1.5;">Your agent's host starts clawdcursor over stdio. No daemon, no port. Config shapes for Codex, VS Code, Zed and opencode are in the <a href="https://github.com/AmrDab/clawdcursor#install" target="_blank" rel="noopener" style="color:var(--accent2);">README</a>.</p>
-        <pre style="background:rgba(0,0,0,0.4);border:1px solid var(--border);border-radius:6px;padding:10px;font-size:0.72rem;color:var(--accent2);overflow-x:auto;margin-bottom:12px;"><code>{
-  "mcpServers": {
-    "clawdcursor": {
-      "command": "clawdcursor",
-      "args": ["mcp", "--compact"]
-    }
-  }
-}</code></pre>
-        <div class="mode-stats">
-          <div><div class="mode-stat-val">6 / 90</div><div class="mode-stat-lbl">Compact / Granular tools</div></div>
-          <div><div class="mode-stat-val">stdio</div><div class="mode-stat-lbl">Transport</div></div>
-        </div>
-      </div>
-      <div class="mode-card a">
-        <h3>clawdcursor agent <span style="font-size:0.7rem;font-weight:500;color:var(--text3);letter-spacing:0.04em;">HTTP daemon</span></h3>
-        <p style="margin:8px 0 12px;color:var(--text2);font-size:0.85rem;line-height:1.5;">HTTP MCP on <code style="font-size:0.85em">127.0.0.1:3847/mcp</code>, for an agent that speaks MCP over HTTP. Every request needs the bearer token in <code style="font-size:0.85em">~/.clawdcursor/token</code>. Loopback only; use an SSH tunnel from another machine, on the same local port as the daemon's.</p>
-        <div class="mode-stats">
-          <div><div class="mode-stat-val">:3847</div><div class="mode-stat-lbl">HTTP MCP</div></div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Release notes and roadmap -->
+  <!-- Release notes -->
   <section class="sect" id="whats-new">
-    <div class="sect-label">2.0.0</div>
-    <h2>What changed, and what is next.</h2>
-    <p class="sub">2.0.0 is a breaking release. It was first published as 1.6.0 and renumbered to follow semver; 1.6.0 is deprecated on npm.</p>
+    <div class="sect-label">What's new</div>
+    <h2>The last three releases.</h2>
     <div class="feat-grid">
       <div class="feat-card">
-        <div class="feat-icon">🧰</div>
-        <h4>A tool layer</h4>
-        <p>The built-in agent loop, the <code>task</code> tool, <code>clawdcursor task</code> and every provider, model and API-key setting are gone. Your agent drives the six tools.</p>
+        <div class="feat-icon">🎙️</div>
+        <h4>2.6: Realtime</h4>
+        <p>Talk to your computer: tap or hold the hotkey, or say "hey realtime", and your own Claude Code or Codex does it through clawdcursor. A batch may have up to 40 steps (was 12).</p>
       </div>
       <div class="feat-card">
-        <div class="feat-icon">🚧</div>
-        <h4>No policy gate</h4>
-        <p>Tiers, "confirm" and blocked labels are removed: a click by coordinates went around them. The protections above replace them.</p>
+        <div class="feat-icon">⌨️</div>
+        <h4>2.5: Your keyboard stays yours</h4>
+        <p>A window you click into is never taken as the agent's, so its keys are not sent there. The browser tool attaches to the agent's own browser on its first read.</p>
       </div>
       <div class="feat-card">
         <div class="feat-icon">🧭</div>
-        <h4>2.2</h4>
-        <p>It works beside you. On Windows and macOS it never types or moves the mouse while you use the computer, and the screen shows three states: an amber outline, an amber glow, a blue glow. The pill has Pause and Resume. On Windows the agent works in its own window without taking yours.</p>
+        <h4>2.4: It finishes its own steps</h4>
+        <p>The agent reads its final reply before sending it, and does any step it left for you on this computer. You keep what only you can do: a password, a 2FA code, a CAPTCHA, a decision.</p>
       </div>
     </div>
     <p style="color:var(--text3);font-size:0.78rem;margin-top:14px;line-height:1.6;">
+      <code>clawdcursor task</code> was removed in 2.0 and came back in 2.1 as the optional add-on.
       Everything else is in the <a href="https://github.com/AmrDab/clawdcursor/blob/main/CHANGELOG.md" target="_blank" rel="noopener" style="color:var(--accent2);">changelog</a>.
     </p>
   </section>
@@ -983,29 +1004,38 @@ claude plugin install clawdcursor@clawdcursor</code></pre>
       <summary class="cli-summary">
         <span class="sect-label" style="margin-bottom:0;">CLI</span>
         <span class="cli-summary-title">Every command <span class="cli-summary-chev" aria-hidden="true">›</span></span>
-        <span class="cli-summary-sub">For humans diagnosing an install. Agents connect via MCP.</span>
+        <span class="cli-summary-sub">Grouped by what each one is for.</span>
       </summary>
 
       <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:24px;margin-top:18px;">
-        <pre style="background:transparent;font-size:0.82rem;line-height:1.55;color:var(--text);overflow-x:auto;"><code><span style="color:var(--text3)"># Install &amp; setup</span>
-clawdcursor consent          <span style="color:var(--text3)"># one-time desktop-control authorization (always required)</span>
+        <pre style="background:transparent;font-size:0.82rem;line-height:1.55;color:var(--text);overflow-x:auto;"><code><span style="color:var(--text3)"># Set up</span>
+clawdcursor consent          <span style="color:var(--text3)"># one-time desktop-control authorization (always required); registers the skill</span>
 clawdcursor grant            <span style="color:var(--text3)"># macOS only: Accessibility + Screen Recording prompts. MCP setup ends here.</span>
 clawdcursor doctor           <span style="color:var(--text3)"># diagnose the install: version, consent, screen capture, accessibility, permissions</span>
 clawdcursor status           <span style="color:var(--text3)"># readiness check (consent, permissions, whether the daemon is running)</span>
 clawdcursor versions         <span style="color:var(--text3)"># every installed copy and its version</span>
 clawdcursor update           <span style="color:var(--text3)"># update the global npm install, list the other copies to update (from 2.1)</span>
-clawdcursor telemetry        <span style="color:var(--text3)"># whether error reports are on, and every field sent (from 2.1)</span>
-clawdcursor optout           <span style="color:var(--text3)"># turn error reports off; optin turns them back on (from 2.1)</span>
-clawdcursor register-skill   <span style="color:var(--text3)"># register the usage skill in detected agents again</span>
+clawdcursor uninstall        <span style="color:var(--text3)"># remove all clawdcursor config, data and skill registrations</span>
 
-<span style="color:var(--text3)"># Run</span>
+<span style="color:var(--text3)"># MCP server and skill</span>
 clawdcursor mcp              <span style="color:var(--text3)"># stdio MCP server; your agent's host starts it</span>
 clawdcursor mcp --compact    <span style="color:var(--text3)"># same, with the 6 compact tools (recommended)</span>
 clawdcursor agent            <span style="color:var(--text3)"># HTTP MCP server at 127.0.0.1:3847/mcp (--compact, --port, --no-vision)</span>
+clawdcursor register-skill   <span style="color:var(--text3)"># register the usage skill in detected agents again</span>
+
+<span style="color:var(--text3)"># Direct agent and Realtime (the clawdcursor-agent add-on)</span>
+clawdcursor task "&lt;task&gt;"   <span style="color:var(--text3)"># your Claude Code or Codex does &lt;task&gt; with clawdcursor only, then PASS or FAIL</span>
+clawdcursor logs             <span style="color:var(--text3)"># the logs, readably (-f, --session, --tool, --errors, --since, --run)</span>
+clawdcursor doctor --setup   <span style="color:var(--text3)"># pick the runner and model for task and Realtime</span>
+clawdcursor realtime         <span style="color:var(--text3)"># talk to your computer; plain clawdcursor in a terminal starts it too</span>
+clawdcursor hotkey           <span style="color:var(--text3)"># choose the keys you hold to talk</span>
+
+<span style="color:var(--text3)"># Stop, resume, reports</span>
 clawdcursor stop             <span style="color:var(--text3)"># stop every running instance; agents stay stopped until resume</span>
 clawdcursor resume           <span style="color:var(--text3)"># continue the daemon's paused task, or give control back after a stop (--end to end the task)</span>
-clawdcursor report           <span style="color:var(--text3)"># send a redacted report of the last session, after a preview</span>
-clawdcursor uninstall        <span style="color:var(--text3)"># remove all clawdcursor config and data</span></code></pre>
+clawdcursor telemetry        <span style="color:var(--text3)"># whether error reports are on, and every field sent (from 2.1)</span>
+clawdcursor optout           <span style="color:var(--text3)"># turn error reports off; optin turns them back on (from 2.1)</span>
+clawdcursor report           <span style="color:var(--text3)"># send a redacted report of the last session, after a preview</span></code></pre>
       </div>
     </details>
   </section>
@@ -1016,7 +1046,7 @@ clawdcursor uninstall        <span style="color:var(--text3)"># remove all clawd
 <div class="wrap">
   <div class="cta">
     <h2>Let your AI use your computer.</h2>
-    <p>Free and open source (MIT). Works with any AI that can call tools. Runs on your computer; from 2.1 it sends anonymous error reports, off with <code>clawdcursor optout</code>.</p>
+    <p>Free and open source (MIT). Not an AI agent: the model you connect decides every action (<a href="#disclaimer" style="color:var(--accent2);">disclaimer</a>). Works with any AI that can call tools. Runs on your computer; from 2.1 it sends anonymous error reports, off with <code>clawdcursor optout</code>.</p>
     <a href="https://github.com/AmrDab/clawdcursor" class="btn-p">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/></svg>
       Star on GitHub

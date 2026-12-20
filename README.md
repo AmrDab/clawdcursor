@@ -48,7 +48,7 @@ It sees the parts of an app by name, through the same data screen readers use: "
 
 **Uninterrupted workflow.** When your AI needs you for a step only you can take, such as a sign-in, a 2FA code or a choice, it tells you on screen: the screen glows blue and a card says what it needs. You do that one step, and your AI carries on with the task where it left off, with nothing to redo. If you take the mouse or keyboard mid-task, it waits and then picks up again ([details](#what-protects-you)).
 
-Clawd Cursor has no model and no API key of its own: your AI makes every decision. Use it for the steps that only exist in a GUI. If an API, a command-line tool or a file edit does the job, use that instead.
+Clawd Cursor is not an AI agent. It has no model and no API key of its own: your AI makes every decision, and Clawd Cursor is not responsible for the actions your AI takes ([details](#what-protects-you)). Use it for the steps that only exist in a GUI. If an API, a command-line tool or a file edit does the job, use that instead.
 
 ---
 
@@ -187,6 +187,7 @@ What is enforced, whatever your AI sends:
 
 What is not enforced by Clawd Cursor:
 
+- **Clawd Cursor is not an AI agent.** It has no model of its own and does not decide what to do. The model you connect does: your MCP host's model, or your own Claude Code or Codex for `clawdcursor task` and realtime. Clawd Cursor carries out what the model asks and reports what happened, and is not responsible for the actions the model takes. It is provided as is, without warranty, under the [MIT license](LICENSE).
 - **There is no built-in policy engine.** Clawd Cursor does not decide which actions your AI may take, and nothing is refused for being "destructive". Your AI and your MCP host's approval prompts decide. (The policy gate of 1.x was removed in 2.0 because a click by coordinates went around it.)
 - **Per-action approval is your host's job.** The tools carry `readOnlyHint` / `destructiveHint` annotations for hosts that prompt. Approving a Clawd Cursor tool in a host means approving desktop control with your rights, not one narrow action. On the compact surface all six tools are marked destructive, because each covers many actions; the granular surface has one hint per action.
 - **If your host auto-approves tool calls, nothing asks before an irreversible action.** Your AI is instructed to ask on the pause card before sending, deleting, paying or closing unsaved work that you did not ask for, but that is an instruction, not a check. For agents you do not fully trust, or for unattended runs, use a host with approval prompts, or, from 2.1, turn on confirm mode ([#373](https://github.com/AmrDab/clawdcursor/issues/373)): with `CLAWD_CONFIRM=1` in the server's environment (in the Claude Desktop extension, the "Ask before Send / Delete / Pay / Close" setting), a click or key that would send, delete, pay or close waits on the pause card until you click Resume. Its limits are in [SECURITY.md](SECURITY.md).
