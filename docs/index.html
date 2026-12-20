@@ -212,6 +212,9 @@
       display: inline-flex; align-items: center; gap: 8px; transition: all 0.2s;
     }
     .btn-s:hover { border-color: var(--accent); color: var(--text); }
+    .btn-rt img { display: block; height: 16px; width: auto; }
+    .btn-rt:hover { border-color: #00c9ff; }
+    a:focus-visible, button:focus-visible { outline: 2px solid var(--accent2); outline-offset: 3px; border-radius: 6px; }
 
     /* Star count chip inside the GitHub button */
     .star-count {
@@ -322,7 +325,7 @@
     .feat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
     .feat-card { background: var(--bg2); border: 1px solid var(--border); border-radius: 10px; padding: 20px; transition: border-color 0.2s; }
     .feat-card:hover { border-color: var(--border2); }
-    .feat-icon { font-size: 1.2rem; margin-bottom: 10px; }
+    .feat-icon { color: var(--accent); margin-bottom: 10px; line-height: 0; }
     .feat-card h4 { font-size: 0.85rem; font-weight: 700; margin-bottom: 4px; }
     .feat-card p { font-size: 0.78rem; color: var(--text2); line-height: 1.55; }
 
@@ -490,7 +493,7 @@
         </span>
       </a>
       <a href="#install" class="btn-s">Install</a>
-      <a href="https://realtime.clawdcursor.com" class="btn-s">Realtime: talk to it</a>
+      <a href="https://realtime.clawdcursor.com" class="btn-s btn-rt" aria-label="Realtime: talk to your computer"><img src="realtime-logo.webp" width="76" height="16" alt=""></a>
     </div>
   </div>
 
@@ -501,17 +504,17 @@
     <p class="sub">clawdcursor is a free, open-source MCP server. Your AI connects to it and gets six tools to use a real Windows, macOS or Linux computer. It sees the parts of an app by name, such as "Email field" or "Confirm button", and acts on them: type into Email, press Confirm, choose High.</p>
     <div class="feat-grid">
       <div class="feat-card">
-        <div class="feat-icon">🔎</div>
+        <div class="feat-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></div>
         <h4>Reads what is there</h4>
         <p>Where an app lists its parts, it reads the text exactly, not from a picture.</p>
       </div>
       <div class="feat-card">
-        <div class="feat-icon">🖱️</div>
+        <div class="feat-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 9l5 12 1.8-5.2L21 14Z"/><path d="M7.2 2.2 8 5.1"/><path d="M5.1 8 2.2 7.2"/><path d="M14 4.1 12 6"/><path d="M6 12l-1.9 2"/></svg></div>
         <h4>Acts by name</h4>
         <p>It clicks and types by name, so a moved or resized window does not throw it off. Clicking at a screen position is the fallback.</p>
       </div>
       <div class="feat-card">
-        <div class="feat-icon">✅</div>
+        <div class="feat-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg></div>
         <h4>Checks every step</h4>
         <p>After each change it reads the result back and tells your AI one of three things: confirmed, unverified or failed.</p>
       </div>
