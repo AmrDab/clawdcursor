@@ -13,7 +13,7 @@ import { PassThrough } from 'node:stream';
 class FakeProc extends EventEmitter {
   stdout = new PassThrough();
   stderr = new PassThrough();
-  stdin = { write: vi.fn((_line: string) => true) };
+  stdin = { on: vi.fn(), write: vi.fn((_line: string) => true) };
   killed = false;
   kill = vi.fn(() => { this.killed = true; this.emit('exit', null); return true; });
   reply(obj: unknown) { this.stdout.write(JSON.stringify(obj) + '\n'); }

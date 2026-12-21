@@ -13,7 +13,9 @@
  *                      realtime/level  {token, v}                     0..1
  *                      realtime/lines  {token, lines: [{t, d}]}       the thread under the pill
  *                      realtime/answer {token, id, choice?|reply?|resume?|end?}   the person's voice answer to a card
+ *                      realtime/draft  {token, id, text}              ...and its words so far, shown in the card's text box until it is sent
  *                      realtime/ask    {token, ref, message, choices}   put up a card of realtime's own (the menu's Send report)
+ *                      realtime/requestEnd {token}                   a request was stopped: its card comes down, and no answer kept for it reaches the next request
  *   core -> realtime   realtime/choose {token, id}                    a row of that menu was chosen on the pill (stop, pause and resume are done here, as the pill's buttons do)
  *                      realtime/asked  {token, ref, choice}           ...and what was picked (a string of choices), or null when it was ended
  *                      realtime/listen {token}                        the pill's play button: listen now, as for a tap of the hotkey
@@ -39,8 +41,12 @@ export interface RealtimeTarget {
   menu(menu: unknown): void;
   /** The card with this id (the one pending now) answered by the person's voice; false when it is gone or the answer is unusable. */
   answer(id: number, a: { choice?: number; reply?: string; resume?: boolean; end?: boolean }): boolean;
+  /** What the person has said so far in answer to the card with this id, for its text box; false when that card is gone or has no box. */
+  draft?(id: number, text: string): boolean;
   /** A card of realtime's own: the choice picked (by click or by voice), null when it was ended or none could be shown. */
   ask?(message: string, choices: string[]): Promise<string | null>;
+  /** A request was stopped and its agent is gone: what it asked the person is withdrawn (pause-gate.ts withdrawOwned). */
+  requestEnd?(): void;
 }
 
 /** The token for this server, or null: not started by a realtime run. */
@@ -80,6 +86,8 @@ export function handleRealtimeNotification(n: { method?: unknown; params?: unkno
       else return false;
       return target.answer(p.id as number, a);
     }
+    case 'requestEnd': if (!target.requestEnd) return false; target.requestEnd(); return true;
+    case 'draft': return Number.isInteger(p.id) && typeof p.text === 'string' && !!target.draft?.(p.id as number, p.text);
     case 'ask': {
       const choices = p.choices;
       if (!target.ask || !Number.isInteger(p.ref) || typeof p.message !== 'string' || !p.message || p.message.length > 400
@@ -105,6 +113,10 @@ export const bannerTarget: RealtimeTarget = {
     const r = await pauseGate.requestWithReply({ message });
     return r.outcome === 'resumed' ? choices[0] : null;
   },
+  draft(id, text) {
+    return pauseGate.current()?.id === id && controlBanner.cardDraft(text);
+  },
+  requestEnd() { pauseGate.withdrawOwned(); },
   answer(id, a) {
     if (pauseGate.current()?.id !== id) return false;
     const r = a.choice !== undefined ? pauseGate.answer('choice', 'user', undefined, a.choice)

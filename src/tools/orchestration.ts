@@ -10,7 +10,7 @@ import { promisify } from 'util';
 import type { ToolDefinition } from './types';
 import { agentBrowserConnectOptions } from '../platform/browser-config';
 import { resolveAlias, appNameRefusal, startedNoWindowText, notConfirmedText, startMenuNote } from '../platform/app-aliases';
-import { sleepUnlessStopped, STOPPED_TEXT } from '../core/control';
+import { sleepUnlessStopped, stoppedText } from '../core/control';
 import { agentWaiting } from '../platform/pointer-guard';
 import { timeWait } from '../core/observability/steps';
 import { psOpts, powershellExe, windowsDirExe } from '../platform/ps-spawn';
@@ -173,7 +173,7 @@ export function getOrchestrationTools(): ToolDefinition[] {
         agentWaiting('waiting');
         let stopped: boolean;
         try { stopped = await timeWait(() => sleepUnlessStopped(seconds * 1000)); } finally { agentWaiting(null); }
-        if (stopped) return { text: `wait: ${STOPPED_TEXT}`, isError: true };
+        if (stopped) return { text: `wait: ${stoppedText()}`, isError: true };
         return { text: `Waited ${seconds}s` };
       },
     },

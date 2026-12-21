@@ -547,7 +547,7 @@ class ControlBanner {
 
   /** The agent waits (a wait call, an app it started still loading): "waiting", or the text given; null ends it. */
   setWaiting(text: string | null): void {
-    const w = text ? cut(text.replace(/[\r\n]+/g, ' ').trim(), 60) || null : null;
+    const w = text ? cutWords(text.replace(/[\r\n]+/g, ' ').trim(), 60) || null : null;
     if (w === this.waiting) return;
     this.waiting = w;
     this.showActivity();
@@ -562,7 +562,7 @@ class ControlBanner {
 
   /** What the agent is doing now ("Typing in Edge"): the running pill shows it after the mode; a new pill starts with it. */
   setActivity(label: string, foreground = false): void {
-    const base = cut(label.replace(/[\r\n]+/g, ' ').trim(), 60);
+    const base = cutWords(label.replace(/[\r\n]+/g, ' ').trim(), 60);
     if (!base) return;
     for (const fn of this.activityListeners) { try { fn(base); } catch { /* cosmetic */ } }
     this.base = base;
@@ -614,8 +614,18 @@ class ControlBanner {
   /** The thread under the pill: [{t: text, d: dimmed}], at most 3. An empty list clears it. */
   realtimeLines(lines: { t: string; d?: boolean }[]): void {
     if (!REALTIME_PILL_OS.has(process.platform) || !this.rtMic) return;
-    this.rtLines = JSON.stringify(lines.slice(-3).map(l => ({ t: cut(String(l.t).replace(/[\r\n]+/g, ' '), 300), d: !!l.d })));
+    this.rtLines = JSON.stringify(lines.slice(-3).map(l => ({ t: cutWords(String(l.t).replace(/[\r\n]+/g, ' '), MAX_LINE), d: !!l.d })));
     if (!this.paused) send(this.child, `LINES ${this.rtLines}`);
+  }
+
+  /**
+   * What the person has said so far in answer to the card on screen (realtime): shown in the card's text box, where they can
+   * read it, change it or send it themselves. Only a card with a text box, and only the pills that speak realtime's lines.
+   * Base64 of the UTF-8 text, as the card's own BANNER_REPLY: one line whatever was said.
+   */
+  cardDraft(text: string): boolean {
+    if (!REALTIME_PILL_OS.has(process.platform) || !this.paused?.input) return false;
+    return send(this.child, `DRAFT ${Buffer.from(cut(String(text).replace(/[\r\n]+/g, ' ').trim(), MAX_DRAFT), 'utf8').toString('base64')}`);
   }
 
   private rtMenu = '';                 // the right-click menu, as one JSON line
@@ -1054,6 +1064,21 @@ class ControlBanner {
 const MENU_ID = /^[a-z0-9:._-]{1,80}$/;
 /** The first n code points: a slice(0, n) can end between the halves of an emoji, which the macOS pill's JSON parser rejects. */
 const cut = (s: string, n: number): string => s.length <= n ? s : Array.from(s).slice(0, n).join('');
+/**
+ * As cut, for text the person reads on the pill: a text over the limit ends on a whole word and "…", never in the middle
+ * of a word and never with nothing to say that more followed. (One word longer than half the limit is cut inside.)
+ */
+export const cutWords = (s: string, n: number): string => {
+  const chars = Array.from(s);
+  if (chars.length <= n) return s;
+  const head = chars.slice(0, n - 1).join('');
+  const at = head.lastIndexOf(' ');
+  return `${(at >= n / 2 ? head.slice(0, at) : head).replace(/[\s,;:]+$/, '')}…`;
+};
+/** A thread line on the pill: longer than anything realtime sends whole (its result is at most 300 characters, plus the certainty). */
+const MAX_LINE = 600;
+/** A reply on the card is at most 2000 characters (pause-gate.ts): so is what is shown of it while it is said. */
+const MAX_DRAFT = 2000;
 const text = (v: unknown, max: number): string | null => typeof v === 'string' ? cut(v.replace(/[\r\n]+/g, ' ').trim(), max) : null;
 type MenuItem = { line: true } | { id: string; label: string; hint?: string; checked?: boolean; disabled?: boolean; fix?: boolean; children?: MenuItem[] };
 

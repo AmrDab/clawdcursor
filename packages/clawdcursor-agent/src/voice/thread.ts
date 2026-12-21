@@ -1,8 +1,8 @@
 /**
- * The thread under the pill (layout A): the last three lines, the older ones dimmed. A done line fades after 8 s and an
- * instant command's answer after 3 s. The pill only draws what it is given; the timing is here, and `onChange` sends the
- * list again each time it changes. A line too long for the pill rolls up like a teleprompter, so it stays longer: the fade
- * grows by 60 ms for each character past the first row.
+ * The thread under the pill (layout A): the last three lines, the older ones dimmed. A done line fades 8 s after it has been
+ * shown in full, and an instant command's answer 3 s after. The pill only draws what it is given; the timing is here, and
+ * `onChange` sends the list again each time it changes. A line too long for the pill rolls up row by row like a teleprompter
+ * (core/pill-text.ts), so its fade starts only once that roll is over: the last row is read as long as a short line is.
  */
 import type { PillLine } from './link';
 
@@ -10,8 +10,23 @@ export type LineKind = 'you' | 'ack' | 'step' | 'done' | 'instant';
 export const SHOWN = 3;
 export const DONE_FADE_MS = 8000;
 export const INSTANT_FADE_MS = 3000;
-export const ROW_CHARS = 48;      // about one row of the pill's thread
-export const READ_MS_PER_CHAR = 60;   // the pill's reading speed (about 200 words a minute)
+/** The fewest characters a row of the pill's thread holds (wide letters; ordinary text runs to about 48): a longer line may roll. */
+export const ROW_CHARS = 36;
+/** The pill's roll (core/pill-text.ts): a row is held 60 ms a character, about 200 words a minute, and at least 1.2 s; then it slides up over 250 ms. */
+export const READ_MS_PER_CHAR = 60;
+export const ROW_MIN_MS = 1200;
+export const SLIDE_MS = 250;
+
+/**
+ * How long the pill may take to roll this line to its last row, at most; 0 when it fits one row for sure. The pill breaks the
+ * line with its own font, so the count of rows is taken at the narrowest (ROW_CHARS), and every character is given its
+ * reading time: never less than the real roll, so no row is cut short by the fade.
+ */
+export function rollMs(line: string): number {
+  if (line.length <= ROW_CHARS) return 0;
+  const rows = Math.ceil(line.length / ROW_CHARS);
+  return Math.max(line.length * READ_MS_PER_CHAR, (rows - 1) * ROW_MIN_MS) + (rows - 1) * SLIDE_MS;
+}
 
 interface Entry { kind: LineKind; text: string; timer: ReturnType<typeof setTimeout> | null }
 
@@ -28,7 +43,7 @@ export class Thread {
     if (kind === 'you') this.entries = this.drop(e => e.kind === 'done' || e.kind === 'instant' || e.kind === 'ack');
     const entry: Entry = { kind, text: line, timer: null };
     const base = kind === 'done' ? DONE_FADE_MS : kind === 'instant' ? INSTANT_FADE_MS : 0;
-    const fade = base ? base + Math.max(0, line.length - ROW_CHARS) * READ_MS_PER_CHAR : 0;
+    const fade = base ? base + rollMs(line) : 0;
     if (fade) {
       entry.timer = setTimeout(() => { this.entries = this.entries.filter(e => e !== entry); this.send(); }, fade);
       entry.timer.unref?.();

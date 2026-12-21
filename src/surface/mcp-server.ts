@@ -40,6 +40,7 @@ import { refusalBefore, afterCall, forgetScreenIfActed, guardedCall } from '../t
 import { OPAQUE_MARK } from '../tools/blind-hints';
 import { BATCH_MAX_STEPS } from '../core/stated-limits';
 import { bareStepName } from '../tools/batch';
+import { withArgAliases } from '../tools/arg-aliases';
 
 // ── Typed SDK boundary (#115) ────────────────────────────────────────────────
 //
@@ -355,6 +356,8 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
         if (COMPOUND_TOOLS.has(tool.name)) {
           const more = undeclaredArgs.getStore();
           if (more) params = { ...more, ...params };
+          // Again here, after the merge: the guards below read the arguments by their real names (arg-aliases.ts).
+          params = withArgAliases(tool.name, callAction, params ?? {});
         }
         const action = callAction;
         // What the user answered on a card this session asked while no call of its was waiting (pause-gate.ts): once, ahead
@@ -391,8 +394,9 @@ export async function createMcpServer(options: CreateMcpServerOptions): Promise<
         const acted = () => actRecord(wasIn);
         const releasePill = controlBanner.hold();  // the call has control until it returns, waits included
         sessionLog.running(tool.name, action, clientInfo());
-        // withTurnBudget: the call's waits for the user (control.ts) end before a host's 60 s call limit.
-        const run = await withSteps(tool.name, action, () => inMcpSession(sessionStartedAt ?? started, () => withTurnBudget(() => asPauseOwner(sessionId, () => tool.handler(params, ctx), extra?.signal))));  // where the call's time went
+        // withTurnBudget: the call's waits for the user (control.ts) end before a host's 60 s call limit, and a call the host
+        // cancels (extra.signal) acts no more.
+        const run = await withSteps(tool.name, action, () => inMcpSession(sessionStartedAt ?? started, () => withTurnBudget(() => asPauseOwner(sessionId, () => tool.handler(params, ctx), extra?.signal), extra?.signal)));  // where the call's time went
         releasePill();
         if (!run.ok) {
           // A handler throw (e.g. projected tools' toolContextToAgent when the
@@ -580,7 +584,14 @@ function keepUndeclaredArgs(server: McpServerLike, declared: Map<string, Set<str
   handlers.set('tools/call', (req, extra) => {
     const p = (req as { params?: { name?: unknown; arguments?: unknown } }).params;
     const known = typeof p?.name === 'string' ? declared.get(p.name) : undefined;
-    const args = p?.arguments;
+    let args = p?.arguments;
+    // First, before zod: a near-miss name is read as the parameter it can only mean (`points` for `path`, arg-aliases.ts).
+    // Any tool, granular too: there zod would drop the name, or refuse the call for the required one it stands for.
+    if (typeof p?.name === 'string' && args && typeof args === 'object' && !Array.isArray(args)) {
+      const a = args as Record<string, unknown>;
+      const read = withArgAliases(p.name, typeof a.action === 'string' ? a.action : undefined, a);
+      if (read !== a) { args = read; req = { ...(req as object), params: { ...p, arguments: read } }; }
+    }
     if (!known || !args || typeof args !== 'object' || Array.isArray(args)) return original(req, extra);
     const more = Object.fromEntries(Object.entries(args).filter(([k]) => !known.has(k)));
     return Object.keys(more).length ? undeclaredArgs.run(more, () => original(req, extra)) : original(req, extra);

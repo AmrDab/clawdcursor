@@ -560,6 +560,22 @@ describe('CLAWD_WAKE_TRACE', () => {
 
 describe('stop while the agent is starting', () => {
   const tick = () => new Promise(res => setTimeout(res, 30));
+  it('a stop cancels the calls still in the shared server, and each agent process is given the server\'s own address for it', async () => {
+    const r = rig({ hold: true });
+    const stopCalls = vi.fn();
+    const lease = vi.fn(() => ({ url: 'http://127.0.0.1:1/mcp/abc', end() {} }));
+    Object.assign(r.bridge, { stopCalls, lease });
+    let typed: (l: string) => void = () => {};
+    r.deps.typedInput = cb => { typed = cb; return () => {}; };
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await vi.waitFor(() => expect(r.newAgent).toHaveBeenCalledTimes(1));
+    const server = r.newAgent.mock.calls[0][3] as unknown as { lease: () => { url: string } };
+    expect(server.lease().url).toBe('http://127.0.0.1:1/mcp/abc');
+    typed('stop');
+    await tick();
+    expect(stopCalls).toHaveBeenCalledTimes(1);
+    r.quit(); await done; r.cleanup();
+  });
   it('a "stop" typed while the agent is still starting cancels the request: it is never sent, and the warm-up is left alone', async () => {
     let up!: () => void;
     const r = rig({ hold: true, warm: () => new Promise(res => { up = () => res({ ok: true }); }) });
@@ -638,7 +654,9 @@ describe('the pill menu, as run.ts wires it', () => {
     link.onChoose!('model:codex:default');
     expect(readRealtimeConfig(r.dataDir)).toEqual({ agent: 'codex' });
     expect(r.lines).toContain('Model: Codex default.');
-    expect(r.newAgent).toHaveBeenCalledTimes(1);           // nothing restarts until a request comes
+    // The fresh agent is started at the choice, not at the next request: that request does not pay for the start.
+    await vi.waitFor(() => expect(r.newAgent).toHaveBeenCalledTimes(2), { timeout: 2000, interval: 5 });
+    expect(r.sent).toEqual([]);
     await speakOnce(r);
     expect(r.newAgent).toHaveBeenCalledTimes(2);
     expect(r.newAgent.mock.calls[1][0]).toBe('codex');
@@ -647,6 +665,27 @@ describe('the pill menu, as run.ts wires it', () => {
     expect(r.sent).toEqual(['draw a clock']);
     link.onChoose!('model:claude:opus');
     expect(readRealtimeConfig(r.dataDir)).toEqual({ agent: 'claude', model: 'opus' });
+    r.quit(); await done; r.cleanup();
+  });
+  it('a model chosen while a request runs leaves that request alone: the fresh agent starts when it ends', async () => {
+    const r = rig({ hold: true, codex: true });
+    let finish!: () => void;
+    const first: VoiceAgent = { followUps: true, send: () => new Promise(res => { finish = () => res({ ok: true, text: 'ok' }); }), abort() {}, close: () => r.events.push('first closed') };
+    const base = r.newAgent.getMockImplementation()!;
+    r.newAgent.mockImplementationOnce(((which: string) => { base(which); return first; }) as never);
+    const link = menuLink(); (r.bridge as unknown as { link: Link }).link = link;
+    let typed: (l: string) => void = () => {};
+    r.deps.typedInput = cb => { typed = cb; return () => {}; };
+    const done = runVoice({}, ctx(r.dataDir), r.deps);
+    await vi.waitFor(() => expect(r.newAgent).toHaveBeenCalledTimes(1), { timeout: 2000, interval: 5 });
+    typed('draw a clock');
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'), { timeout: 2000, interval: 5 });
+    link.onChoose!('model:codex:default');
+    await new Promise(res => setTimeout(res, 50));
+    expect(r.newAgent).toHaveBeenCalledTimes(1);
+    expect(r.events).not.toContain('first closed');
+    finish();
+    await vi.waitFor(() => { expect(r.newAgent).toHaveBeenCalledTimes(2); expect(r.events).toContain('first closed'); }, { timeout: 2000, interval: 5 });
     r.quit(); await done; r.cleanup();
   });
   it('an agent that is not installed shows disabled and cannot be chosen', async () => {
@@ -940,8 +979,73 @@ describe('what Claude Code runs on is said once at the start', () => {
     expect(r.lines.filter(l => l.startsWith('Claude Code runs on'))).toEqual(['Claude Code runs on your sign-in (claude.ai, max subscription): ANTHROPIC_API_KEY in the environment is not passed to it.']);
     expect(r.newAgent.mock.calls[0][1]).toMatchObject({ dropEnv: ['ANTHROPIC_API_KEY'] });
   });
-  it('only a key: said too, so that the billing is no surprise', async () => {
-    const r = await run({ detail: 'api_key', keyEnv: ['ANTHROPIC_API_KEY'] });
-    expect(r.lines.filter(l => l.startsWith('Claude Code runs on'))).toEqual(["Claude Code runs on ANTHROPIC_API_KEY from the environment (it is not signed in to a plan): requests are billed to that key's account."]);
+});
+
+describe('an agent on an API key: asked before realtime starts, never billed unnoticed', () => {
+  const onKey: Partial<CliStatus> = { detail: 'api_key', keyEnv: ['ANTHROPIC_API_KEY'] };
+  const run = async (o: { isTTY?: boolean; answer?: string; env?: NodeJS.ProcessEnv; codex?: Partial<CliStatus>; claude?: Partial<CliStatus>; agent?: string } = {}) => {
+    const r = rig({ isTTY: o.isTTY });
+    const asked: string[] = [];
+    r.deps.detect = { claude: async () => ({ ...cli('claude'), ...(o.claude ?? onKey) }), codex: async () => (o.codex ? { ...cli('codex'), ...o.codex } : cli('codex', false)) };
+    r.deps.askLine = async q => { asked.push(q); return o.answer ?? ''; };
+    r.deps.env = o.env ?? {};
+    const res = await runVoice({ agent: o.agent }, ctx(r.dataDir), r.deps);
+    r.cleanup();
+    return { ...r, res, asked };
+  };
+  it('no terminal: it does not start (no server, no agent, no Ready), and says how to sign in or opt in', async () => {
+    const r = await run({ isTTY: false });
+    expect(r.res.exitCode).toBe(1);
+    expect(r.asked).toEqual([]);
+    expect(r.lines).toEqual(['Claude Code is not signed in to a plan. It would run on ANTHROPIC_API_KEY from the environment. Nothing was run, so nothing was billed. To use your plan, run `claude` once and sign in. To run on the key, set CLAWDCURSOR_ALLOW_API_KEY=1.']);
+    expect(r.startServer).not.toHaveBeenCalled();
+    expect(r.newAgent).not.toHaveBeenCalled();
+  });
+  it('a terminal, and the person stops: nothing starts; a signed-in Codex is offered', async () => {
+    const r = await run({ isTTY: true, answer: '2', codex: { detail: 'Logged in using ChatGPT' } });
+    expect(r.res.exitCode).toBe(1);
+    expect(r.asked).toHaveLength(1);
+    expect(r.lines.at(-1)).toBe('Stopped. Nothing was run, so nothing was billed. To use your plan, run `claude` once and sign in. Or use Codex, which is signed in: `clawdcursor realtime --agent codex`.');
+    expect(r.startServer).not.toHaveBeenCalled();
+    expect(r.newAgent).not.toHaveBeenCalled();
+  });
+  it('a terminal, and the person chooses the key: realtime starts on it', async () => {
+    const r = await run({ isTTY: true, answer: '1' });
+    expect(r.res.exitCode).toBe(0);
+    expect(r.lines).toContain("  1. Use the key: requests are billed to that key's account.");
+    expect(r.lines.some(l => l.startsWith('Using the key'))).toBe(true);
+    expect(r.newAgent.mock.calls[0][1]).toMatchObject({ keyEnv: ['ANTHROPIC_API_KEY'] });
+  });
+  it('CLAWDCURSOR_ALLOW_API_KEY=1: starts with one line and no question, with no terminal too', async () => {
+    const r = await run({ isTTY: false, env: { CLAWDCURSOR_ALLOW_API_KEY: '1' } });
+    expect(r.res.exitCode).toBe(0);
+    expect(r.asked).toEqual([]);
+    expect(r.lines).toContain("Claude Code runs on ANTHROPIC_API_KEY from the environment (CLAWDCURSOR_ALLOW_API_KEY is set): requests are billed to that key's account.");
+    expect(r.newAgent).toHaveBeenCalledTimes(1);
+  });
+  it('Codex signed in with an API key is asked about the same way', async () => {
+    const r = await run({ isTTY: false, agent: 'codex', claude: {}, codex: { detail: 'Logged in using an API key', keyLogin: true } });
+    expect(r.res.exitCode).toBe(1);
+    expect(r.lines[0]).toMatch(/^Codex is not signed in to a plan\. It would run on the API key it is signed in with\. Nothing was run/);
+    expect(r.lines[0]).toMatch(/Or use Claude Code, which is signed in: `clawdcursor realtime --agent claude`\.$/);
+    expect(r.newAgent).not.toHaveBeenCalled();
+  });
+  it('the pill menu does not switch to an agent that is on a key: it shows as "sign in first", and choosing it changes nothing', async () => {
+    const r = rig({ hold: true });
+    r.deps.detect = { claude: async () => ({ ...cli('claude'), ...onKey }), codex: async () => ({ ...cli('codex'), detail: 'Logged in using ChatGPT' }) };
+    r.deps.env = {};
+    const link = { menus: [] as { items: { id?: string; children?: { id?: string; hint?: string; disabled?: boolean }[] }[] }[], pill() {}, level() {}, lines() {}, answer() {}, menu(m: never) { this.menus.push(m); } } as unknown as Link & { menus: { items: { id?: string; children?: { id?: string; hint?: string; disabled?: boolean }[] }[] }[] };
+    (r.bridge as unknown as { link: Link }).link = link;
+    const done = runVoice({ agent: 'codex' }, ctx(r.dataDir), r.deps);
+    await vi.waitFor(() => {
+      const model = link.menus.at(-1)!.items.find(i => i.id === 'model')!;
+      expect(model.children!.find(c => c.id === 'model:claude:default')).toMatchObject({ disabled: true, hint: 'sign in first' });
+    }, { timeout: 2000, interval: 5 });
+    link.onChoose!('model:claude:default');
+    await new Promise(res => setTimeout(res, 50));
+    expect(readRealtimeConfig(r.dataDir)).toEqual({});
+    expect(r.newAgent).toHaveBeenCalledTimes(1);
+    expect(r.newAgent.mock.calls[0][0]).toBe('codex');
+    r.quit(); await done; r.cleanup();
   });
 });

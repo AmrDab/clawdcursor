@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import * as http from 'http';
-import { disallowedMethod, sameToken, startBridge, type Bridge, type ToolResult, type Upstream } from '../src/voice/bridge';
+import { STOPPED_CALL, disallowedMethod, sameToken, startBridge, type Bridge, type ToolResult, type Upstream } from '../src/voice/bridge';
 
 class FakeUpstream implements Upstream {
   instructions = 'use names first';
@@ -202,6 +202,133 @@ describe('a call ends with its request', () => {
     req.destroy();
     await new Promise(r => setTimeout(r, 300));
     expect(signal!.aborted).toBe(true);
+  });
+});
+
+/**
+ * clawdcursor as the bridge sees it, with the pill's Pause: a call waits on the hold and acts at the Resume, unless its
+ * cancel came first (what core does with a cancelled call: src/__tests__/call-cancel.test.ts).
+ */
+class HeldUpstream extends FakeUpstream {
+  acted: string[] = [];
+  notes: [string, Record<string, unknown>][] = [];
+  private resume: (() => void)[] = [];
+  held = false;
+  release() { this.held = false; for (const r of this.resume.splice(0)) r(); }
+  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult> {
+    this.calls.push([name, args]);
+    if (this.held) {
+      await new Promise<void>((res, rej) => {
+        this.resume.push(res);
+        signal?.addEventListener('abort', () => rej(new Error('This operation was aborted')), { once: true });
+      });
+    }
+    if (signal?.aborted) throw new Error('This operation was aborted');
+    this.acted.push(String(args.label ?? name));
+    return { content: [{ type: 'text', text: 'done' }] };
+  }
+  notify(method: string, params: Record<string, unknown>) { this.notes.push([method, params]); }
+  onNotification() { /* nothing comes back in these tests */ }
+}
+const pathOf = (url: string) => new URL(url).pathname;
+const batch = (label: string) => rpc('tools/call', { name: 'batch', arguments: { label } }, 7);
+const settle = () => new Promise(r => setTimeout(r, 50));
+
+describe('a stopped request\'s calls never act (found live 2026-12-20)', () => {
+  it('the log: the agent\'s batch waits on the Pause, realtime stops the request, the person clicks Resume: it does not act, and says stopped', async () => {
+    const up = new HeldUpstream();
+    bridge = await startBridge(up);
+    const codex = bridge.lease!();
+    expect(codex.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp\/[0-9a-f]{16}$/);
+    up.held = true;                                                           // 09:40:32 control.hold by the pill
+    const horse = post(bridge, batch('draw the horse'), { path: pathOf(codex.url) });   // 09:40:45 the batch arrives and waits
+    await settle();
+    expect(up.calls).toHaveLength(1);
+    expect(up.acted).toEqual([]);
+    codex.end();                                                              // "hey realtime": the request is stopped, its agent killed
+    const r = await horse;                                                    // the call ends now, not at the Resume
+    expect(r.json.result.isError).toBe(true);
+    expect(r.json.result.content[0].text).toBe(`batch: ${STOPPED_CALL}`);
+    up.release();                                                             // 09:41:02 control.release
+    await settle();
+    expect(up.acted).toEqual([]);                                             // 09:41:04: nothing
+
+    // The next request (a new agent process, a new address) is not affected.
+    const next = bridge.lease!();
+    const ok = await post(bridge, batch('open tradingview'), { path: pathOf(next.url) });
+    expect(ok.json.result.isError).toBeFalsy();
+    expect(up.acted).toEqual(['open tradingview']);
+  });
+
+  it('a call the killed agent sends after the stop is refused, and nothing reaches clawdcursor', async () => {
+    const up = new HeldUpstream();
+    bridge = await startBridge(up);
+    const old = bridge.lease!();
+    old.end();
+    for (const body of [batch('late'), rpc('tools/list'), init]) {
+      const r = await post(bridge, body, { path: pathOf(old.url) });
+      expect(r.status).toBe(410);
+      expect(r.json.error).toBe(STOPPED_CALL);
+    }
+    expect((await post(bridge, batch('x'), { path: '/mcp/00000000deadbeef' })).status).toBe(410);   // an address never given
+    expect((await post(bridge, batch('x'), { path: '/mcp/../mcp' })).status).toBe(404);
+    expect(up.calls).toEqual([]);
+    old.end();   // twice is once
+  });
+
+  it('ending one process ends only its calls: another process\'s call waiting on the same Pause goes on at the Resume', async () => {
+    const up = new HeldUpstream();
+    bridge = await startBridge(up);
+    const a = bridge.lease!(), b = bridge.lease!();
+    up.held = true;
+    const stale = post(bridge, batch('stale'), { path: pathOf(a.url) });
+    const live = post(bridge, batch('live'), { path: pathOf(b.url) });
+    await settle();
+    a.end();
+    expect((await stale).json.result.content[0].text).toBe(`batch: ${STOPPED_CALL}`);
+    up.release();
+    expect((await live).json.result.isError).toBeFalsy();
+    expect(up.acted).toEqual(['live']);
+  });
+
+  it('stopCalls: an instant command waiting on the Pause is cancelled too; the media keys and the next command are not', async () => {
+    const up = new HeldUpstream();
+    bridge = await startBridge(up);
+    up.held = true;
+    const instant = bridge.caller.call('window', { action: 'open_app', label: 'open paint' }).catch(e => e as Error);
+    const media = bridge.direct.call('computer', { action: 'key', label: 'volume up' });
+    await settle();
+    bridge.stopCalls!();
+    expect(((await instant) as Error).message).toBe(STOPPED_CALL);
+    up.release();
+    await media;
+    expect(up.acted).toEqual(['volume up']);
+    expect((await bridge.caller.call('window', { action: 'open_app', label: 'open notepad' })).ok).toBe(true);
+    expect(up.acted).toEqual(['volume up', 'open notepad']);
+  });
+
+  it('an upstream that answers a cancelled call all the same: the answer is dropped, not scored', async () => {
+    const up = new FakeUpstream();
+    let answer: (r: ToolResult) => void = () => {};
+    up.callTool = () => new Promise<ToolResult>(res => { answer = res; });
+    bridge = await startBridge(up);
+    const call = bridge.caller.call('accessibility', { action: 'invoke' }).catch(e => e as Error);
+    await settle();
+    bridge.stopCalls!();
+    answer({ content: [{ type: 'text', text: 'Invoked (read back ✓) "OK"' }] });
+    expect(((await call) as Error).message).toBe(STOPPED_CALL);
+    expect(bridge.certainty.describe()).toBe('');
+  });
+
+  it('what a stopped request asked the person is withdrawn over the link: at stopCalls and when its process ends, once', async () => {
+    const up = new HeldUpstream();
+    bridge = await startBridge(up, { rtToken: 'r'.repeat(64) });
+    const ends = () => up.notes.filter(([m]) => m === 'realtime/requestEnd');
+    bridge.stopCalls!();
+    expect(ends()).toEqual([['realtime/requestEnd', { token: 'r'.repeat(64) }]]);
+    const l = bridge.lease!();
+    l.end(); l.end();
+    expect(ends()).toHaveLength(2);
   });
 });
 

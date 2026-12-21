@@ -39,6 +39,7 @@ import { EXPECT_SCHEMA } from '../core/verify/assertions';
 import { COMPOUND_ROUTE_INDEX, type ActionRoute } from './compact-routes';
 import { COST_CLASS_BY_TOOL } from './cost-class';
 import { isActingAction } from '../core/result-codes';
+import { withArgAliases } from './arg-aliases';
 
 /** Arguments that limit a call to one app's window. */
 const WINDOW_SCOPE_ARGS = ['processId', 'processName', 'title', 'windowId'];
@@ -285,6 +286,8 @@ async function dispatchCompound(
   if (!granular) {
     return { text: `${compoundName}: delegate "${route.delegate}" not registered`, isError: true };
   }
+  // A near-miss name that can only mean one of this action's parameters (`points` for `path`) is read as it (arg-aliases.ts).
+  args = withArgAliases(compoundName, actionName, args);
 
   // Computer-use sends a point as `coordinate:[x,y]` (#410): x and y for a pointer action, unless they are given.
   const point = Array.isArray(args.coordinate) && args.coordinate.length === 2 && args.coordinate.every(n => typeof n === 'number')

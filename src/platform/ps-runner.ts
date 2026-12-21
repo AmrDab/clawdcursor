@@ -81,6 +81,8 @@ export class PSRunner {
         '-File', BRIDGE_SCRIPT,
       ], psOpts({ stdio: ['pipe', 'pipe', 'pipe'] as ['pipe', 'pipe', 'pipe'], windowsHide: true }));
       this.proc = proc;
+      // A write to a bridge that already exited is EPIPE on this stream, never an uncaught error: its exit rejects the calls.
+      proc.stdin!.on('error', () => { /* reported by the exit handler */ });
 
       this.rl = readline.createInterface({ input: proc.stdout! });
 

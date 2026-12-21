@@ -39,6 +39,35 @@ describe('handleRealtimeNotification', () => {
     expect(t.lines).toHaveBeenCalledWith([{ t: 'On it.', d: true }]);
     expect(t.answer.mock.calls).toEqual([[3, { choice: 1 }], [3, { reply: 'Adele' }], [3, { resume: true }], [3, { end: true }]]);
   });
+  it('realtime/draft shows the words said so far on the card: with the token, an id and a text; a target without it refuses', () => {
+    const draft = vi.fn(() => true);
+    const t = { ...target(), draft };
+    expect(handleRealtimeNotification(note('draft', { id: 3, text: 'Just say hi' }), TOKEN, t)).toBe(true);
+    expect(draft).toHaveBeenCalledWith(3, 'Just say hi');
+    expect(handleRealtimeNotification(note('draft', { id: 3, text: 'x' }, 'wrong'), TOKEN, t)).toBe(false);
+    expect(handleRealtimeNotification(note('draft', { id: '3', text: 'x' }), TOKEN, t)).toBe(false);
+    expect(handleRealtimeNotification(note('draft', { id: 3 }), TOKEN, t)).toBe(false);
+    expect(draft).toHaveBeenCalledTimes(1);
+    expect(handleRealtimeNotification(note('draft', { id: 3, text: 'x' }), TOKEN, target())).toBe(false);
+  });
+  it('the real target: a spoken free reply answers a card that has options (it comes back as the reply, beside no choice), and a draft only goes to the card that is up', async () => {
+    const { bannerTarget } = await import('../core/realtime-link');
+    pauseGate.__resetForTests();
+    const shown = vi.spyOn(controlBanner, 'showPaused').mockImplementation(() => {});
+    const running = vi.spyOn(controlBanner, 'showRunning').mockImplementation(() => {});
+    const drafted = vi.spyOn(controlBanner, 'cardDraft').mockReturnValue(true);
+    try {
+      expect(bannerTarget.draft!(1, 'no card is up')).toBe(false);
+      const asked = pauseGate.requestWithReply({ message: 'Draw on checkerboard Paint?', choices: ['Draw on the checkerboard', 'Open a new blank canvas'] });
+      await Promise.resolve();
+      const id = pauseGate.current()!.id;
+      expect(bannerTarget.draft!(id + 1, 'another card')).toBe(false);
+      expect(bannerTarget.draft!(id, 'Use the canvas')).toBe(true);
+      expect(drafted).toHaveBeenCalledWith('Use the canvas');
+      expect(bannerTarget.answer(id, { reply: 'Use the canvas that is already open.' })).toBe(true);
+      expect(await asked).toEqual({ outcome: 'replied', reply: 'Use the canvas that is already open.' });
+    } finally { shown.mockRestore(); running.mockRestore(); drafted.mockRestore(); pauseGate.__resetForTests(); }
+  });
   it('a missing, wrong or non-string token is ignored: nothing is driven, nothing answered', () => {
     const t = target();
     for (const token of [undefined, '', 'b'.repeat(64), 'a'.repeat(63), 12345, null]) {

@@ -24,7 +24,7 @@ export const VOICE_PROMPT = [
   "A web task that does not need the person's sign-ins (a search, looking something up, reading or filling in a public page, an online test): the browser tool. navigate opens the page in clawdcursor's own browser, with no connect first; read it with page_context or read_text (raise maxLength for a long page); act with click by visible text or selector, type, select_option. No screenshots, except a screenshot_region of an image the task needs (a picture puzzle).",
   'A site the person is signed in to (their mail, bank, accounts): their own browser, by element names (accessibility find, invoke, smart_click); a screenshot only as a last resort, and never restart their browser.',
   'A desktop app: element names (accessibility invoke and set_value), smart_click by visible label, keyboard shortcuts, window open_app. Do not start with a screenshot.',
-  'Drawing, or placing or moving things on a canvas or board (Paint, a whiteboard, sticky notes on a board): one screenshot at the start to find the canvas and its objects, then plan every stroke or move and send them in ONE batch (up to 40 steps; drag_path takes many points), then one screenshot_region check. In that batch pick tools and colours by name (accessibility invoke or smart_click): only strokes and moves use coordinates.',
+  'Drawing, or placing or moving things on a canvas or board (Paint, a whiteboard, sticky notes on a board): one screenshot at the start to find the canvas and its objects, then plan every stroke or move and send them in ONE batch (up to 40 steps; one drag_path draws a whole stroke through its path, an array of {"x":n,"y":n}), then one screenshot_region check. In that batch pick tools and colours by name (accessibility invoke or smart_click): only strokes and moves use coordinates.',
   'Otherwise, a screenshot only after a name-based action has failed.',
   '"The note", "this", "it", "here" and "the window" mean what is in the app in front: never open another app for them.',
   'Change what is already there in place (fill, recolour, move, resize, edit): never delete or redo work the person can see unless they asked.',
@@ -41,7 +41,7 @@ export interface AgentReply { ok: boolean; text: string; /** The request was abo
 export interface VoiceAgent {
   /** One request at a time (the session guarantees it). Never rejects: a failure is a reply with ok=false. */
   send(text: string): Promise<AgentReply>;
-  /** Stop the running request now: the agent process is killed, and the next send starts a fresh one. The reply still carries the calls made so far. */
+  /** Stop the running request now: the agent process is killed, and the next send goes to a fresh one. The reply still carries the calls made so far. */
   abort(): void;
   /** Kill the process and remove the temporary files. */
   close(): void;
@@ -57,7 +57,10 @@ export interface VoiceAgent {
 
 export type Spawn = typeof start;
 
-/** A conversation left alone this long is not continued: the next request starts a fresh one (a day-long conversation costs tokens on every turn). */
+/**
+ * A conversation left alone this long is not continued: it is dropped and a fresh process is started at once, waiting on
+ * stdin (no model call), so the next request does not pay for the start (a day-long conversation costs tokens on every turn).
+ */
 export const ROTATE_AFTER_MS = 10 * 60_000;
 
 export interface AgentOptions { cli: CliStatus & { exe: string }; node: string; coreEntry: string; model?: string; spawn?: Spawn; now?: () => number;
@@ -65,8 +68,19 @@ export interface AgentOptions { cli: CliStatus & { exe: string }; node: string; 
   trace?: AgentTrace;
   /** The saved lessons that fit a request (learn.ts); `skip` are the ones this conversation was already given. Never screen text: the agent's own words from earlier runs. */
   notes?: (request: string, skip: ReadonlySet<string>) => string[];
-  /** Realtime's shared server (bridge.ts): the agent connects to it instead of starting a clawdcursor of its own; `runId` is the one that server runs under. */
-  server?: McpHttp & { runId: string } }
+  /**
+   * Realtime's shared server (bridge.ts): the agent connects to it instead of starting a clawdcursor of its own; `runId` is the one that server runs under.
+   * `lease`: an address for one agent process. Each process started gets its own, ended when the process is stopped or gone:
+   * its calls still in the server are cancelled, and a call it sends after that is refused.
+   */
+  server?: McpHttp & { runId: string; lease?: () => { url: string; end(): void } } }
+
+type Lease = { url: string; end(): void } | null;
+/** The shared server's entry for one process: its own address when the server gives leases. */
+function leased(server: NonNullable<AgentOptions['server']>): { entry: McpHttp; lease: Lease } {
+  const lease = server.lease?.() ?? null;
+  return { entry: { url: lease?.url ?? server.url, token: server.token }, lease };
+}
 
 function spawnEnv(c: CliCommand): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, ...c.env };
@@ -80,7 +94,7 @@ export function claudeVoiceCommand(o: { exe: string; model?: string; mcpConfigPa
   return { ...c, stdin: undefined };   // requests are written one by one, not up front
 }
 
-export function codexVoiceCommand(o: { exe: string; model?: string; entry: McpEntry | McpHttp; workDir: string; lastMessagePath: string; task: string }): CliCommand {
+export function codexVoiceCommand(o: { exe: string; model?: string; entry: McpEntry | McpHttp; workDir: string; lastMessagePath: string; task: string; dropEnv?: string[] }): CliCommand {
   return codexTaskCommand({ ...o, systemPrompt: VOICE_PROMPT });
 }
 
@@ -88,6 +102,8 @@ export class ClaudeVoiceAgent implements VoiceAgent {
   readonly followUps = true;
   readonly runId: string;
   private child: ChildProcess | null = null;
+  /** The running process's address on the shared server: ended wherever the process is (kill, rotate, exit). */
+  private lease: Lease = null;
   private workDir: string | null = null;
   private pending: ((r: AgentReply) => void) | null = null;
   private warming: ((r: { ok: boolean; note?: string }) => void) | null = null;
@@ -105,11 +121,14 @@ export class ClaudeVoiceAgent implements VoiceAgent {
   private launch(): ChildProcess {
     this.workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawdcursor-voice-'));   // an empty cwd: none of the person's CLAUDE.md
     const mcpConfigPath = path.join(this.workDir, 'mcp.json');
-    const entry = this.o.server ?? mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: this.runId });
+    const shared = this.o.server ? leased(this.o.server) : null;
+    this.lease = shared?.lease ?? null;
+    const entry = shared?.entry ?? mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: this.runId });
     fs.writeFileSync(mcpConfigPath, claudeMcpConfig(entry), { flag: 'wx', mode: 0o600 });
     const c = claudeVoiceCommand({ exe: this.o.cli.exe, model: this.o.model, mcpConfigPath, dropEnv: this.o.cli.dropEnv });
     const child = this.spawn(c.cmd, c.args, { cwd: this.workDir, env: spawnEnv(c), stdio: ['pipe', 'pipe', 'pipe'] });
     this.rest = ''; this.lastText = ''; this.stderr = '';
+    this.sentNotes.clear();   // a new process is a new conversation
     child.stdout!.on('data', (d: Buffer) => this.onData(d));
     child.stderr!.on('data', (d: Buffer) => { this.stderr = (this.stderr + d.toString('utf8')).slice(-2000); });
     child.stdin!.on('error', () => { /* the agent exited before reading */ });
@@ -135,6 +154,7 @@ export class ClaudeVoiceAgent implements VoiceAgent {
       this.lastText = '';
       const p = this.pending; this.pending = null;
       this.lastDoneAt = (this.o.now ?? Date.now)();
+      this.armIdle();
       const calls = this.rec.calls(); this.rec.reset();
       p?.({ ok: ev.error !== true, text, ...(calls.length ? { calls } : {}) });
     }
@@ -158,8 +178,12 @@ export class ClaudeVoiceAgent implements VoiceAgent {
   /** The process is gone already: its folder goes now. */
   private dispose(): void {
     this.child = null;
+    this.endLease();
     if (this.workDir) { removeDir(this.workDir); this.workDir = null; }
   }
+
+  /** The process is stopped or gone: no call of its acts from here on (bridge.ts Lease). Before the kill, which takes a moment. */
+  private endLease(): void { const l = this.lease; this.lease = null; l?.end(); }
 
   private warmed(r: { ok: boolean; note?: string }): void {
     const w = this.warming; this.warming = null;
@@ -181,44 +205,62 @@ export class ClaudeVoiceAgent implements VoiceAgent {
   /** When the last request finished; null until there has been one (a process only warmed up has no conversation to drop). */
   private lastDoneAt: number | null = null;
 
+  /** Drops the idle conversation when its time is up and starts the next process, so that the start is not paid at the next request. */
+  private idle: ReturnType<typeof setTimeout> | null = null;
+  private armIdle(): void {
+    this.disarmIdle();
+    this.idle = setTimeout(() => { if (this.child && !this.pending) { this.rotate(); this.child = this.launch(); } }, ROTATE_AFTER_MS);
+    this.idle.unref?.();
+  }
+  private disarmIdle(): void { if (this.idle) clearTimeout(this.idle); this.idle = null; }
+
   send(text: string): Promise<AgentReply> {
+    this.disarmIdle();
+    // The timer above does this on time; this is for a timer that ran late (the computer slept).
     if (this.child && !this.pending && this.lastDoneAt !== null && (this.o.now ?? Date.now)() - this.lastDoneAt > ROTATE_AFTER_MS) this.rotate();
-    if (!this.child) this.sentNotes.clear();
+    this.child ??= this.launch();
     const notes = this.o.notes?.(text, this.sentNotes) ?? [];
     for (const n of notes) this.sentNotes.add(n);
     const body = notesBlock(notes) + text;
     this.o.trace?.request(body);
     this.rec.reset();
     const reply = new Promise<AgentReply>(resolve => {
-      this.child ??= this.launch();
       this.pending = resolve;
-      this.child.stdin!.write(streamJsonUser(body));
+      this.child!.stdin!.write(streamJsonUser(body));
     });
     return this.o.trace ? reply.then(r => { this.o.trace?.end(r.ok, r.text); return r; }) : reply;
   }
 
-  /** End the idle process quietly: nothing is waiting on it, and the next send starts a new conversation. */
+  /** End the idle process quietly: nothing is waiting on it, and the next process is a new conversation. */
   private rotate(): void {
     const child = this.child, dir = this.workDir;
     this.child = null; this.workDir = null; this.lastDoneAt = null;
+    this.endLease();
     if (!child) return;
     killTree(child.pid);
     if (dir) removeAfterExit(child, dir);
   }
 
-  abort(): void {
+  /** The stopped process is replaced at once (waiting on stdin, no model call): the request after a Stop does not pay for the start. */
+  abort(): void { if (this.kill()) this.child = this.launch(); }
+
+  close(): void { this.kill(); }
+
+  /** True when there was a process to kill. */
+  private kill(): boolean {
+    this.disarmIdle();
     const child = this.child;
-    if (!child) return;
+    if (!child) return false;
     // Kill first, then remove the folder once the process has let go of it (on Windows a folder in use cannot be removed).
     const dir = this.workDir;
-    this.child = null; this.workDir = null;
+    this.child = null; this.workDir = null; this.lastDoneAt = null;
+    this.endLease();
     killTree(child.pid);
     if (dir) removeAfterExit(child, dir);
     const p = this.pending; this.pending = null;
     p?.(this.withCalls({ ok: false, text: 'stopped', stopped: true }));
+    return true;
   }
-
-  close(): void { this.abort(); }
 }
 
 /**
@@ -244,6 +286,7 @@ export class CodexVoiceAgent implements VoiceAgent {
   readonly followUps = false;
   readonly runId: string;
   private child: ChildProcess | null = null;
+  private lease: Lease = null;
   private stopped = false;
   private readonly spawn: Spawn;
 
@@ -254,8 +297,10 @@ export class CodexVoiceAgent implements VoiceAgent {
     text = notesBlock(this.o.notes?.(text, new Set()) ?? []) + text;   // one run per request: no memory, so every request gets its notes
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clawdcursor-voice-'));
     const lastMessagePath = path.join(workDir, 'last-message.txt');
-    const entry = this.o.server ?? mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: this.runId });
-    const c = codexVoiceCommand({ exe: this.o.cli.exe, model: this.o.model, entry, workDir, lastMessagePath, task: text });
+    const shared = this.o.server ? leased(this.o.server) : null;
+    const lease = this.lease = shared?.lease ?? null;
+    const entry = shared?.entry ?? mcpEntry({ node: this.o.node, coreEntry: this.o.coreEntry, runId: this.runId });
+    const c = codexVoiceCommand({ exe: this.o.cli.exe, model: this.o.model, entry, workDir, lastMessagePath, task: text, dropEnv: this.o.cli.dropEnv });
     this.stopped = false;
     this.o.trace?.request(text);
     const rec = new CallRecorder(this.o.now);
@@ -263,6 +308,8 @@ export class CodexVoiceAgent implements VoiceAgent {
       let rest = '', lastText = '', lastError = '', stderr = '';
       const done = (r: AgentReply) => {
         this.child = null;
+        // The process is gone, however it ended: a call of its still in the server acts no more. (A stop ended it already.)
+        if (this.lease === lease) { this.lease = null; lease?.end(); }
         removeDir(workDir);
         const calls = rec.calls();
         resolve({ ...(this.stopped ? { ok: false, text: 'stopped', stopped: true } : r), ...(calls.length ? { calls } : {}) });
@@ -293,7 +340,7 @@ export class CodexVoiceAgent implements VoiceAgent {
     return this.o.trace ? reply.then(r => { this.o.trace?.end(r.ok, r.text); return r; }) : reply;
   }
 
-  abort(): void { if (this.child) { this.stopped = true; killTree(this.child.pid); } }
+  abort(): void { if (this.child) { this.stopped = true; this.lease?.end(); this.lease = null; killTree(this.child.pid); } }
   close(): void { this.abort(); }
 }
 

@@ -244,51 +244,89 @@ export function seemsIncomplete(text: string): boolean {
 /** How a card's own option is worded, to find "the yes one" among its choices. Not what the person may say. */
 const LABEL_YES = new Set(['yes', 'yeah', 'approve', 'confirm', 'allow', 'continue', 'proceed', 'send', 'accept', 'ok', 'okay', 'keep']);
 const LABEL_NO = new Set(['no', 'cancel', 'decline', 'reject', 'skip', 'discard', 'deny', 'abort', "don't", 'dont', 'stop']);
-/** What may be said to answer: short and clear only (owner, 2026-12-16): background talk must never approve anything. */
+/** A yes, a no or a number is short and clear (owner, 2026-12-16): background talk must never approve anything. */
 const NEUTRAL = new Set(['it', 'that', 'this', 'them', 'now', 'thanks', 'thank', 'you', 'please']);
 export const MAX_ANSWER_WORDS = 4;
 const SAID_YES = /^(?:(?:yes|yeah|yep|yup|approve|confirm|go ahead|do) ?)+$/;
 const SAID_NO = /^(?:no|nope|cancel|don't|dont|do not)(?: [a-z']+){0,2}$/;
-/** "the second one", "third", "number 2", "option three": an ordinal word, or a bare number only as the whole answer. */
+/** "the second one", "third", "number 2", "option three", "the last one": an ordinal word, or a bare number only as the whole answer. */
 const ORDINAL_WORDS = ['first|1st', 'second|2nd', 'third|3rd', 'fourth|4th', 'fifth|5th', 'sixth|6th'];
 const NUMBER_WORDS = ['one|1', 'two|2', 'three|3', 'four|4', 'five|5', 'six|6'];
-function ordinal(t: string): number {
+function ordinal(t: string, count: number): number {
   for (let i = 0; i < 6; i++) if (new RegExp(`\\b(?:${ORDINAL_WORDS[i]})\\b`).test(t)) return i;
   for (let i = 0; i < 6; i++) if (new RegExp(`^(?:(?:number|option|choice|the) )?(?:${NUMBER_WORDS[i]})(?: please)?$`).test(t)) return i;
-  return -1;
+  return /^(?:the )?last(?: one| option| choice)?(?: please)?$/.test(t) ? count - 1 : -1;
 }
 const STOPWORDS = new Set(['the', 'a', 'an', 'to', 'of', 'and', 'it', 'i', 'my', 'me', 'one', 'please', 'that', 'this', 'for', 'on', 'in']);
 const sig = (t: string): string[] => norm(t).split(' ').filter(w => w && !STOPWORDS.has(w));
+/** Words that turn a sentence round ("not the blue one", "anything but the first"): an option named beside one is not picked. */
+const NEGATION = /\b(?:no|not|don't|dont|never|except|but|instead|neither|nor|without|other|else)\b/;
+/** Words said beside an option's own that still leave it the answer ("go with the blue one, I think"). */
+const MAX_EXTRA_WORDS = 2;
+
+/** One letter added, dropped or changed. */
+function oneOff(a: string, b: string): boolean {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  const [x, y] = a.length === b.length ? [a.slice(i + 1), b.slice(i + 1)] : a.length > b.length ? [a.slice(i + 1), b.slice(i)] : [a.slice(i), b.slice(i + 1)];
+  return x === y;
+}
+/** A word as a transcriber may write it: the same, a longer form of it ("canvas", "canvases"), or one letter off ("canvass"). Short words must be exact. */
+const like = (a: string, b: string): boolean => a === b || (Math.min(a.length, b.length) >= 4 && (a.startsWith(b) || b.startsWith(a))) || (Math.min(a.length, b.length) >= 5 && oneOff(a, b));
 
 /**
- * The person's spoken answer to a card, or null when it is not clearly one. Only 1 to 4 words count: yes (yes, yeah, yep, yup,
- * approve, confirm, go ahead, do it), no (no, nope, cancel, don't), or a choice by its number or name. A bare "yes" approves
- * whatever the card is (owner's choice); on a card with choices it picks the affirmative one. Longer speech is ignored, except
- * a typed-style reply to a card with a text box, which counts only when it was said to realtime (`held`: the hotkey held, or
- * hands-free speech the session takes as an answer, session.ts answerCard). A line typed in the
- * terminal (`typed`) may also be just "y" or "n"; said aloud, a lone letter is never an answer.
+ * Which of the card's options was named, or -1. Exact words first, then near ones (`like`, and words run together or split:
+ * "checker board" for "checkerboard"). An option counts when what was said is words of that option and no other's, or is
+ * the whole option with at most MAX_EXTRA_WORDS more and nothing that turns it round ("not the blue one"). Several options
+ * hold the words ("Blue", "Blue-gray"): only the one that IS what was said. An option that merely shares words is never
+ * taken for the answer ("delete the old file" is not "Keep the old file").
+ */
+function namedChoice(t: string, choices: string[]): number {
+  const spoken = sig(t);
+  if (!spoken.length) return -1;
+  const opts = choices.map((c, i) => ({ i, cs: sig(c) })).filter(o => o.cs.length);
+  const negated = NEGATION.test(t);
+  const said = spoken.join('');
+  for (const near of [false, true]) {
+    const has = (list: string[], w: string) => list.some(x => (near ? like(x, w) : x === w));
+    const same = opts.filter(({ cs }) => cs.join('') === said || (near && said.length >= 5 && oneOff(cs.join(''), said)));
+    if (same.length === 1) return same[0].i;
+    const hits = opts.filter(({ cs }) => spoken.every(w => has(cs, w))
+      || (!negated && spoken.length - cs.length <= MAX_EXTRA_WORDS && cs.every(w => has(spoken, w))));
+    if (hits.length === 1) return hits[0].i;
+    if (hits.length > 1) return -1;
+  }
+  return -1;
+}
+
+/**
+ * The person's answer to a card, or null when it is not clearly one.
+ *   - Yes (yes, yeah, yep, yup, approve, confirm, go ahead, do it), no (no, nope, cancel, don't) and a number ("the second
+ *     one") count in 1 to 4 words only: "yes, but only the first one" is not a yes. A bare "yes" approves whatever the card
+ *     is (owner's choice); on a card with choices it picks the affirmative one.
+ *   - An option is picked by its name at any length, said exactly or nearly (namedChoice).
+ *   - Anything else is the card's free reply, as it was said, when the card has a text box or options and `held` is true:
+ *     the hotkey held, a typed line, or hands-free speech the session takes as an answer (session.ts answerCard). The agent
+ *     reads it. A plain card (Resume / End task only) takes no free reply by voice. On a card with options, a lone yes or no
+ *     that picks none of them ("sure", "okay", or "yes" where no option is the yes one) is a free reply too (isYesNo).
+ * A line typed in the terminal (`typed`) may also be just "y" or "n"; said aloud, a lone letter is never an answer.
  */
 export function matchCard(text: string, card: CardInfo, held = false, typed = false): CardAnswer | null {
   const t = norm(text);
   if (!t) return null;
   const words = t.split(' ');
-  const reply = card.input && held ? { reply: text.trim() } : null;
-  if (words.length > MAX_ANSWER_WORDS) return reply;
-  const core = words.filter(w => !NEUTRAL.has(w)).join(' ');
-  const yes = core !== '' && (SAID_YES.test(core) || (typed && core === 'y')) && (core !== 'do' || /\bdo it\b/.test(t));
-  const no = !yes && (SAID_NO.test(core) || (typed && core === 'n'));
   const choices = card.choices;
+  const reply = held && (card.input || choices?.length) ? { reply: text.trim() } : null;
+  const short = words.length <= MAX_ANSWER_WORDS;
+  const core = words.filter(w => !NEUTRAL.has(w)).join(' ');
+  const yes = short && core !== '' && (SAID_YES.test(core) || (typed && core === 'y')) && (core !== 'do' || /\bdo it\b/.test(t));
+  const no = short && !yes && (SAID_NO.test(core) || (typed && core === 'n'));
   if (choices?.length) {
-    const at = ordinal(t);
+    const at = short ? ordinal(t, choices.length) : -1;
     if (at >= 0 && at < choices.length) return { choice: at };
-    // the option named: all of its significant words spoken, or the spoken words all inside one option
-    const spoken = sig(t);
-    const hits = choices.map((c, i) => ({ i, cs: sig(c) })).filter(({ cs }) => spoken.length && cs.length && (cs.every(w => spoken.includes(w)) || spoken.every(w => cs.includes(w))));
-    if (hits.length === 1 && !yes && !no) return { choice: hits[0].i };
-    // Several options hold the words ("Blue", "Blue-gray"): only the one that IS what was said. An option that merely
-    // shares the most words is never taken for the answer ("delete the old file" is not "Keep the old file").
-    const same = hits.filter(({ cs }) => cs.join(' ') === spoken.join(' '));
-    if (same.length === 1 && !yes && !no) return { choice: same[0].i };
+    const named = yes || no ? -1 : namedChoice(t, choices);
+    if (named >= 0) return { choice: named };
     if (yes || no) {
       const first = choices.map(c => norm(c).split(' ')[0]);
       const found = first.findIndex(w => (yes ? LABEL_YES : LABEL_NO).has(w));
@@ -300,6 +338,24 @@ export function matchCard(text: string, card: CardInfo, held = false, typed = fa
   if (yes) return { resume: true };
   if (no) return { end: true };
   return reply;
+}
+
+/** Fillers and joining words: said alone or together ("um, okay", "uh so"), they answer nothing. */
+const ANSWER_FILLERS = new Set(['um', 'umm', 'uh', 'uhh', 'uhm', 'erm', 'er', 'eh', 'hmm', 'hm', 'mm', 'mhm', 'ah', 'oh', 'huh', 'okay', 'ok', 'so', 'well', 'right', 'alright', 'like', 'and', 'but', 'or', 'then', 'hey', 'hi']);
+export function onlyFiller(text: string): boolean {
+  const words = norm(text).split(' ').filter(Boolean);
+  return words.every(w => ANSWER_FILLERS.has(w));
+}
+
+/**
+ * A yes or a no and nothing else, fillers aside: "Sure.", "Uh, sure.", "okay", "yeah yeah", "nope". On a card with options
+ * that names none of them it is still an answer: it goes to the agent as the card's free reply, and the agent reads it
+ * (found live 2026-12-20: "Uh sure." on [Finished / Cancel] was refused). A filler alone ("um", "uh, so") is not one.
+ */
+const YES_NO = new Set(['yes', 'yeah', 'yep', 'yup', 'sure', 'okay', 'ok', 'no', 'nope']);
+export function isYesNo(text: string): boolean {
+  const words = norm(text).split(' ').filter(w => w && (YES_NO.has(w) || !ANSWER_FILLERS.has(w)));
+  return words.length > 0 && words.length <= MAX_ANSWER_WORDS && words.every(w => YES_NO.has(w));
 }
 
 /** Wording for the line printed when a card is answered. */

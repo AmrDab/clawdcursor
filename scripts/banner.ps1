@@ -37,7 +37,8 @@
 #     The card: CLAWD_BANNER_CHOICES (JSON array of 2-6 strings) adds one button per option, printing
 #     BANNER_CHOICE <index> (only the index; the parent maps it to the text). CLAWD_BANNER_INPUT (JSON
 #     {placeholder, multiline}) puts a text box on the card (Send / Enter sends as BANNER_REPLY, "Something else"
-#     is then not needed). Both unset = the plain prompt above.
+#     is then not needed). Both unset = the plain prompt above. "DRAFT <base64 UTF-8>" on stdin (clawdcursor realtime)
+#     shows what the person has said so far in that text box.
 #
 # High definition: the pill is per-monitor-v2 DPI aware (sharp on a scaled display; every size goes through Px and is drawn
 # again when the monitor's scale changes), and its smooth rounded edge, hairline and shadow are a layered, click-through
@@ -156,6 +157,8 @@ public class NoActivateBannerForm : Form {
     public event Action<string> MicChanged;
     public event Action<double> LevelChanged;
     public event Action<string> LinesChanged;
+    // ...and, on the pause card: "DRAFT <base64 of the UTF-8 text>", what the person has said so far in answer (realtime).
+    public event Action<string> DraftChanged;
     // ...and the right-click menu: "MENU <json>" (what it says). "MENUOPEN", "MENUPICK <id>", "TESTLISTEN" and "TESTPROBE" exist
     // for the pill's own system test only: honoured when the process has CLAWD_BANNER_TEST=1 (read once, here), ignored otherwise.
     public event Action<string> MenuChanged;
@@ -199,6 +202,11 @@ public class NoActivateBannerForm : Form {
                     } else if (line.StartsWith("LINES ") && LinesChanged != null) {
                         string json = line.Substring(6);
                         try { BeginInvoke((Action)(() => LinesChanged(json))); } catch { }
+                    } else if (line.StartsWith("DRAFT ") && DraftChanged != null) {
+                        try {
+                            string draft = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(line.Substring(6).Trim()));
+                            BeginInvoke((Action)(() => DraftChanged(draft)));
+                        } catch { }
                     }
                 }
                 Environment.Exit(0);   // stdin closed: the parent is gone, and a pill must not outlive it
@@ -1019,9 +1027,79 @@ public class PillButton : Control {
     }
 }
 
-// A line of the thread under the bar: 12.5 px text in a one-line slot. A line that fits is drawn as is; the newest line that
-// does not fit is wrapped into rows and rolls up through the slot like a teleprompter (each row held for its reading time,
-// then slid up), resting on the last row. A dim (older) line never rolls: one row, "..." at the end. A "You:" prefix in blue.
+// The text rules of a thread line, with no window and no font: how a line too long for its slot is broken into rows, and how
+// its roll is timed. The same rules as src/core/pill-text.ts and scripts/mac/overlay.swift (wrapRows, rollPosition); the tests
+// run this class against them (pill-text.system.test.ts). `measure` gives the width of a text in pixels.
+public static class PillText {
+    // One character: two UTF-16 units when it is a surrogate pair, so an emoji is never cut in half.
+    static int Step(string s, int i) { return (char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) ? 2 : 1; }
+    // Greedy word wrap into rows that fit `width`. Row 1 leaves room for the "You:" label (labelW) and keeps the space after
+    // it. A word wider than a row is broken inside, never dropped and never clipped; a word that fits a row but not beside the
+    // label goes whole on row 2.
+    public static System.Collections.Generic.List<string> Wrap(string source, int width, int labelW, Func<string, int> measure) {
+        var rows = new System.Collections.Generic.List<string>();
+        string lead = source.StartsWith(" ") ? " " : "";
+        string t = source.TrimStart(' ');
+        int full = Math.Max(1, width);
+        int first = Math.Max(1, width - labelW - (lead.Length > 0 ? measure(lead) : 0));
+        string line = "";
+        foreach (string word in t.Split(' ')) {
+            int avail = rows.Count == 0 ? first : full;
+            string cand = line.Length == 0 ? word : line + " " + word;
+            if (measure(cand) <= avail) { line = cand; continue; }
+            if (line.Length > 0) { rows.Add(line); line = ""; avail = full; }
+            else if (rows.Count == 0 && labelW > 0 && measure(word) <= full) { rows.Add(""); avail = full; }   // the label alone on row 1
+            string rest = word;
+            while (measure(rest) > avail && rest.Length > Step(rest, 0)) {
+                int n = Step(rest, 0);
+                while (n < rest.Length) {
+                    int m = n + Step(rest, n);
+                    if (m >= rest.Length || measure(rest.Substring(0, m)) > avail) break;
+                    n = m;
+                }
+                rows.Add(rest.Substring(0, n)); rest = rest.Substring(n); avail = full;
+            }
+            line = rest;
+        }
+        rows.Add(line);
+        if (rows[0].Length > 0) rows[0] = lead + rows[0];
+        return rows;
+    }
+    // Where the roll is `ms` after it began, in rows from the top: row i is held for max(1.2 s, 60 ms a character), then slides
+    // up over 250 ms. It rests on the last row.
+    public static float RollPos(System.Collections.Generic.IList<string> rows, double ms) {
+        double t = ms;
+        for (int i = 0; i < rows.Count - 1; i++) {
+            double hold = Math.Max(1200, 60 * rows[i].Length);
+            if (t < hold) return i;
+            t -= hold;
+            if (t < 250) { double u = t / 250; return (float)(i + u * u * (3 - 2 * u)); }
+            t -= 250;
+        }
+        return Math.Max(0, rows.Count - 1);
+    }
+    // The fixed measure of the tests (pill-text.ts testMeasure): narrow letters 4, wide ones 10, the rest 7, each character once.
+    public static int TestMeasure(string s) {
+        int w = 0;
+        foreach (char c in s) { if (char.IsLowSurrogate(c)) continue; w += "il .,".IndexOf(c) >= 0 ? 4 : ("WMmw".IndexOf(c) >= 0 ? 10 : 7); }
+        return w;
+    }
+    // For the tests: the rows of each case, one case a line ("width<TAB>labelW<TAB>text"), rows joined by a tab.
+    public static string TestWrap(string cases) {
+        var sb = new System.Text.StringBuilder();
+        foreach (string c in cases.Split('\n')) {
+            string[] f = c.Split(new char[] { '\t' }, 3);
+            if (f.Length < 3) continue;
+            sb.Append(string.Join("\t", Wrap(f[2], int.Parse(f[0]), int.Parse(f[1]), TestMeasure).ToArray())).Append('\n');
+        }
+        return sb.ToString();
+    }
+}
+
+// A line of the thread under the bar: 12.5 px text in a one-line slot. A line that fits is drawn as is; a line that does not
+// fit is wrapped into rows (PillText.Wrap) and rolls up through the slot like a teleprompter (each row held for its reading
+// time, then slid up), resting on the last row. An older line is dimmed, and its roll goes on to the end: no line is cut to
+// "...", so every word is shown. A "You:" prefix in blue.
 public class ThreadLine : Control {
     bool dim = false;
     System.Collections.Generic.List<string> rows;   // null until measured; one entry = the line fits, no roll
@@ -1030,7 +1108,7 @@ public class ThreadLine : Control {
     Timer timer = new Timer();
     public bool Dim {
         get { return dim; }
-        set { if (dim != value) { dim = value; Reset(); } }
+        set { if (dim != value) { dim = value; Invalidate(); } }   // only the colour: the rows and the roll go on
     }
     public ThreadLine() {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -1055,41 +1133,7 @@ public class ThreadLine : Control {
     }
     static readonly TextFormatFlags Measure = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
     int W(Graphics g, string s) { return TextRenderer.MeasureText(g, s, Font, new Size(int.MaxValue, Height), Measure).Width; }
-    // Greedy word wrap into rows that fit Width; a word wider than a row alone is broken inside. Row 1 leaves room for "You:"
-    // and keeps the space after it.
-    void Wrap(Graphics g, string t) {
-        rows = new System.Collections.Generic.List<string>();
-        string lead = t.StartsWith(" ") ? " " : "";
-        t = t.TrimStart();
-        string line = "";
-        foreach (string word in t.Split(' ')) {
-            int avail = Math.Max(1, Width - (rows.Count == 0 ? labelW : 0));
-            string cand = line.Length == 0 ? word : line + " " + word;
-            if (W(g, (rows.Count == 0 ? lead : "") + cand) <= avail) { line = cand; continue; }
-            if (line.Length > 0) { rows.Add(line); line = ""; avail = Math.Max(1, Width); }
-            string rest = word;
-            while (W(g, rest) > avail && rest.Length > 1) {
-                int n = 1;
-                while (n < rest.Length - 1 && W(g, rest.Substring(0, n + 1)) <= avail) n++;
-                rows.Add(rest.Substring(0, n)); rest = rest.Substring(n); avail = Math.Max(1, Width);
-            }
-            line = rest;
-        }
-        rows.Add(line);
-        if (rows[0].Length > 0) rows[0] = lead + rows[0];
-    }
-    // Where the roll is, in rows from the top: row i is held for max(1.2 s, 60 ms a character), then slides up over 250 ms.
-    float RollPos() {
-        double t = sw.ElapsedMilliseconds;
-        for (int i = 0; i < rows.Count - 1; i++) {
-            double hold = Math.Max(1200, 60 * rows[i].Length);
-            if (t < hold) return i;
-            t -= hold;
-            if (t < 250) { double u = t / 250; return (float)(i + u * u * (3 - 2 * u)); }
-            t -= 250;
-        }
-        return rows.Count - 1;
-    }
+    float RollPos() { return PillText.RollPos(rows, sw.ElapsedMilliseconds); }
     protected override void OnPaint(PaintEventArgs e) {
         Graphics g = e.Graphics;
         g.Clear(BackColor);
@@ -1100,11 +1144,8 @@ public class ThreadLine : Control {
         if (label) t = t.Substring(4);
         if (rows == null) {
             labelW = label ? W(g, "You:") : 0;
-            if (Dim || Width <= 0) { rows = new System.Collections.Generic.List<string>(); rows.Add(t); }
-            else {
-                if (W(g, t) + labelW <= Width) { rows = new System.Collections.Generic.List<string>(); rows.Add(t); }
-                else { Wrap(g, t); sw.Restart(); timer.Start(); }
-            }
+            if (Width <= 0 || W(g, t) + labelW <= Width) { rows = new System.Collections.Generic.List<string>(); rows.Add(t); }
+            else { rows = PillText.Wrap(t, Width, labelW, delegate(string x) { return W(g, x); }); sw.Restart(); timer.Start(); }
         }
         bool one = rows.Count == 1;
         float pos = one ? 0 : RollPos();
@@ -1504,6 +1545,19 @@ if ($env:CLAWD_BANNER_MODE -eq 'paused') {
 
     foreach ($c in @($form, $dot, $title, $msg)) { Enable-Drag $c }
     $msg.Add_MouseDoubleClick({ param($s, $e) if ($e.Button -eq 'Left') { Copy-Text ([string]$s.Text) $s } })
+    # "DRAFT <base64>" (clawdcursor realtime): what the person has said so far in answer, shown in the card's own text box,
+    # where they can read it, change it or send it. Never over what they typed themselves, and the box does not take the
+    # keyboard for it.
+    $script:draft = ''
+    $form.add_DraftChanged([Action[string]]{
+        param($t)
+        if (-not $hasInput) { return }
+        if ($reply.Text.Length -gt 0 -and $reply.Text -cne $script:draft) { return }
+        $script:draft = [string]$t
+        $reply.Text = $script:draft
+        $reply.SelectionStart = $reply.TextLength
+        $reply.ScrollToCaret()
+    })
     $form.Add_Shown({ $form.StartStdinCommands() })
     [System.Windows.Forms.Application]::Run($form)
     exit 0

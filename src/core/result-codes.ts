@@ -115,6 +115,9 @@ const RULES: Rule[] = [
   // Confirm mode (confirm-mode.ts): the user did not let a held act through. A held act still waiting is PAUSE_PENDING above.
   { code: 'NOT_CONFIRMED', outcome: 'refused', test: /not confirmed: confirm mode/i,
     hint: 'confirm mode held this act and the user did not let it through; nothing was sent, do not retry it' },
+  // The host cancelled this call (control.ts CANCELLED_TEXT): it ends, and nothing else is stopped. No new code: the list is shared with the telemetry Worker.
+  { code: 'STOPPED', outcome: 'refused', test: /cancelled: this call was stopped with its request/i,
+    hint: 'the host cancelled this call, so it sent nothing more; nothing else is stopped' },
   { code: 'STOPPED', outcome: 'refused', test: /stopped by the user — they took control back/i,
     hint: 'the user stopped clawdcursor; nothing runs until their Resume gives control back',
     next: PAUSE('<what you want to do next>') },

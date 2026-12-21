@@ -28,7 +28,7 @@ export const PS_BRIDGE_STEP = /^ps-bridge [a-z][a-z-]{1,39}$/;
 
 /** Session-log exit reason → reason class. */
 export const EXIT_REASONS: Array<[RegExp, string]> = [
-  [/^SIGINT/, 'sigint'], [/^SIGTERM/, 'sigterm'], [/stdin (ended|closed)/, 'host_closed'], [/^stdin error/, 'stdin_error'],
+  [/^SIGINT/, 'sigint'], [/^SIGTERM/, 'sigterm'], [/std(in|out|err) (ended|closed)/, 'host_closed'], [/^stdin error/, 'stdin_error'],
   [/host process .* is gone/, 'host_gone'], [/^killed or crashed/, 'killed_or_crashed'], [/clawdcursor stop/, 'user_stop'],
 ];
 

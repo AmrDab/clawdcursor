@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { afterReaction, matchInstant, matchMedia } from '../src/voice/instant';
-import { isInstruction, isLoneWord, leadOpen, matchCard, matchWake, seemsIncomplete, startsMedia, stripWake, whileRunning } from '../src/voice/gate';
-import { Thread } from '../src/voice/thread';
+import { isInstruction, isLoneWord, isYesNo, leadOpen, matchCard, matchWake, onlyFiller, seemsIncomplete, startsMedia, stripWake, whileRunning } from '../src/voice/gate';
+import { DONE_FADE_MS, INSTANT_FADE_MS, Thread, rollMs } from '../src/voice/thread';
 import type { CardInfo } from '../src/voice/link';
 import { isStopWord } from '../src/voice/session';
 
@@ -72,6 +72,58 @@ describe('isInstruction: what hands-free acts on', () => {
     }
     expect(isInstruction('and the second one too', { followUp: false })).toBe(false);
     expect(isInstruction('it was a really long time ago honestly speaking to be fair about it all now', { followUp: true })).toBe(false);
+  });
+});
+
+describe('matchCard: options by name, near match and number; free replies', () => {
+  const paint: CardInfo = { id: 1, message: 'Draw on checkerboard Paint?', choices: ['Draw on the checkerboard', 'Open a new blank canvas', 'Stop'] };
+  it('an option is picked by its name at any length (2.6.0 took at most four words)', () => {
+    expect(matchCard('Open a new blank canvas', paint)).toEqual({ choice: 1 });
+    expect(matchCard('Draw on the checkerboard.', paint)).toEqual({ choice: 0 });
+    expect(matchCard('open a new blank canvas please, thanks', paint)).toEqual({ choice: 1 });
+    expect(matchCard('blank canvas', paint)).toEqual({ choice: 1 });
+    expect(matchCard('Stop', paint)).toEqual({ choice: 2 });
+  });
+  it('a near match: a word split or run together, one letter off, or a longer form of it', () => {
+    expect(matchCard('draw on the checker board', paint)).toEqual({ choice: 0 });
+    expect(matchCard('a new blank canvass', paint)).toEqual({ choice: 1 });
+    expect(matchCard('the checkerboards', paint)).toEqual({ choice: 0 });
+    expect(matchCard('open a knew blank canvas', paint)).toEqual({ choice: 1 });   // the whole option, one letter off
+    expect(matchCard('the top', paint)).toBeNull();                               // a short word must be exact: "top" is not "Stop"
+  });
+  it('the number: first to sixth, "number two", and the last one', () => {
+    expect(matchCard('the second one', paint)).toEqual({ choice: 1 });
+    expect(matchCard('number three', paint)).toEqual({ choice: 2 });
+    expect(matchCard('the last one', paint)).toEqual({ choice: 2 });
+    expect(matchCard('last', paint)).toEqual({ choice: 2 });
+    expect(matchCard('at last he opened the second door', paint)).toBeNull();  // a number counts in a short answer only
+  });
+  it('an option named beside words that turn it round, or among many others, is not picked', () => {
+    expect(matchCard('not the checkerboard', paint)).toBeNull();
+    expect(matchCard("don't open a new blank canvas", paint)).toBeNull();
+    expect(matchCard('anything but stop', paint)).toBeNull();
+    expect(matchCard('send it to my mother instead', { id: 1, message: 'Send?', choices: ['Send', 'Discard'] })).toBeNull();
+    expect(matchCard('I told him to stop calling me about the canvas for the school play', paint)).toBeNull();
+  });
+  it('words that name no option are the free reply when the session takes them as an answer, on a card with options or a text box', () => {
+    const said = 'Use the canvas that is already open.';
+    expect(matchCard(said, paint)).toBeNull();
+    expect(matchCard(said, paint, true)).toEqual({ reply: said });
+    expect(matchCard('not the checkerboard', paint, true)).toEqual({ reply: 'not the checkerboard' });
+    expect(matchCard(said, { id: 2, message: 'Who to?', input: true }, true)).toEqual({ reply: said });
+    expect(matchCard('yes, but only the first one', paint, true)).toEqual({ reply: 'yes, but only the first one' });   // not a yes: the agent reads it
+  });
+  it('a plain card (Resume / End task) takes no free reply', () => {
+    expect(matchCard('I am still looking for my password', { id: 3, message: 'Sign in, then click Resume.' }, true)).toBeNull();
+    expect(matchCard('yes', { id: 3, message: 'Sign in, then click Resume.' }, true)).toEqual({ resume: true });
+  });
+  it('isYesNo: a yes or a no and nothing else, fillers aside; never a filler alone, an option, or a sentence', () => {
+    for (const t of ['Sure.', 'Uh sure.', 'yes', 'Yeah!', 'okay', 'Um, okay.', 'OK', 'no', 'Nope.', 'yeah yeah', 'oh, sure']) expect(isYesNo(t), t).toBe(true);
+    for (const t of ['', 'um', 'Uh.', 'uh, so', 'hmm, well', 'Finished.', 'Uh finished.', 'sure, the second one', 'yes but only the first', 'no thanks not now', 'sure sure sure sure sure']) expect(isYesNo(t), t).toBe(false);
+  });
+  it('onlyFiller: fillers alone or together answer nothing; a word of substance among them does', () => {
+    for (const t of ['um', 'Um.', 'uh, okay', 'Okay.', 'um so', 'hmm, well', 'uh uh um']) expect(onlyFiller(t), t).toBe(true);
+    for (const t of ['um, fifteen', 'okay, send it', 'yes', 'no', 'Dana']) expect(onlyFiller(t), t).toBe(false);
   });
 });
 
@@ -174,15 +226,20 @@ describe('Thread: the last three lines, the older ones dimmed, fading', () => {
       vi.advanceTimersByTime(200); expect(seen).toEqual([]);
     } finally { vi.useRealTimers(); }
   });
-  it('a long done line stays longer: 60 ms for each character past 48', async () => {
+  it('a line that rolls on the pill fades only after its roll: the last row is read as long as a short line is', async () => {
     const { vi } = await import('vitest');
     vi.useFakeTimers();
     try {
-      let seen: { t: string }[] = [];
-      const th = new Thread(l => { seen = l; });
-      th.add('done', 'x'.repeat(110));
-      vi.advanceTimersByTime(8000 + 62 * 60 - 100); expect(seen).toHaveLength(1);
-      vi.advanceTimersByTime(200); expect(seen).toEqual([]);
+      for (const [kind, base] of [['done', DONE_FADE_MS], ['instant', INSTANT_FADE_MS]] as const) {
+        let seen: { t: string }[] = [];
+        const th = new Thread(l => { seen = l; });
+        const long = 'word '.repeat(22).trim();   // 109 characters: three or four rows on the pill
+        th.add(kind, long);
+        expect(rollMs(long)).toBeGreaterThanOrEqual(109 * 60);   // every character gets its reading time
+        vi.advanceTimersByTime(base + rollMs(long) - 100); expect(seen, kind).toHaveLength(1);
+        vi.advanceTimersByTime(200); expect(seen, kind).toEqual([]);
+      }
+      expect(rollMs('Opened Paint.')).toBe(0);   // a line that fits one row is not kept longer
     } finally { vi.useRealTimers(); }
   });
 });

@@ -209,13 +209,79 @@ final class PillView: NSView {
     }
 }
 
+/// The text rules of a thread line, with no view and no font: how a line too long for its slot is broken into rows, and how
+/// its roll is timed. The same rules as src/core/pill-text.ts and banner.ps1's class PillText; the tests run these functions
+/// against them (pill-text.system.test.ts, through the `wraptest` mode at the end of this file). `measure` gives the width of a text.
+///
+/// Greedy word wrap into rows that fit `width`. Row 1 leaves room for the "You:" label (labelW) and keeps the space after it.
+/// A word wider than a row is broken inside, never dropped and never clipped; a word that fits a row but not beside the label
+/// goes whole on row 2.
+func wrapRows(_ source: String, width: CGFloat, labelW: CGFloat, measure: (String) -> CGFloat) -> [String] {
+    var out: [String] = []
+    let lead = source.hasPrefix(" ") ? " " : ""
+    let t = String(source.drop(while: { $0 == " " }))
+    let full = max(1, width)
+    let first = max(1, width - labelW - (lead.isEmpty ? 0 : measure(lead)))
+    var line = ""
+    for word in t.split(separator: " ", omittingEmptySubsequences: false).map({ String($0) }) {
+        var avail = out.isEmpty ? first : full
+        let cand = line.isEmpty ? word : line + " " + word
+        if measure(cand) <= avail { line = cand; continue }
+        if !line.isEmpty {
+            out.append(line)
+            line = ""
+            avail = full
+        } else if out.isEmpty && labelW > 0 && measure(word) <= full {
+            out.append("")   // the label alone on row 1
+            avail = full
+        }
+        var rest = word
+        while measure(rest) > avail && rest.count > 1 {
+            var n = 1
+            while n < rest.count - 1 && measure(String(rest.prefix(n + 1))) <= avail { n += 1 }
+            out.append(String(rest.prefix(n)))
+            rest = String(rest.dropFirst(n))
+            avail = full
+        }
+        line = rest
+    }
+    out.append(line)
+    if !out[0].isEmpty { out[0] = lead + out[0] }
+    return out
+}
+
+/// Where the roll is `ms` after it began, in rows from the top: row i is held for max(1.2 s, 60 ms a character), then slides
+/// up over 250 ms. It rests on the last row.
+func rollPosition(_ rows: [String], ms: Double) -> CGFloat {
+    var t = ms
+    for i in 0..<max(0, rows.count - 1) {
+        let hold = max(1200.0, 60.0 * Double(rows[i].count))
+        if t < hold { return CGFloat(i) }
+        t -= hold
+        if t < 250 {
+            let u = t / 250
+            return CGFloat(Double(i) + u * u * (3 - 2 * u))
+        }
+        t -= 250
+    }
+    return CGFloat(max(0, rows.count - 1))
+}
+
+/// The fixed measure of the tests (pill-text.ts testMeasure): narrow letters 4, wide ones 10, the rest 7, each character once.
+func testMeasure(_ s: String) -> CGFloat {
+    var w: CGFloat = 0
+    for ch in s { w += "il .,".contains(ch) ? 4 : ("WMmw".contains(ch) ? 10 : 7) }
+    return w
+}
+
 /// A line of the thread under the pill's bar (realtime): 11.5 pt text in a one-line slot, as banner.ps1's ThreadLine. A line that
-/// fits is drawn as is; the newest line that does not fit is wrapped into rows and rolls up through the slot like a
-/// teleprompter (each row held for its reading time, then slid up), resting on the last row. A dim (older) line never rolls:
-/// one row, "..." at the end. A "You:" prefix is drawn in blue and rolls up with the first row.
+/// fits is drawn as is; a line that does not fit is wrapped into rows (wrapRows) and rolls up through the slot like a
+/// teleprompter (each row held for its reading time, then slid up), resting on the last row. An older line is dimmed, and its
+/// roll goes on to the end: no line is cut to "...", so every word is shown. A "You:" prefix is drawn in blue and rolls up
+/// with the first row.
 final class ThreadLineView: NSView {
     var text = "" { didSet { if text != oldValue { reset() } } }
-    var dim = false { didSet { if dim != oldValue { reset() } } }
+    var dim = false { didSet { if dim != oldValue { needsDisplay = true } } }   // only the colour: the rows and the roll go on
     let font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
     var shown: [String]?   // nil until measured; one entry = the line fits, no roll
     var labelW: CGFloat = 0
@@ -242,48 +308,7 @@ final class ThreadLineView: NSView {
 
     func width(of s: String) -> CGFloat { (s as NSString).size(withAttributes: [.font: font]).width }
 
-    /// Greedy word wrap into rows that fit the width; a word wider than a row alone is broken inside. Row 1 leaves room for
-    /// "You:" and keeps the space after it.
-    func wrap(_ source: String) -> [String] {
-        var out: [String] = []
-        let lead = source.hasPrefix(" ") ? " " : ""
-        let t = String(source.drop(while: { $0 == " " }))
-        var line = ""
-        for word in t.split(separator: " ", omittingEmptySubsequences: false).map({ String($0) }) {
-            var avail = max(1, bounds.width - (out.isEmpty ? labelW : 0))
-            let cand = line.isEmpty ? word : line + " " + word
-            if width(of: (out.isEmpty ? lead : "") + cand) <= avail { line = cand; continue }
-            if !line.isEmpty { out.append(line); line = ""; avail = max(1, bounds.width) }
-            var rest = word
-            while width(of: rest) > avail && rest.count > 1 {
-                var n = 1
-                while n < rest.count - 1 && width(of: String(rest.prefix(n + 1))) <= avail { n += 1 }
-                out.append(String(rest.prefix(n)))
-                rest = String(rest.dropFirst(n))
-                avail = max(1, bounds.width)
-            }
-            line = rest
-        }
-        out.append(line)
-        if !out[0].isEmpty { out[0] = lead + out[0] }
-        return out
-    }
-
-    /// Where the roll is, in rows from the top: row i is held for max(1.2 s, 60 ms a character), then slides up over 250 ms.
-    func rollPos(_ rows: [String]) -> CGFloat {
-        var t = Date().timeIntervalSince(rollStart) * 1000
-        for i in 0..<max(0, rows.count - 1) {
-            let hold = max(1200.0, 60.0 * Double(rows[i].count))
-            if t < hold { return CGFloat(i) }
-            t -= hold
-            if t < 250 {
-                let u = t / 250
-                return CGFloat(Double(i) + u * u * (3 - 2 * u))
-            }
-            t -= 250
-        }
-        return CGFloat(rows.count - 1)
-    }
+    func rollPos(_ rows: [String]) -> CGFloat { rollPosition(rows, ms: Date().timeIntervalSince(rollStart) * 1000) }
 
     func startRoll() {
         rollStart = Date()
@@ -311,10 +336,10 @@ final class ThreadLineView: NSView {
         if hasLabel { t = String(t.dropFirst(4)) }
         if shown == nil {
             labelW = hasLabel ? ceil(width(of: "You:")) : 0
-            if dim || bounds.width <= 0 || width(of: t) + labelW <= bounds.width {
+            if bounds.width <= 0 || width(of: t) + labelW <= bounds.width {
                 shown = [t]
             } else {
-                shown = wrap(t)
+                shown = wrapRows(t, width: bounds.width, labelW: labelW, measure: { self.width(of: $0) })
                 startRoll()
             }
         }
@@ -1202,6 +1227,17 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMen
 
     @objc func somethingElse(_ sender: Any?) { showReply(true) }
 
+    /// "DRAFT <base64 of the UTF-8 text>" (clawdcursor realtime): what the person has said so far in answer, shown in the
+    /// card's own text box, where they can read it, change it or send it. Never over what they typed themselves, and the
+    /// box does not take the keyboard for it.
+    var draftShown = ""
+    func setDraft(_ text: String) {
+        guard inlineInput, let field = replyField else { return }
+        if !field.stringValue.isEmpty && field.stringValue != draftShown { return }
+        draftShown = text
+        field.stringValue = text
+    }
+
     /// stdin carries "HIDE <ms>" from the parent just before an agent's click: the pill steps aside so the click reaches
     /// the app under it (it sits where browsers keep their tab strip and address bar), then comes back on its own.
     var hideToken = 0
@@ -1249,6 +1285,11 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMen
                     } else if line.hasPrefix("MENU ") {
                         let json = String(line.dropFirst(5))
                         DispatchQueue.main.async { self?.setMenu(json) }
+                    } else if line.hasPrefix("DRAFT ") {
+                        if let data = Data(base64Encoded: String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)) {
+                            let draft = String(decoding: data, as: UTF8.self)
+                            DispatchQueue.main.async { self?.setDraft(draft) }
+                        }
                     } else if testCommands && (line == "MENUOPEN" || line == "TESTLISTEN" || line == "TESTPROBE" || line.hasPrefix("MENUPICK ")) {
                         let cmd = line
                         DispatchQueue.main.async { self?.testCommand(cmd) }
@@ -1816,6 +1857,22 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMen
 }
 
 let mode = CommandLine.arguments.dropFirst().first ?? ""
+if mode == "wraptest" {
+    // Test only (pill-text.system.test.ts): the thread's line breaking with the fixed measure. Cases come in on stdin as JSON
+    // [{t, w, l}], the rows of each go out as JSON. Nothing is drawn.
+    var rowsOut: [[String]] = []
+    let input = FileHandle.standardInput.readDataToEndOfFile()
+    if let cases = (try? JSONSerialization.jsonObject(with: input, options: [])) as? [[String: Any]] {
+        for c in cases {
+            let text = (c["t"] as? String) ?? ""
+            let w = CGFloat((c["w"] as? NSNumber)?.doubleValue ?? 0)
+            let l = CGFloat((c["l"] as? NSNumber)?.doubleValue ?? 0)
+            rowsOut.append(wrapRows(text, width: w, labelW: l, measure: testMeasure))
+        }
+    }
+    if let data = try? JSONSerialization.data(withJSONObject: rowsOut, options: []) { FileHandle.standardOutput.write(data) }
+    exit(0)
+}
 guard mode == "pill" || mode == "outline" || mode == "glow" else {
     FileHandle.standardError.write("usage: overlay pill | outline [--color #RRGGBB] | glow\n".data(using: .utf8)!)
     exit(2)

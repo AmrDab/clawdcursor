@@ -1,7 +1,7 @@
 /**
  * The checks every tool call passes, in one order, whether the MCP server received it or it is a step of a batch.
  *
- * Before it runs: the user's Stop first (an agent told "no screenshot taken" would never learn the user took control
+ * Before it runs: the host's cancel of this call (control.ts callCancelled: the rest of a batch does not run), then the user's Stop (an agent told "no screenshot taken" would never learn the user took control
  * back), then a screenshot-bound pointer call whose screen has changed since (screen-binding.ts), then clawdcursor's own
  * on-screen controls and a pending pause (own-ui-guard.ts) — last, so a pause that came up during the checks above still
  * stops the call. After it ran: the OCR cache is emptied if the call acted, then high-security mode's no-image rule, then
@@ -11,11 +11,11 @@ import type { ToolContext, ToolResult } from './types';
 import { isImagePointerCall, isFullScreenshotCall, imagePointerRefusal, noteScreenshot, VISION_DISABLED_REFUSAL } from './screen-guard';
 import { ownUiRefusal, isPauseSafeCall, isStopSafeCall } from '../core/own-ui-guard';
 import { compactCall } from './compact-routes';
-import { isStopped, STOPPED_TEXT } from '../core/control';
+import { callCancelled, CANCELLED_TEXT, isStopped, STOPPED_TEXT } from '../core/control';
 import { isActingAction } from '../core/result-codes';
 import { ocrEngine } from '../platform/ocr-engine';
 
-export interface Refusal { guard: 'stopped' | 'screen_binding' | 'own_ui' | 'no_vision'; why: string }
+export interface Refusal { guard: 'stopped' | 'cancelled' | 'screen_binding' | 'own_ui' | 'no_vision'; why: string }
 
 export interface GuardedCall {
   tool: string;
@@ -49,6 +49,8 @@ export function guardedCall(tool: string, action: string | undefined, args: Reco
 
 /** Why the call may not run, or null. `passedStop` runs once the call is known not to be stopped (the MCP server shows the pill there). */
 export async function refusalBefore(c: GuardedCall, ctx: ToolContext, passedStop?: () => void): Promise<Refusal | null> {
+  // A call its host cancelled runs nothing more, a read or a question to the user included: nobody is left to get the result.
+  if (callCancelled()) return { guard: 'cancelled', why: CANCELLED_TEXT };
   if (!c.stopSafe && isStopped()) return { guard: 'stopped', why: STOPPED_TEXT };
   passedStop?.();
   if (isImagePointerCall(c.tool, c.action, c.args)) {
