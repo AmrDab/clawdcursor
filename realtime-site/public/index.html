@@ -68,9 +68,163 @@
     .needs { color: var(--text2); font-size: 0.92rem; }
     .needs li { margin: 4px 0 4px 18px; }
 
+    .card + .steps { margin-top: 12px; }
+
+    /* Demo: tabs, a stage and a caption. The stage is drawn at 800 x 500 with 1em = 10px, and scales as one unit with its width. */
+    .demo-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+    .tabs button, .demo-pp { background: var(--bg2); color: var(--text2); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; font: 600 0.82rem 'Space Grotesk', sans-serif; cursor: pointer; }
+    .tabs button:hover, .demo-pp:hover { color: var(--text); }
+    .tabs button[aria-selected="true"] { color: var(--cyan2); border-color: var(--cyan); background: rgba(34,211,238,0.08); }
+    .demo :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+    .said { font-family: 'JetBrains Mono', monospace; font-size: 0.85rem; color: var(--text); min-height: 1.6em; margin-top: 12px; }
+    .said:not(:empty)::before { content: 'You say: '; color: var(--text2); }
+    .cap { color: var(--text2); font-size: 0.95rem; min-height: 3.2em; margin-top: 4px; }
+    .caps { color: var(--text2); font-size: 0.92rem; margin: 6px 0 0 28px; }
+    .stage { container-type: inline-size; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: #0a1024; }
+    .scr {
+      --pp: rgb(23,28,39); --pi: rgb(241,245,255); --pm: rgb(172,184,205); --pb: rgb(137,182,255); --pk: rgb(255,123,144); --pd: rgb(124,135,155);
+      position: relative; aspect-ratio: 16 / 10; overflow: hidden; font-size: 8.9px; font-size: 1.25cqw; line-height: 1.25; font-weight: 400; color: #e6e6e6; user-select: none;
+      font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+      background: radial-gradient(55% 75% at 72% 108%, #2f6fc0, transparent 62%), radial-gradient(50% 70% at 30% 118%, #233f9c, transparent 60%), linear-gradient(#0a1024, #0c1c40);
+    }
+    .scr svg { display: block; }
+    .win { position: absolute; z-index: 2; display: none; flex-direction: column; overflow: hidden; background: #202020; border: 1px solid #3d3d3d; border-radius: 0.8em; box-shadow: 0 1em 3em rgba(0,0,0,0.45); }
+    .win[data-s~="open"] { display: flex; }
+    .win[data-s~="front"] { z-index: 3; }
+    .win[data-s~="amber"] { outline: 0.3em solid #f59e0b; }
+    .win[data-s~="blue"] { outline: 0.3em solid #3b82f6; }
+    .win::after, .sheet::after { content: ''; position: absolute; inset: 0; opacity: 0; pointer-events: none; }
+    .win::after { background: #fff; }
+    .sheet::after { background: #1d4ed8; }
+    .tb { display: flex; align-items: center; gap: 0.7em; height: 2.8em; padding-left: 1em; flex: none; }
+    .tb span, .mb span { font-size: 1.1em; }
+    .tb .wc { margin-left: auto; display: flex; }
+    .tb .wc i { width: 3.4em; text-align: center; font-style: normal; color: #cfcfcf; }
+    .mb { display: flex; gap: 1.5em; height: 2.2em; align-items: center; padding-left: 1.1em; flex: none; }
+    .sb { height: 2em; flex: none; display: flex; align-items: center; justify-content: flex-end; padding: 0 1em; color: #9a9a9a; border-top: 1px solid #333; }
+    .sb span { font-size: 0.95em; }
+    #d-paint { left: 6em; top: 5.6em; width: 68em; height: 39.6em; }
+    .rib { display: flex; height: 6.6em; flex: none; background: #2b2b2b; border: solid #3a3a3a; border-width: 1px 0; }
+    .rib .g { display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: 0.7em 1.1em 0.4em; border-right: 1px solid #3a3a3a; }
+    .rib .g > span { font-size: 0.9em; color: #9a9a9a; }
+    .rib .gi { display: grid; gap: 0.45em; align-items: center; }
+    .rib i { display: block; width: 1.3em; height: 1.3em; border: 0.14em solid #cfcfcf; border-radius: 0.25em; }
+    .rib .o { border-radius: 50%; }
+    .rib .t { transform: rotate(45deg) scale(0.8); }
+    .rib .ln { height: 0; border-width: 0.14em 0 0; border-radius: 0; transform: rotate(-35deg); }
+    .rib .sel { width: 2.6em; height: 2em; border-style: dashed; }
+    .rib .br { width: 1em; height: 2.4em; border-radius: 0.5em 0.5em 0.2em 0.2em; }
+    .rib .sz { width: 2.6em; height: 0; border-radius: 0; border-width: 0.1em 0 0; }
+    .rib .ink { width: 2em; height: 2em; border-radius: 50%; background: #000; }
+    .rib .sw { width: 15em; height: 1.3em; -webkit-mask: radial-gradient(circle, #000 0.52em, transparent 0.57em) 0 0 / 1.5em 1.3em; mask: radial-gradient(circle, #000 0.52em, transparent 0.57em) 0 0 / 1.5em 1.3em; }
+    .rib .sw.a { background: linear-gradient(90deg, #000 0 10%, #7f7f7f 0 20%, #880015 0 30%, #ed1c24 0 40%, #ff7f27 0 50%, #fff200 0 60%, #22b14c 0 70%, #00a2e8 0 80%, #3f48cc 0 90%, #a349a4 0); }
+    .rib .sw.b { background: linear-gradient(90deg, #fff 0 10%, #c3c3c3 0 20%, #b97a57 0 30%, #ffaec9 0 40%, #ffc90e 0 50%, #efe4b0 0 60%, #b5e61d 0 70%, #99d9ea 0 80%, #7092be 0 90%, #c8bfe7 0); }
+    .cv { position: relative; flex: 1; background: #181818; }
+    .sheet { position: absolute; left: 1.2em; top: 1.2em; right: 5em; bottom: 2em; background: #fff; box-shadow: 0 0.2em 0.8em rgba(0,0,0,0.5); }
+    .horse { height: 100%; margin: 0 auto; }
+    .horse path { fill: none; stroke: #111; stroke-width: 2.6; stroke-linejoin: round; stroke-dasharray: 1; stroke-dashoffset: 1; }
+    .horse[data-s~="on"] path { stroke-dashoffset: 0; }
+    #d-web { left: 4em; top: 5em; width: 72em; height: 40em; background: #1f1f1f; }
+    .wt { display: flex; align-items: flex-end; height: 3em; flex: none; padding-left: 0.8em; }
+    .wt b { width: 17em; height: 2.4em; display: flex; align-items: center; padding: 0 1em; background: #2b2b2b; border-radius: 0.7em 0.7em 0 0; font-weight: 400; }
+    .wt b span { font-size: 1.1em; }
+    .wt .wc { margin-left: auto; align-self: center; display: flex; }
+    .wt .wc i { width: 3.4em; text-align: center; font-style: normal; color: #cfcfcf; }
+    .wa { display: flex; align-items: center; gap: 1em; height: 2.8em; flex: none; padding: 0 1em; background: #2b2b2b; color: #bdbdbd; }
+    .wa u { flex: 1; height: 2em; display: flex; align-items: center; padding: 0 1em; border-radius: 1em; background: #1f1f1f; text-decoration: none; }
+    .wa span { font-size: 1.1em; }
+    .pg { flex: 1; background: #fff; color: #1f1f1f; display: none; }
+    #d-web[data-s~="form"] .pg.form, #d-web[data-s~="article"] .pg.article { display: block; }
+    .pg .ph { height: 3.6em; display: flex; align-items: center; padding: 0 2em; background: #f1f3f4; border-bottom: 1px solid #dadce0; font-weight: 700; }
+    .pg .ph span { font-size: 1.4em; }
+    .pg h4 { font-size: 2em; font-weight: 600; margin: 0.7em 0 0 1em; }
+    .pg.form .fg { display: grid; grid-template-columns: 1fr 1fr; gap: 1.2em 2em; padding: 5em 2em 0; }
+    .pg label { display: block; }
+    .pg label span { display: block; font-size: 1.05em; color: #5f6368; margin-bottom: 0.3em; }
+    .pg label b { display: block; font-size: 1.3em; font-weight: 400; height: 2.4em; line-height: 2.4em; padding: 0 0.7em; border: 1px solid #c4c7c5; border-radius: 0.4em; overflow: hidden; white-space: nowrap; }
+    .pg .save { display: inline-block; margin: 1.2em 0 0 1.55em; font-size: 1.3em; padding: 0.45em 1.4em; border-radius: 0.4em; background: #1a73e8; color: #fff; }
+    .pg.article { padding: 0 6em; }
+    .pg.article h4 { margin: 0.9em 0 0.5em; }
+    .pg.article i { display: block; height: 0.9em; margin-bottom: 0.8em; border-radius: 0.3em; background: #e3e5e8; }
+    .pg.article .im { height: 8em; background: linear-gradient(135deg, #cfe3f7, #9cc3ea); margin: 1.2em 0; }
+    #d-note { left: 41em; top: 14.6em; width: 34em; height: 28em; }
+    #d-note pre { flex: 1; margin: 0; padding: 0.8em 1em; background: #272727; color: #eee; font: 1.2em/1.5 Consolas, 'Cascadia Mono', monospace; white-space: pre-wrap; }
+    .glow { position: absolute; inset: 0; z-index: 5; pointer-events: none; opacity: 0; }
+    .glow[data-s~="amber"] { opacity: 0.85; box-shadow: inset 0 0 3.2em 0.5em rgba(245,158,11,0.78); }
+    .glow[data-s~="blue"] { opacity: 0.85; box-shadow: inset 0 0 3.2em 0.5em rgba(59,130,246,0.78); }
+    .task { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; height: 4em; display: flex; align-items: center; justify-content: center; gap: 0.5em; background: rgba(26,30,42,0.9); border-top: 1px solid rgba(255,255,255,0.08); }
+    .task .ti { position: relative; width: 3.2em; height: 3.2em; display: grid; place-items: center; border-radius: 0.5em; }
+    .task .ti svg { width: 1.9em; height: 1.9em; }
+    .task .ti[data-s~="run"]::after { content: ''; position: absolute; bottom: 0.1em; left: 50%; width: 0.6em; height: 0.25em; margin-left: -0.3em; border-radius: 0.2em; background: #9aa0a6; }
+    .task .ti[data-s~="act"] { background: rgba(255,255,255,0.08); }
+    .task .ti[data-s~="act"]::after { width: 1.4em; margin-left: -0.7em; background: #4cc2ff; }
+    .task .tc { position: absolute; right: 1.2em; top: 0; bottom: 0; display: flex; flex-direction: column; justify-content: center; text-align: right; }
+    .task .tc span { font-size: 1em; }
+    .keys { position: absolute; left: 50%; bottom: 7em; z-index: 7; transform: translateX(-50%); display: flex; align-items: center; gap: 0.8em; opacity: 0; }
+    .keys[data-s~="on"] { opacity: 1; }
+    .keys kbd { font: 600 1.7em 'Segoe UI', system-ui, sans-serif; padding: 0.45em 0.9em; border-radius: 0.4em; background: rgba(20,24,34,0.94); border: 1px solid rgba(255,255,255,0.28); border-bottom-width: 0.25em; color: #fff; }
+    .keys span { font-size: 1.7em; color: #fff; }
+
+    .pill, .pcard { position: absolute; top: 0.8em; left: 50%; transform: translateX(-50%); z-index: 6; background: rgba(23,28,39,0.98); border-radius: 2.2em; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.13), 0 0.5em 1.8em rgba(0,0,0,0.4); color: var(--pi); font-weight: 600; }
+    .pill[data-s~="hide"], .has-card .pill { visibility: hidden; }
+    .pill.has-lines { width: 34em; }
+    .pbar { display: flex; align-items: center; height: 4.4em; }
+    .orb { position: relative; flex: none; width: 4.4em; height: 4.4em; display: grid; place-items: center; }
+    .orb svg { width: 3em; height: 3em; overflow: visible; }
+    .orb circle { fill: var(--pi); }
+    .orb::before { content: ''; position: absolute; inset: 0.3em; border-radius: 50%; background: radial-gradient(circle, rgba(48,140,255,0.55), transparent 70%); opacity: 0; }
+    .pill[data-mic="listening"] .orb::before, .pcard .orb::before { opacity: 0.6; }
+    .pill[data-mic="dormant"] .orb svg { opacity: 0.45; }
+    .pcol { margin: 0 1.4em 0 0.2em; white-space: nowrap; }
+    .pbrand { display: flex; align-items: center; gap: 0.5em; color: var(--pm); }
+    .pbrand i { width: 0.6em; height: 0.6em; border-radius: 50%; background: rgb(100,113,134); }
+    .pill[data-mic="listening"] .pbrand i { background: rgb(22,183,125); }
+    .pill[data-mic="working"] .pbrand i, .pill[data-mic="transcribing"] .pbrand i { background: var(--pb); }
+    .pbrand b { font-size: 1.05em; font-weight: 600; }
+    .ptrack { display: block; width: 15em; margin-top: 0.1em; overflow: hidden; }
+    .pill[data-mic="dormant"] .ptrack { width: 18.6em; }
+    .pill.blank .ptrack { display: none; }
+    .pact { display: inline-block; font-size: 1.35em; font-weight: 700; }
+    .pact.run span { padding-right: 2em; }
+    .pclock { font-size: 1.2em; color: var(--pm); margin-right: 0.67em; }
+    .psp { flex: 1; }
+    .pbtn { flex: none; width: 2.8em; height: 2.8em; border-radius: 50%; display: grid; place-items: center; margin-right: 0.6em; background: rgba(255,255,255,0.08); }
+    .pbtn svg { width: 1em; height: 1em; fill: var(--pi); }
+    .pbtn.listen { background: rgba(137,182,255,0.2); }
+    .pbtn.listen svg { fill: var(--pb); }
+    .pbtn.stop { margin-right: 0.8em; background: rgba(255,123,144,0.13); }
+    .pbtn.stop svg { fill: var(--pk); }
+    .pill:not([data-mic="working"]) :is(.pclock, .hold), .pill:not([data-mic="dormant"], [data-mic="idle"]) .listen { display: none; }
+    .plines { margin: 0 1.4em; padding: 0.8em 0.4em 1em; border-top: 1px solid rgb(41,46,57); }
+    .plines:empty { display: none; }
+    .pline { font-size: 1.25em; height: 1.6em; line-height: 1.6em; overflow: hidden; }
+    .pline span { display: block; }
+    .pline.dim { color: var(--pd); }
+    .pline b { font-weight: 600; color: var(--pb); }
+    .still .pline { height: auto; }
+    .pcard { display: none; width: 46em; padding: 0 1.8em 1.6em; }
+    .has-card .pcard { display: block; }
+    .pc-h { display: flex; align-items: center; height: 4.4em; margin-left: -1.2em; }
+    .pc-t { font-size: 1.25em; color: var(--pb); margin-left: 0.15em; }
+    .pc-m { font-size: 1.35em; margin: 0.15em 0 1.04em; }
+    .pc-c { display: block; font-size: 1.3em; height: 2.62em; line-height: 2.62em; padding: 0 0.92em; margin-bottom: 0.46em; border-radius: 0.77em; background: rgba(255,255,255,0.08); }
+    .pc-c[data-s~="pick"] { background: rgba(137,182,255,0.28); box-shadow: inset 0 0 0 1px var(--pb); }
+    .pc-c + .pc-f { margin-top: 1.2em; }
+    .pc-n { display: block; font-size: 1.2em; color: var(--pm); margin-bottom: 0.3em; }
+    .pc-n.warn { margin: 0.3em 0 0.9em; }
+    .pc-r, .pc-f { display: flex; align-items: center; gap: 0.8em; }
+    .pc-f { justify-content: flex-end; }
+    .pc-b { flex: 1; font-size: 1.3em; height: 2em; line-height: 2em; padding: 0 0.5em; overflow: hidden; white-space: nowrap; background: rgb(33,40,54); border: 1px solid rgba(255,255,255,0.3); }
+    .pb { font-size: 1.3em; width: 7.38em; height: 2.31em; line-height: 2.31em; text-align: center; border-radius: 0.69em; background: rgba(255,255,255,0.08); }
+    .pb.main { background: var(--pb); color: var(--pp); }
+    .pb.send { width: 5.85em; height: 2em; line-height: 2em; }
+    .pb.end { background: rgba(255,123,144,0.13); color: var(--pk); }
+    .pb.other { width: 10.15em; margin-right: auto; color: var(--pb); }
+
     footer { text-align: center; color: var(--text3); font-size: 0.8rem; padding: 48px 0 40px; }
     footer a { color: var(--text2); }
-    @media (max-width: 600px) { .cards { grid-template-columns: 1fr; } .hero { padding-top: 48px; } .step { padding: 14px; gap: 10px; } td { padding: 10px 12px; } td:first-child { white-space: normal; width: 45%; } .cmd { padding: 9px 10px; } .cmd code { font-size: 0.76rem; } }
+    @media (max-width: 600px) { .cards { grid-template-columns: 1fr; } .hero { padding-top: 48px; } .step { padding: 14px; gap: 10px; } td { padding: 10px 12px; } td:first-child { white-space: normal; width: 45%; } .cmd { padding: 9px 10px; } .cmd code { font-size: 0.76rem; } .cap { min-height: 4.8em; } }
 
     /* Motion. Only under .js, which the head script sets when motion is allowed. */
     @media (prefers-reduced-motion: no-preference) {
@@ -90,11 +244,28 @@
       .js .hero p { animation: rise 0.6s cubic-bezier(0.2, 0.7, 0.2, 1) 0.62s both; }
       .js .hero .by { animation-delay: 0.4s; }
 
-      .js :is(h2, .wrap > .card, .step, tr, .cards .card, .needs, footer) {
+      .js :is(h2, .demo, .wrap > .card, .step, tr, .cards .card, .needs, footer) {
         opacity: 0; transform: translateY(18px);
         transition: opacity 0.6s ease-out var(--d, 0ms), transform 0.6s cubic-bezier(0.2, 0.7, 0.2, 1) var(--d, 0ms);
       }
-      .js :is(h2, .wrap > .card, .step, tr, .cards .card, .needs, footer).in { opacity: 1; transform: none; }
+      .js :is(h2, .demo, .wrap > .card, .step, tr, .cards .card, .needs, footer).in { opacity: 1; transform: none; }
+
+      /* The demo's own motion. Without it every part rests in its end state. */
+      .win[data-s~="open"] { animation: d-pop 0.25s ease-out both; }
+      .has-card .pcard { animation: d-drop 0.25s ease-out both; }
+      .win[data-s~="shot"]::after, .sheet[data-s~="shot"]::after { animation: d-flash 0.9s ease-out both; }
+      .horse[data-s~="on"] path { animation: d-draw var(--t) linear var(--w) both; }
+      .glow:is([data-s~="amber"], [data-s~="blue"]) { animation: d-glow 1.6s ease-in-out infinite; }
+      .glow, .keys, .pline { transition: opacity 0.25s; }
+      .keys[data-s~="on"] kbd { animation: d-key 0.5s ease-out 0.15s both; }
+      .orb svg { animation: d-breathe 3.6s ease-in-out infinite alternate; }
+      .pill[data-mic="listening"] .orb svg, .pcard .orb svg { animation: d-breathe 0.7s ease-in-out infinite alternate; }
+      .pill[data-mic="listening"] .orb::before, .pcard .orb::before { animation: d-glow 0.9s ease-in-out infinite; }
+      .pill[data-mic="working"] .orb svg { animation: d-spin 3.2s linear infinite; }
+      .pill[data-mic="transcribing"] .orb svg { animation: d-spin 1.3s linear infinite; }
+      .pill[data-mic="working"] .orb g + g { animation: d-spin 1.6s linear infinite reverse; }
+      .pact.run { animation: d-marquee 7s linear 1.2s infinite; }
+      .pline.new { animation: rise 0.3s ease-out both; }
       .js .card.ok, .js .step.ok { transition: transform 0.2s ease-out; }
       @media (hover: hover) { .js .card.ok:hover, .js .step.ok:hover { transform: translateY(-2px); } }
       .js .step:nth-child(2) .cmd code { clip-path: inset(0 90.91% 0 0); }
@@ -106,6 +277,15 @@
     @keyframes settle { 0%, 100% { filter: none; } 30% { filter: brightness(1.3) drop-shadow(0 0 14px rgba(34,211,238,0.45)); } }
     @keyframes rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
     @keyframes type { from { clip-path: inset(0 90.91% 0 0); } to { clip-path: inset(0 0 0 0); } }
+    @keyframes d-pop { from { opacity: 0; transform: scale(0.96); } }
+    @keyframes d-drop { from { opacity: 0; transform: translate(-50%, -0.8em); } }
+    @keyframes d-flash { 0% { opacity: 0; } 15% { opacity: 0.3; } 100% { opacity: 0; } }
+    @keyframes d-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+    @keyframes d-glow { 0%, 100% { opacity: 0.3; } 50% { opacity: 1; } }
+    @keyframes d-key { 30% { transform: translateY(0.15em); filter: brightness(1.6); } }
+    @keyframes d-breathe { from { transform: scale(0.86); } to { transform: scale(1.06); } }
+    @keyframes d-spin { to { transform: rotate(360deg); } }
+    @keyframes d-marquee { to { transform: translateX(-50%); } }
   </style>
 </head>
 <body>
@@ -118,10 +298,131 @@
     <p>Talk to your computer. Your own Claude Code or Codex carries out what you say on your desktop through clawdcursor, in real time. Speech is turned into text on your computer, and the screen is read as text too, so no video model is needed.</p>
   </div>
 
+  <h2>Demo</h2>
+  <div class="demo" id="demo">
+    <div class="demo-bar">
+      <div class="tabs" role="tablist" aria-label="Demo scenarios">
+        <button type="button" role="tab" id="d-tab0" aria-controls="d-panel" aria-selected="true">Draw in Paint</button>
+        <button type="button" role="tab" id="d-tab1" aria-controls="d-panel" aria-selected="false" tabindex="-1">Answer a card by voice</button>
+        <button type="button" role="tab" id="d-tab2" aria-controls="d-panel" aria-selected="false" tabindex="-1">Hands-free and stop</button>
+      </div>
+      <button type="button" class="demo-pp" id="d-pp" hidden>Pause</button>
+    </div>
+    <div role="tabpanel" id="d-panel" aria-labelledby="d-tab0" tabindex="0">
+      <div class="stage" aria-hidden="true">
+        <div class="scr" id="d-scr">
+          <div class="win" id="d-paint">
+            <div class="tb"><span>Untitled - Paint</span><span class="wc"><i>&#x2500;</i><i>&#x25A1;</i><i>&#x2715;</i></span></div>
+            <div class="mb"><span>File</span><span>Edit</span><span>View</span></div>
+            <div class="rib">
+              <div class="g"><i class="sel"></i><span>Selection</span></div>
+              <div class="g"><div class="gi" style="grid-template-columns:repeat(2,auto)"><i></i><i class="t"></i></div><span>Image</span></div>
+              <div class="g"><div class="gi" style="grid-template-columns:repeat(3,auto)"><i class="ln"></i><i class="t"></i><i></i><i class="o"></i><i class="ln"></i><i class="o"></i></div><span>Tools</span></div>
+              <div class="g"><i class="br"></i><span>Brushes</span></div>
+              <div class="g"><div class="gi" style="grid-template-columns:repeat(6,auto)"><i class="ln"></i><i class="o"></i><i></i><i class="t"></i><i class="o"></i><i></i><i></i><i class="t"></i><i class="ln"></i><i class="o"></i><i></i><i class="t"></i></div><span>Shapes</span></div>
+              <div class="g"><div class="gi"><i class="sz"></i><i class="sz" style="border-top-width:.25em"></i><i class="sz" style="border-top-width:.4em"></i></div><span>Size</span></div>
+              <div class="g" style="border:0"><div class="gi" style="grid-template-columns:auto auto;gap:.3em 1em"><i class="ink" style="grid-row:span 2"></i><i class="sw a" style="border:0"></i><i class="sw b" style="border:0"></i></div><span>Colours</span></div>
+            </div>
+            <div class="cv"><div class="sheet" id="d-sheet">
+              <svg class="horse" id="d-horse" viewBox="0 0 300 200">
+                <path pathLength="1" style="--t:1.5s;--w:0s" d="M78 88C100 76 135 76 162 80C175 70 188 56 199 44L202 30L209 42C220 52 232 66 239 78C241 86 236 91 229 89C221 84 214 78 208 73C200 84 192 96 186 108"/>
+                <path pathLength="1" style="--t:1.2s;--w:1.5s" d="M186 108C187 121 181 131 170 135C145 143 115 142 96 135C80 129 69 115 69 100C69 94 73 90 78 88"/>
+                <path pathLength="1" style="--t:1.3s;--w:2.7s" d="M173 134L176 158L172 182H181M159 138L157 160L161 182H170M99 136C106 146 104 154 98 162L96 182H105M77 122C85 134 86 146 80 158L77 182H86"/>
+                <path pathLength="1" style="--t:1s;--w:4s" d="M71 96C56 98 50 116 54 148M197 47C187 54 178 64 171 78M216 60a1.6 1.6 0 1 0 .1 0"/>
+              </svg>
+            </div></div>
+            <div class="sb"><span>100%</span></div>
+          </div>
+          <div class="win" id="d-web">
+            <div class="wt"><b><span id="d-wtab">Calendar</span></b><span class="wc"><i>&#x2500;</i><i>&#x25A1;</i><i>&#x2715;</i></span></div>
+            <div class="wa"><span>&#x2190;</span><span>&#x2192;</span><u><span id="d-url">calendar.example/new</span></u></div>
+            <div class="pg form">
+              <div class="ph"><span>Calendar</span></div>
+              <h4>New event</h4>
+              <div class="fg">
+                <label><span>Title</span><b id="d-f-title"></b></label>
+                <label><span>When</span><b id="d-f-when"></b></label>
+                <label><span>Calendar</span><b id="d-f-cal"></b></label>
+                <label><span>Note</span><b id="d-f-note"></b></label>
+              </div>
+              <span class="save">Save</span>
+            </div>
+            <div class="pg article">
+              <h4>How tides work</h4>
+              <i></i><i></i><i style="width:70%"></i><i class="im"></i><i></i><i></i><i style="width:85%"></i><i></i><i style="width:55%"></i>
+            </div>
+          </div>
+          <div class="win" id="d-note">
+            <div class="tb"><span>Untitled - Notepad</span><span class="wc"><i>&#x2500;</i><i>&#x25A1;</i><i>&#x2715;</i></span></div>
+            <div class="mb"><span>File</span><span>Edit</span><span>View</span></div>
+            <pre id="d-text"></pre>
+            <div class="sb"><span>UTF-8</span></div>
+          </div>
+          <div class="glow" id="d-glow"></div>
+          <div class="task">
+            <span class="ti"><svg viewBox="0 0 16 16" fill="#4cc2ff"><rect x="1" y="1" width="6.5" height="6.5" rx="1"/><rect x="8.5" y="1" width="6.5" height="6.5" rx="1"/><rect x="1" y="8.5" width="6.5" height="6.5" rx="1"/><rect x="8.5" y="8.5" width="6.5" height="6.5" rx="1"/></svg></span>
+            <span class="ti"><svg viewBox="0 0 16 16" fill="none" stroke="#e6e6e6" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg></span>
+            <span class="ti"><svg viewBox="0 0 16 16"><path d="M1 4a1 1 0 0 1 1-1h4l1.5 1.5H14a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1z" fill="#f6c453"/></svg></span>
+            <span class="ti" id="d-ti-web"><svg viewBox="0 0 16 16" fill="none" stroke="#7dd3fc" stroke-width="1.4"><circle cx="8" cy="8" r="6.2"/><ellipse cx="8" cy="8" rx="2.6" ry="6.2"/><path d="M2 8h12"/></svg></span>
+            <span class="ti" id="d-ti-paint"><svg viewBox="0 0 16 16"><path d="M8 1.5a6.5 6.5 0 1 0 0 13c1.2 0 1.6-.8 1.2-1.7-.5-1.1.2-2 1.4-2h1.6A2.3 2.3 0 0 0 14.5 8.4 6.6 6.6 0 0 0 8 1.5z" fill="#e8e8e8"/><circle cx="5" cy="6" r="1.1" fill="#ed1c24"/><circle cx="8" cy="4.4" r="1.1" fill="#22b14c"/><circle cx="11" cy="6" r="1.1" fill="#00a2e8"/><circle cx="4.8" cy="9.6" r="1.1" fill="#ffc90e"/></svg></span>
+            <span class="ti" id="d-ti-note"><svg viewBox="0 0 16 16"><rect x="3" y="1.5" width="10" height="13" rx="1.5" fill="#9cc7f0"/><path d="M5.5 5.5h5M5.5 8h5M5.5 10.5h3" stroke="#1f3a5a" stroke-width="1.1" stroke-linecap="round"/></svg></span>
+            <span class="tc"><span>10:24 AM</span><span>12/22/2026</span></span>
+          </div>
+          <div class="keys" id="d-keys"><kbd>Ctrl</kbd><span>+</span><kbd>Win</kbd></div>
+          <div class="pill" id="d-pill" data-mic="dormant">
+            <div class="pbar">
+              <span class="orb"><svg viewBox="-15 -15 30 30"><g><circle cx="9.5" r="1.3"/><circle cx="6.7" cy="6.7" r="1.3"/><circle cy="9.5" r="1.3"/><circle cx="-6.7" cy="6.7" r="1.3"/><circle cx="-9.5" r="1.3"/><circle cx="-6.7" cy="-6.7" r="1.3"/><circle cy="-9.5" r="1.3"/><circle cx="6.7" cy="-6.7" r="1.3"/></g><g><circle cx="4.2" r="1"/><circle cx="-2.1" cy="3.6" r="1"/><circle cx="-2.1" cy="-3.6" r="1"/></g></svg></span>
+              <span class="pcol"><span class="pbrand"><i></i><b>Realtime</b></span><span class="ptrack"><span class="pact" id="d-act">Dormant &middot; say 'hey realtime'</span></span></span>
+              <span class="pclock" id="d-clock">0:00</span><span class="psp"></span>
+              <span class="pbtn hold"><svg viewBox="0 0 10 10"><rect x="1.5" y="1" width="2.6" height="8" rx=".8"/><rect x="5.9" y="1" width="2.6" height="8" rx=".8"/></svg></span>
+              <span class="pbtn listen"><svg viewBox="0 0 10 10"><path d="M2.5 1.2v7.6a.6.6 0 0 0 .9.5l6-3.8a.6.6 0 0 0 0-1l-6-3.8a.6.6 0 0 0-.9.5z"/></svg></span>
+              <span class="pbtn stop"><svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" rx="1.6"/></svg></span>
+            </div>
+            <div class="plines" id="d-lines"></div>
+          </div>
+          <div class="pcard" id="d-card"></div>
+        </div>
+      </div>
+      <p class="said" id="d-said"></p>
+      <p class="cap" id="d-cap" aria-live="polite">Realtime sits at the top of the screen as a small pill. You talk, and the pill shows each step your agent takes.</p>
+      <ol class="caps" id="d-caps" hidden></ol>
+    </div>
+  </div>
+
   <h2>How it works</h2>
   <div class="card">
     <h3>Text in, actions out. No video.</h3>
     <p>Realtime never streams or watches your screen. clawdcursor reads it as text: the accessibility tree lists the buttons and fields of desktop apps by name, browser pages are read directly, OCR reads the words when an app lists nothing, and a screenshot is taken only as a last resort, such as on a drawing canvas. Your agent's own language model works from that text, which keeps each step fast and light.</p>
+  </div>
+  <div class="steps">
+    <div class="step">
+      <div class="num">1</div>
+      <div>
+        <h3>You speak</h3>
+        <p>Tap the hotkey once, or say "hey realtime". A speech model on your computer (a one-time download of about 488 MB) turns what you say into text. No audio leaves your computer.</p>
+      </div>
+    </div>
+    <div class="step">
+      <div class="num">2</div>
+      <div>
+        <h3>Simple commands run at once</h3>
+        <p>A plain command such as "open Paint" or "scroll down" runs on your computer with no model call. Everything else is one request to your own Claude Code or Codex, on your plan. In "open Paint and draw a horse", Paint opens while you are still talking and your agent gets the rest.</p>
+      </div>
+    </div>
+    <div class="step">
+      <div class="num">3</div>
+      <div>
+        <h3>Your agent acts by name</h3>
+        <p>Your agent works through clawdcursor. It presses buttons and fills fields by the names the accessibility tree gives them, reads browser pages as text, uses OCR when an app lists nothing, and takes a screenshot only for something like a drawing canvas.</p>
+      </div>
+    </div>
+    <div class="step">
+      <div class="num">4</div>
+      <div>
+        <h3>The pill keeps you in the loop</h3>
+        <p>On Windows and macOS a small pill at the top of the screen shows each step and the result. When your agent needs you, it asks on a card and the screen edges glow blue. You answer by voice or with a click.</p>
+      </div>
+    </div>
   </div>
 
   <h2>Run it</h2>
@@ -232,8 +533,182 @@
           });
         });
       }, { rootMargin: '0px 0px -6% 0px', threshold: 0.12 });
-      document.querySelectorAll('h2, .wrap > .card, .step, tr, .cards .card, .needs, footer').forEach(function (el) { io.observe(el); });
+      document.querySelectorAll('h2, .demo, .wrap > .card, .step, tr, .cards .card, .needs, footer').forEach(function (el) { io.observe(el); });
     })();
+  })();
+
+  // The demo: one timeline engine. A scenario is a list of timed steps; a step sets the caption, the words being said,
+  // the pill, and the state (data-s) or text of named parts of the stage. Every wording and timing follows the product.
+  (function () {
+    function $(id) { return document.getElementById('d-' + id); }
+    var scr = $('scr');
+    if (!scr || !scr.getAnimations) return;
+    var base = scr.innerHTML, cap = $('cap'), said = $('said'), caps = $('caps'), pp = $('pp'), panel = $('panel');
+    var tabs = [].slice.call(document.querySelectorAll('#demo [role=tab]'));
+    var still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var BG = 'running in background', DOT = ' \u00b7 ';
+    var MIC = { dormant: 'Dormant' + DOT + "say 'hey realtime'", idle: '', listening: 'Listening', transcribing: 'Transcribing\u2026', working: BG };
+    var DRAW = 'You: open Paint and draw a horse', LUNCH = 'You: add a team lunch on Friday at noon', SUM = 'You: write a summary of this page in Notepad';
+    var NOTES = 'Summary\n- Tides follow the pull of the moon and the sun.';
+    // `key` is the frame shown when motion is reduced.
+    var SC = [{ dur: 20500, key: 20500, steps: [
+      { t: 0, mic: 'dormant', lines: [], cap: 'Realtime sits at the top of the screen as a small pill.' },
+      { t: 1100, s: { keys: 'on' }, cap: 'Tap Ctrl+Win to talk.' },
+      { t: 2000, s: { keys: '' }, mic: 'listening', lines: ['Listening.'], cap: 'It is listening. Speech becomes text on your computer.' },
+      { t: 2700, say: 'open Paint' },
+      { t: 3300, say: 'open Paint and' },
+      { t: 4000, say: 'open Paint and draw', s: { paint: 'open front', 'ti-paint': 'act' }, lines: ['Listening.', 'Opened Paint.'], cap: 'Paint opens as soon as "open Paint and" is heard, while you are still talking. No model call.' },
+      { t: 4700, say: 'open Paint and draw a horse' },
+      { t: 6100, mic: 'transcribing' },
+      { t: 6600, mic: 'working', say: '', lines: [DRAW, 'On it.'], cap: 'The rest goes to your agent as one request: "Paint is open. Draw a horse."' },
+      { t: 8400, s: { paint: 'open front amber shot' }, cap: 'A canvas has no names to read, so the agent takes one screenshot to find it.' },
+      { t: 10000, s: { paint: 'open front amber', glow: 'amber', pill: 'hide', horse: 'on' }, act: 'requires foreground' + DOT + 'Dragging in Paint', lines: [DRAW, 'On it.', 'Dragging in Paint'], cap: 'It plans every stroke from that one screenshot and sends them in a batch. The pill steps aside while the pointer draws.' },
+      { t: 15600, s: { pill: '', sheet: 'shot' }, cap: 'One more look, at the changed area only, checks the drawing.' },
+      { t: 17400, s: { paint: 'open front', glow: '' }, mic: 'listening', lines: [DRAW, 'Drew a horse in Paint.'], cap: 'Done. The pill shows the result, and realtime keeps listening.' }
+    ] }, { dur: 21000, key: 9000, steps: [
+      { t: 0, s: { web: 'open front form', 'ti-web': 'act' }, mic: 'listening', lines: ['Listening.'], cap: 'Ask for something that needs a decision.' },
+      { t: 700, say: 'add a team lunch' },
+      { t: 1400, say: 'add a team lunch on Friday at noon' },
+      { t: 2500, mic: 'transcribing' },
+      { t: 3000, mic: 'working', say: '', lines: [LUNCH, 'On it.'], s: { web: 'open front form amber' }, cap: 'Your agent fills the form by the names of its fields, in the background.' },
+      { t: 4000, tx: { 'f-title': 'Team lunch' }, act: BG + DOT + 'Typing', lines: [LUNCH, 'On it.', 'Typing'] },
+      { t: 4800, tx: { 'f-when': 'Friday, 12:00' } },
+      { t: 5800, card: { q: 'Which calendar should I use?', choices: ['Work', 'Personal'] }, s: { web: 'open front form blue', glow: 'blue' }, cap: 'It needs a choice, so it asks on a card. The screen edges pulse blue while it waits for you.' },
+      { t: 8000, say: 'the first one', cap: 'Answer out loud. The card listens at once, with no wake word.' },
+      { t: 9000, s: { c0: 'pick' }, cap: '"The first one" picks Work.' },
+      { t: 9700, card: null, say: '', s: { web: 'open front form amber', glow: '' }, tx: { 'f-cal': 'Work' }, cap: 'The card closes and the work goes on.' },
+      { t: 11200, card: { q: 'Any note for the invite?', input: 'A short note' }, s: { web: 'open front form blue', glow: 'blue' }, cap: 'A card can also take a free answer in a text box.' },
+      { t: 12800, say: 'bring the quarterly' },
+      { t: 14300, say: 'bring the quarterly numbers', tx: { draft: 'bring the quarterly' }, cap: 'Your words fill the box while you speak.' },
+      { t: 15000, tx: { draft: 'bring the quarterly numbers' } },
+      { t: 16500, card: null, say: '', s: { web: 'open front form amber', glow: '' }, cap: 'The answer is sent 1.5 seconds after you stop talking.' },
+      { t: 17400, tx: { 'f-note': 'Bring the quarterly numbers' } },
+      { t: 18400, s: { web: 'open front form' }, mic: 'listening', lines: [LUNCH, 'Added Team lunch to your Work calendar for Friday at noon.'], cap: 'Done. A long line on the pill rolls up row by row, so nothing is cut.' }
+    ] }, { dur: 20000, key: 13000, steps: [
+      { t: 0, s: { web: 'open article', note: 'open front', 'ti-web': 'run', 'ti-note': 'act' }, tx: { wtab: 'How tides work', url: 'tides.example/how-tides-work' }, mic: 'dormant', lines: [], cap: 'Hands-free: while dormant, the only speech realtime acts on is its wake word.' },
+      { t: 1500, say: 'hey realtime,' },
+      { t: 2400, say: 'hey realtime, switch to Chrome' },
+      { t: 3700, s: { web: 'open front article', note: 'open', 'ti-web': 'act', 'ti-note': 'run' }, mic: 'listening', lines: ['You: switch to Chrome', 'Switched to Chrome.'], cap: '"Switch to Chrome" runs on your computer at once, with no model call.' },
+      { t: 6300, say: 'write a summary' },
+      { t: 6700, lines: ['You: switch to Chrome'] },
+      { t: 7100, say: 'write a summary of this page in Notepad' },
+      { t: 8400, mic: 'transcribing' },
+      { t: 8900, mic: 'working', say: '', lines: [SUM, 'On it.'], cap: 'A longer task goes to your agent.' },
+      { t: 10300, s: { web: 'open article', note: 'open front amber', 'ti-web': 'run', 'ti-note': 'act' }, act: BG + DOT + 'Typing', lines: [SUM, 'On it.', 'Typing'], tx: { text: 'Summary' } },
+      { t: 11100, tx: { text: NOTES } },
+      { t: 12000, tx: { text: NOTES + '\n- Most coasts see two high ti' }, say: 'stop' },
+      { t: 12600, s: { note: 'open front' }, mic: 'listening', lines: ['On it.', 'Typing', 'Stopped.'], cap: 'Say "stop" and the work stops. It is heard at your first pause, not at the end of a sentence.' },
+      { t: 15400, say: '', cap: 'Realtime stays on and keeps listening. After about 45 seconds with nothing said to it, it goes dormant.' },
+      { t: 18000, mic: 'dormant', cap: 'Dormant again. Say "hey realtime" or tap the hotkey to wake it.' }
+    ] }];
+
+    var cur = 0, at = 0, elapsed = 0, t0 = 0, live = false, timer = null, visible = false, held = false, workAt = 0, orb;
+    function playing() { return visible && !held && !document.hidden && !still; }
+
+    function setAct(text) {
+      var el = $('act'), run = !still && text.length > 22;   // the track is as wide as "running in background"; a longer text runs through it
+      el.className = 'pact' + (run ? ' run' : '');
+      el.textContent = '';
+      for (var n = run ? 2 : 1; n--;) el.appendChild(document.createElement('span')).textContent = text;
+      $('pill').classList.toggle('blank', !text);
+    }
+    // The thread under the bar: the last three lines, all but the newest dimmed. A line too long for its row rolls up row by
+    // row: each row is held for its reading time (60 ms a character, at least 1.2 s), then slides up over 0.25 s.
+    function setLines(list) {
+      var box = $('lines'), old = {};
+      [].forEach.call(box.children, function (el) { old[el.dataset.t] = el; });
+      box.textContent = '';
+      $('pill').classList.toggle('has-lines', list.length > 0);
+      list.slice(-3).forEach(function (text, n, shown) {
+        var el = old[text], inner;
+        if (!el) {
+          el = document.createElement('div'); el.dataset.t = text;
+          inner = el.appendChild(document.createElement('span'));
+          if (text.indexOf('You: ') === 0) { inner.appendChild(document.createElement('b')).textContent = 'You:'; text = text.slice(4); }
+          inner.appendChild(document.createTextNode(text));
+        }
+        el.className = 'pline' + (n < shown.length - 1 ? ' dim' : '') + (old[el.dataset.t] ? '' : ' new');
+        box.appendChild(el);
+        if (!inner || still) return;
+        var rows = Math.round(inner.offsetHeight / el.offsetHeight);
+        if (rows < 2) return;
+        var hold = Math.max(1200, 60 * text.length / rows), total = rows * hold + (rows - 1) * 250, frames = [];
+        for (var r = 0; r < rows; r++) {
+          var y = 'translateY(' + (-100 * r / rows) + '%)', start = r * (hold + 250);
+          frames.push({ transform: y, offset: start / total }, { transform: y, offset: (start + hold) / total });
+        }
+        inner.animate(frames, { duration: total, easing: 'ease-in-out', fill: 'forwards' });
+      });
+    }
+    // The pause card: the title, "The agent says:" and the question, then one button per option or a text box.
+    function setCard(c) {
+      scr.classList.toggle('has-card', !!c);
+      if (!c) { $('card').textContent = ''; return; }
+      var h = '<div class="pc-h"><span class="orb">' + orb + '</span><span class="pc-t">Realtime' + DOT + 'waiting for you' + DOT + 'Chrome</span></div><p class="pc-m">The agent says: ' + c.q + '</p>';
+      (c.choices || []).forEach(function (text, n) { h += '<span class="pc-c" id="d-c' + n + '">' + text + '</span>'; });
+      if (c.input) h += '<span class="pc-n">' + c.input + '</span><span class="pc-r"><span class="pc-b" id="d-draft"></span><span class="pb main send">Send</span></span><span class="pc-n warn">Don\'t type passwords here</span>';
+      h += '<span class="pc-f">' + (c.input ? '' : '<span class="pb other">Something else\u2026</span>') + '<span class="pb end">End task</span><span class="pb' + (c.choices ? '' : ' main') + '">Resume</span></span>';
+      $('card').innerHTML = h;
+    }
+    function apply(st) {
+      var k, pill = $('pill');
+      if ('cap' in st && !still) cap.textContent = st.cap;
+      if ('say' in st) said.textContent = st.say ? '"' + st.say + '"' : '';
+      if ('card' in st) setCard(st.card);
+      if (st.mic) { if (st.mic === 'working') workAt = st.t; pill.dataset.mic = st.mic; setAct(st.act || MIC[st.mic]); }
+      else if (st.act) setAct(st.act);
+      if (pill.dataset.mic === 'working') { var sec = Math.round((st.t - workAt) / 1000); $('clock').textContent = '0:' + (sec < 10 ? '0' : '') + sec; }
+      if (st.lines) setLines(st.lines);
+      for (k in st.s) $(k).dataset.s = st.s[k];
+      for (k in st.tx) $(k).textContent = st.tx[k];
+    }
+
+    function sync() {
+      var on = playing();
+      scr.getAnimations({ subtree: true }).forEach(function (a) { if (!on) a.pause(); else if (a.playState === 'paused') a.play(); });
+    }
+    function tick() {
+      clearTimeout(timer);
+      var sc = SC[cur], now = performance.now();
+      if (live) elapsed += now - t0;   // the clock runs only while the demo plays
+      t0 = now; live = playing();
+      while (at < sc.steps.length && sc.steps[at].t <= elapsed) apply(sc.steps[at++]);
+      if (!still && elapsed >= sc.dur) { start((cur + 1) % SC.length); return; }
+      sync();
+      if (live) timer = setTimeout(tick, (at < sc.steps.length ? sc.steps[at].t : sc.dur) - elapsed + 4);
+    }
+    function start(n) {
+      cur = n; at = 0; elapsed = 0; workAt = 0; live = false;
+      tabs.forEach(function (tab, m) { tab.setAttribute('aria-selected', m === n); tab.tabIndex = m === n ? 0 : -1; });
+      panel.setAttribute('aria-labelledby', tabs[n].id);
+      scr.innerHTML = base;
+      scr.classList.remove('has-card');
+      said.textContent = '';
+      if (still) {
+        caps.textContent = '';
+        SC[n].steps.forEach(function (st) { if (st.cap) caps.appendChild(document.createElement('li')).textContent = st.cap; });
+        elapsed = SC[n].key;
+      }
+      tick();
+    }
+
+    orb = scr.querySelector('.orb').innerHTML;
+    tabs.forEach(function (tab, n) {
+      tab.addEventListener('click', function () { start(n); });
+      tab.addEventListener('keydown', function (e) {
+        var to = e.key === 'ArrowRight' ? (n + 1) % tabs.length : e.key === 'ArrowLeft' ? (n + tabs.length - 1) % tabs.length : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : -1;
+        if (to < 0) return;
+        e.preventDefault();
+        tabs[to].focus();
+        start(to);
+      });
+    });
+    if (still) { scr.classList.add('still'); cap.hidden = true; caps.hidden = false; start(0); return; }
+    pp.hidden = false;
+    pp.addEventListener('click', function () { held = !held; pp.textContent = held ? 'Play' : 'Pause'; tick(); });
+    document.addEventListener('visibilitychange', tick);
+    new IntersectionObserver(function (entries) { visible = entries[entries.length - 1].isIntersecting; tick(); }, { threshold: 0.25 }).observe(scr);
+    start(0);
   })();
 </script>
 </body>
