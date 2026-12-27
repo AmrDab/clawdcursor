@@ -38,6 +38,19 @@ your computer, with a one-time download of about 488 MB. Simple commands such as
 It can make mistakes, and it asks on screen before anything it can't undo. Windows, macOS on Apple silicon, Linux (X11).
 How to start: [realtime.clawdcursor.com](https://realtime.clawdcursor.com). The full guide: [docs/realtime.md](docs/realtime.md).
 
+<img src="docs/media/realtime-draw.webp" width="960" alt="Screen recording: the user says hey realtime, then open Paint and draw a horse. Paint opens, and the agent draws a horse with the mouse.">
+
+<details>
+<summary>Two more recordings: answer a question by voice, and say "stop"</summary>
+
+<img src="docs/media/realtime-card.webp" width="960" alt="Screen recording: the user asks for a team lunch in a calendar page. The agent fills in the form, asks on a card which calendar to use, hears the first one, and saves the event.">
+
+<img src="docs/media/realtime-stop.webp" width="960" alt="Screen recording: the user says switch to Chrome, scroll down twice, then open Paint and draw a house. The user says stop, and the drawing stops half done.">
+
+</details>
+
+Recorded on Windows 11 with Codex as the agent; a computer voice says the lines. Waiting time is sped up where the picture says so.
+
 ---
 
 ## What it does
