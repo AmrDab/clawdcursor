@@ -17,6 +17,7 @@
 </p>
 
 <p align="center">
+  <a href="#demo">Demo</a> &middot;
   <a href="#what-it-does">What it does</a> &middot;
   <a href="#realtime-talk-to-it">Realtime</a> &middot;
   <a href="#proof">Proof and speed</a> &middot;
@@ -27,6 +28,36 @@
   <a href="#install">Install</a> &middot;
   <a href="CHANGELOG.md">Changelog</a>
 </p>
+
+---
+
+## Demo
+
+You talk, and your own agent works the desktop. These are real recordings of [realtime](#realtime-talk-to-it) on Windows 11,
+clawdcursor 2.6.1, with Codex as the agent.
+
+### "Open Paint and draw a horse"
+
+<a href="docs/media/realtime-draw.webp"><img src="docs/media/realtime-draw.webp" width="100%" alt="Screen recording: the user says hey realtime, then open Paint and draw a horse. Paint opens, and the agent draws a horse with the mouse."></a>
+
+Paint opens with no model call. The agent plans the strokes, draws them with the mouse and checks the result. Done 62 seconds after the request.
+
+<table>
+  <tr>
+    <th width="50%">Answer a question by voice</th>
+    <th width="50%">Hands-free, and "stop"</th>
+  </tr>
+  <tr>
+    <td><a href="docs/media/realtime-card.webp"><img src="docs/media/realtime-card.webp" width="100%" alt="Screen recording: the user asks for a team lunch in a calendar page. The agent fills in the form, asks on a card which calendar to use, hears the first one, and saves the event."></a></td>
+    <td><a href="docs/media/realtime-stop.webp"><img src="docs/media/realtime-stop.webp" width="100%" alt="Screen recording: the user says switch to Chrome, scroll down twice, then open Paint and draw a house. The user says stop, and the drawing stops half done."></a></td>
+  </tr>
+  <tr>
+    <td valign="top">"Add a team lunch for Wednesday at noon, and ask me which calendar to use." It fills in the form, asks on a card, hears "the first one" and saves.</td>
+    <td valign="top">"Switch to Chrome", "scroll down", "open Paint and draw a house", then "stop": the drawing stops half done, and realtime keeps listening.</td>
+  </tr>
+</table>
+
+Click a recording to see it larger. A computer voice says the lines, and waiting time is sped up where the picture says so.
 
 ---
 
