@@ -72,10 +72,11 @@
 
     /* Demo: tabs, a stage and a caption. The stage is drawn at 800 x 500 with 1em = 10px, and scales as one unit with its width. */
     .demo-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
-    .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
-    .tabs button, .demo-pp { background: var(--bg2); color: var(--text2); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; font: 600 0.82rem 'Space Grotesk', sans-serif; cursor: pointer; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 0 22px; }
+    .tabs button, .demo-pp { background: none; color: var(--text2); border: 0; padding: 8px 0; font: 500 0.95rem 'Space Grotesk', sans-serif; cursor: pointer; }
     .tabs button:hover, .demo-pp:hover { color: var(--text); }
-    .tabs button[aria-selected="true"] { color: var(--cyan2); border-color: var(--cyan); background: rgba(34,211,238,0.08); }
+    .tabs button[aria-selected="true"] { color: var(--text); box-shadow: inset 0 -2px 0 var(--text); }
+    @media (max-width: 500px) { .demo-bar { position: relative; } .demo-pp { position: absolute; right: 0; bottom: 0; } }
     .demo :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
     .said { font-family: 'JetBrains Mono', monospace; font-size: 0.85rem; color: var(--text); min-height: 1.6em; margin-top: 12px; }
     .said:not(:empty)::before { content: 'You say: '; color: var(--text2); }
@@ -123,7 +124,7 @@
     .cv { position: relative; flex: 1; background: #181818; }
     .sheet { position: absolute; left: 1.2em; top: 1.2em; right: 5em; bottom: 2em; background: #fff; box-shadow: 0 0.2em 0.8em rgba(0,0,0,0.5); }
     .horse { height: 100%; margin: 0 auto; }
-    .horse path { fill: none; stroke: #111; stroke-width: 2.6; stroke-linejoin: round; stroke-dasharray: 1; stroke-dashoffset: 1; }
+    .horse path { fill: none; stroke: #111; stroke-width: 2.6; stroke-linejoin: round; stroke-dasharray: 1 2; stroke-dashoffset: 1; }
     .horse[data-s~="on"] path { stroke-dashoffset: 0; }
     #d-web { left: 4em; top: 5em; width: 72em; height: 40em; background: #1f1f1f; }
     .wt { display: flex; align-items: flex-end; height: 3em; flex: none; padding-left: 0.8em; }
@@ -170,12 +171,8 @@
     .pill[data-s~="hide"], .has-card .pill { visibility: hidden; }
     .pill.has-lines { width: 34em; }
     .pbar { display: flex; align-items: center; height: 4.4em; }
-    .orb { position: relative; flex: none; width: 4.4em; height: 4.4em; display: grid; place-items: center; }
-    .orb svg { width: 3em; height: 3em; overflow: visible; }
-    .orb circle { fill: var(--pi); }
-    .orb::before { content: ''; position: absolute; inset: 0.3em; border-radius: 50%; background: radial-gradient(circle, rgba(48,140,255,0.55), transparent 70%); opacity: 0; }
-    .pill[data-mic="listening"] .orb::before, .pcard .orb::before { opacity: 0.6; }
-    .pill[data-mic="dormant"] .orb svg { opacity: 0.45; }
+    .orb { flex: none; width: 4.4em; height: 4.4em; }
+    .orb canvas { display: block; width: 100%; height: 100%; }
     .pcol { margin: 0 1.4em 0 0.2em; white-space: nowrap; }
     .pbrand { display: flex; align-items: center; gap: 0.5em; color: var(--pm); }
     .pbrand i { width: 0.6em; height: 0.6em; border-radius: 50%; background: rgb(100,113,134); }
@@ -258,12 +255,6 @@
       .glow:is([data-s~="amber"], [data-s~="blue"]) { animation: d-glow 1.6s ease-in-out infinite; }
       .glow, .keys, .pline { transition: opacity 0.25s; }
       .keys[data-s~="on"] kbd { animation: d-key 0.5s ease-out 0.15s both; }
-      .orb svg { animation: d-breathe 3.6s ease-in-out infinite alternate; }
-      .pill[data-mic="listening"] .orb svg, .pcard .orb svg { animation: d-breathe 0.7s ease-in-out infinite alternate; }
-      .pill[data-mic="listening"] .orb::before, .pcard .orb::before { animation: d-glow 0.9s ease-in-out infinite; }
-      .pill[data-mic="working"] .orb svg { animation: d-spin 3.2s linear infinite; }
-      .pill[data-mic="transcribing"] .orb svg { animation: d-spin 1.3s linear infinite; }
-      .pill[data-mic="working"] .orb g + g { animation: d-spin 1.6s linear infinite reverse; }
       .pact.run { animation: d-marquee 7s linear 1.2s infinite; }
       .pline.new { animation: rise 0.3s ease-out both; }
       .js .card.ok, .js .step.ok { transition: transform 0.2s ease-out; }
@@ -283,8 +274,6 @@
     @keyframes d-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
     @keyframes d-glow { 0%, 100% { opacity: 0.3; } 50% { opacity: 1; } }
     @keyframes d-key { 30% { transform: translateY(0.15em); filter: brightness(1.6); } }
-    @keyframes d-breathe { from { transform: scale(0.86); } to { transform: scale(1.06); } }
-    @keyframes d-spin { to { transform: rotate(360deg); } }
     @keyframes d-marquee { to { transform: translateX(-50%); } }
   </style>
 </head>
@@ -371,7 +360,7 @@
           <div class="keys" id="d-keys"><kbd>Ctrl</kbd><span>+</span><kbd>Win</kbd></div>
           <div class="pill" id="d-pill" data-mic="dormant">
             <div class="pbar">
-              <span class="orb"><svg viewBox="-15 -15 30 30"><g><circle cx="9.5" r="1.3"/><circle cx="6.7" cy="6.7" r="1.3"/><circle cy="9.5" r="1.3"/><circle cx="-6.7" cy="6.7" r="1.3"/><circle cx="-9.5" r="1.3"/><circle cx="-6.7" cy="-6.7" r="1.3"/><circle cy="-9.5" r="1.3"/><circle cx="6.7" cy="-6.7" r="1.3"/></g><g><circle cx="4.2" r="1"/><circle cx="-2.1" cy="3.6" r="1"/><circle cx="-2.1" cy="-3.6" r="1"/></g></svg></span>
+              <span class="orb"><canvas width="132" height="132"></canvas></span>
               <span class="pcol"><span class="pbrand"><i></i><b>Realtime</b></span><span class="ptrack"><span class="pact" id="d-act">Dormant &middot; say 'hey realtime'</span></span></span>
               <span class="pclock" id="d-clock">0:00</span><span class="psp"></span>
               <span class="pbtn hold"><svg viewBox="0 0 10 10"><rect x="1.5" y="1" width="2.6" height="8" rx=".8"/><rect x="5.9" y="1" width="2.6" height="8" rx=".8"/></svg></span>
@@ -537,6 +526,68 @@
     })();
   })();
 
+  // The pill's orb, dot by dot, as the product draws it: [x, y, depth, radius, ink, alpha] on a 20 x 20 field, far to near.
+  // A port of Thinking Orbs by Jakub Antalik (libraries.dev, github.com/Jakubantalik/Libraries.dev, packages/thinking-orbs):
+  // MIT License. Copyright (c) 2026 Jakub Antalik. Permission is hereby granted, free of charge, to any person obtaining a copy
+  // of this software and associated documentation files (the "Software"), to deal in the Software without restriction,
+  // including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+  // of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+  // The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+  // Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+  // THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+  // COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+  // OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+  function orbDots(state, t) {
+    var S = Math.sin, C = Math.cos, TAU = 2 * Math.PI, rs = Math.pow(20 / 300, 0.6), dots = [], i, j, k;
+    function hash(a, b) { var h = S(a * 12.9898 + b * 78.233) * 43758.5453; return h - Math.floor(h); }
+    function proj(yaw, tilt, scale, x, y, z) {
+      var x1 = x * C(yaw) + z * S(yaw), z1 = -x * S(yaw) + z * C(yaw);
+      return [10 + x1 * scale, 10 - (y * C(tilt) - z1 * S(tilt)) * scale, y * S(tilt) + z1 * C(tilt)];
+    }
+    function add(p, r, ink, a) { if (a >= 0.02) dots.push([p[0], p[1], p[2], Math.max(0.3, r * rs), ink, a]); }
+    if (state === 'searching' || state === 'listening') {
+      var globe = state === 'searching', rings = globe ? 6 : 5, tilt = globe ? 0.4 + 0.06 * S(t * 0.35) : 0.38;
+      for (i = 0; i <= rings; i++) {
+        var lat = -Math.PI / 2 + i / rings * Math.PI, cl = C(lat), sl = S(lat), n = Math.max(1, Math.round(Math.abs(cl) * (globe ? 14 : 13)));
+        var w = 0.62 * S(t * 2.1 - i * 0.52) + 0.38 * S(t * 1.27 + i * 0.83), R = 8.74, rr = R * (0.88 + 0.105 * w), crest = Math.max(0, w);
+        for (j = 0; j < n; j++) {
+          var lon = j / n * TAU, p, d;
+          if (globe) {
+            p = proj(t * 0.5, tilt, 8.2, cl * C(lon), sl, cl * S(lon)); d = (p[2] + 1) / 2;
+            var off = lon + t * 0.5 - t * (0.5 + 1.2 * 4.335), da = Math.atan2(S(off), C(off)), boost = Math.exp(-da * da / 0.18) * Math.max(0, p[2]);
+            add(p, 1.05 + 2.975 * d + boost, 0.62 - 0.54 * d, 0.45 + 0.55 * Math.min(1, boost));
+          } else {
+            p = proj(t * 0.18, tilt, 1, cl * C(lon) * rr, sl * rr, cl * S(lon) * rr); d = (p[2] / R + 1) / 2;
+            add(p, (0.96 + 2.72 * d) * (1 + 0.4 * crest), 0.66 - 0.56 * d - 0.1 * crest, 1);
+          }
+        }
+      }
+    } else if (state === 'breathing') {
+      var Rb = 7.8, base = Rb / (1 + 0.85 * 0.23 * 0.565), ty = C(-0.3), tz = S(-0.3);
+      for (i = 0; i < 8; i++) {
+        var lane = (i - 3.5) * 0.075, edge = Math.abs(i - 3.5) / 3.5;
+        for (k = 0; k < 15; k++) {
+          var a = k / 15 * TAU, wob = (0.16 * S(a * 3 - t * 1.7 + i * 0.22) + 0.07 * S(a * 5 + t * 1.1)) * 0.565;
+          var x = C(a), y = ty * S(a) - tz * lane, z = tz * S(a) + ty * lane, q = base * (1 + wob) / Math.sqrt(x * x + y * y + z * z);
+          var pb = proj(0, 0.3, 1, x * q, y * q, z * q), db = (pb[2] / Rb + 1) / 2;
+          add(pb, (1.7842 + 2.7574 * db) * (1 - 0.25 * edge), 0.52 - 0.44 * db + 0.18 * edge, 0.4 + 0.6 * db);
+        }
+      }
+    } else {
+      for (i = 0; i < 3; i++) {
+        var h1 = hash(i, 1.7), h2 = hash(i, 5.2), h3 = hash(i, 8.9), ro = 8.2 * (0.45 + 0.52 * h1), th = h1 * TAU, phi = Math.acos(2 * h2 - 1);
+        var nx = S(phi) * C(th), ny = C(phi), nz = S(phi) * S(th), ul = Math.max(1e-6, Math.sqrt(nx * nx + ny * ny)), ux = -ny / ul, uy = nx / ul;
+        var vx = -nz * uy, vy = nz * ux, vz = nx * uy - ny * ux, speed = (0.25 + 0.55 * h3) * (h3 > 0.5 ? 1 : -1);
+        for (k = 0; k < 13; k++) {   // ten faint dots mark the path, three bright ones run along it
+          var path = k < 10, an = path ? k / 10 * TAU : t * speed + (k - 10) / 3 * TAU + h2 * 6, ca = C(an), sa = S(an);
+          var po = proj(t * 0.12, 0.3, 1, (ux * ca + vx * sa) * ro, (uy * ca + vy * sa) * ro, vz * sa * ro), dd = (po[2] / ro + 1) / 2;
+          if (path) add(po, 2.16, 0.72, 0.5 * (0.4 + 0.6 * dd)); else add(po, 2.88 + 3.84 * dd, 0.3 - 0.22 * dd, 1);
+        }
+      }
+    }
+    return dots.sort(function (a, b) { return a[2] - b[2]; });
+  }
+
   // The demo: one timeline engine. A scenario is a list of timed steps; a step sets the caption, the words being said,
   // the pill, and the state (data-s) or text of named parts of the stage. Every wording and timing follows the product.
   (function () {
@@ -602,15 +653,17 @@
       { t: 18000, mic: 'dormant', cap: 'Dormant again. Say "hey realtime" or tap the hotkey to wake it.' }
     ] }];
 
-    var cur = 0, at = 0, elapsed = 0, t0 = 0, live = false, timer = null, visible = false, held = false, workAt = 0, orb;
+    var cur = 0, at = 0, elapsed = 0, t0 = 0, live = false, timer = null, visible = false, held = false, workAt = 0, frame = 0;
     function playing() { return visible && !held && !document.hidden && !still; }
 
     function setAct(text) {
-      var el = $('act'), run = !still && text.length > 22;   // the track is as wide as "running in background"; a longer text runs through it
-      el.className = 'pact' + (run ? ' run' : '');
+      var el = $('act'), run;
+      el.className = 'pact';
       el.textContent = '';
-      for (var n = run ? 2 : 1; n--;) el.appendChild(document.createElement('span')).textContent = text;
+      el.appendChild(document.createElement('span')).textContent = text;
       $('pill').classList.toggle('blank', !text);
+      run = !still && el.offsetWidth > el.parentNode.clientWidth;   // a text wider than its track runs through it
+      if (run) { el.className = 'pact run'; el.appendChild(el.firstChild.cloneNode(true)); }
     }
     // The thread under the bar: the last three lines, all but the newest dimmed. A line too long for its row rolls up row by
     // row: each row is held for its reading time (60 ms a character, at least 1.2 s), then slides up over 0.25 s.
@@ -644,7 +697,7 @@
     function setCard(c) {
       scr.classList.toggle('has-card', !!c);
       if (!c) { $('card').textContent = ''; return; }
-      var h = '<div class="pc-h"><span class="orb">' + orb + '</span><span class="pc-t">Realtime' + DOT + 'waiting for you' + DOT + 'Chrome</span></div><p class="pc-m">The agent says: ' + c.q + '</p>';
+      var h = '<div class="pc-h"><span class="orb"><canvas width="132" height="132"></canvas></span><span class="pc-t">Realtime' + DOT + 'waiting for you' + DOT + 'Chrome</span></div><p class="pc-m">The agent says: ' + c.q + '</p>';
       (c.choices || []).forEach(function (text, n) { h += '<span class="pc-c" id="d-c' + n + '">' + text + '</span>'; });
       if (c.input) h += '<span class="pc-n">' + c.input + '</span><span class="pc-r"><span class="pc-b" id="d-draft"></span><span class="pb main send">Send</span></span><span class="pc-n warn">Don\'t type passwords here</span>';
       h += '<span class="pc-f">' + (c.input ? '' : '<span class="pb other">Something else\u2026</span>') + '<span class="pb end">End task</span><span class="pb' + (c.choices ? '' : ' main') + '">Resume</span></span>';
@@ -663,8 +716,31 @@
       for (k in st.tx) $(k).textContent = st.tx[k];
     }
 
+    // The pill's orb: working = orbits, transcribing = globe, listening (and the card) = wave, idle and dormant = ring.
+    var ORB = { working: ['working', 3.9], transcribing: ['searching', 2.665], listening: ['listening', 3.998], idle: ['breathing', 3.78], dormant: ['breathing', 3.78] };
+    function drawOrb() {
+      frame = 0;
+      var card = scr.classList.contains('has-card'), mic = $('pill').dataset.mic, m = ORB[card ? 'listening' : mic];
+      var g = scr.querySelector(card ? '.pcard canvas' : '.pill canvas').getContext('2d'), now = performance.now() / 1000;
+      var dots = orbDots(m[0], still ? 0.6 : now * m[1]), dim = !card && mic === 'dormant' ? 0.45 : 1;
+      g.clearRect(0, 0, 132, 132);
+      if (!card && mic === 'listening') {   // the soft light behind it follows the voice
+        var glow = g.createRadialGradient(66, 66, 0, 66, 66, 66), lit = 0.15 + (said.textContent ? 0.2 + 0.12 * Math.sin(now * 9) : 0.05);
+        glow.addColorStop(0, 'rgba(48,140,255,' + lit + ')'); glow.addColorStop(1, 'rgba(48,140,255,0)');
+        g.fillStyle = glow; g.fillRect(0, 0, 132, 132);
+      }
+      dots.forEach(function (d) {   // 30 of the pill's 44 pixels, at three times the size
+        var c = Math.round((1 - Math.min(1, Math.max(0, d[4]))) * 255);
+        g.globalAlpha = Math.min(1, d[5] * dim); g.fillStyle = 'rgb(' + c + ',' + c + ',' + c + ')';
+        g.beginPath(); g.arc(66 + (d[0] - 10) * 4.5, 66 + (d[1] - 10) * 4.5, d[3] * 4.5, 0, 7); g.fill();
+      });
+      g.globalAlpha = 1;
+      if (playing()) frame = requestAnimationFrame(drawOrb);
+    }
+
     function sync() {
       var on = playing();
+      if (!frame) drawOrb();
       scr.getAnimations({ subtree: true }).forEach(function (a) { if (!on) a.pause(); else if (a.playState === 'paused') a.play(); });
     }
     function tick() {
@@ -692,7 +768,6 @@
       tick();
     }
 
-    orb = scr.querySelector('.orb').innerHTML;
     tabs.forEach(function (tab, n) {
       tab.addEventListener('click', function () { start(n); });
       tab.addEventListener('keydown', function (e) {
