@@ -18,8 +18,13 @@ import { wavBytes } from '../src/voice/wav';
 import type { CardAnswer, CardInfo, Link, PillLine, PillState } from '../src/voice/link';
 
 const tick = () => new Promise(r => setImmediate(r));
-/** Real time: for a card's free answer, sent a moment after the person stops (the grace is 0 ms in these tests unless one sets it). */
-const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+/**
+ * Every timer in this file runs on a clock only the test moves, so no test depends on how busy the computer is: `wait(50)`
+ * is exactly 50 ms of it, and nothing fires while a test does something else. `tick` (setImmediate) stays real.
+ */
+beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
+afterEach(() => { vi.useRealTimers(); });
+const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const seconds = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE)).fill(0.1);
 
 class FakeMic implements Mic {
@@ -534,7 +539,7 @@ describe('instant commands', () => {
     const r = rig({ transcripts: ['Open Paint.'], instant: c, instantRetryMs: 20 });
     await r.speak(1);
     r.session.onKey('down');            // the next chord is already down
-    await new Promise(res => setTimeout(res, 50));
+    await wait(50);
     expect(calls).toHaveLength(1);
   });
   // Found live 2026-12-20: a stopped request's call, already in the server, acted when the person's Pause ended.
@@ -559,7 +564,7 @@ describe('instant commands', () => {
     const r = rig({ transcripts: ['Open Paint.', 'stop'], instant: c, instantRetryMs: 40, stopCalls: () => {} });
     await r.speak(1);
     await r.speak(1);
-    await new Promise(res => setTimeout(res, 100));
+    await wait(100);
     expect(calls).toHaveLength(1);
     expect(r.agent.sent).toEqual([]);
     expect(r.lines.filter(l => /Instant command failed/.test(l))).toEqual([]);
@@ -585,7 +590,7 @@ describe('instant commands', () => {
     const c = { call: async () => { calls.push(1); return { ok: false, text: 'No matching window found.' }; } };
     const r = rig({ transcripts: ['close notepad'], instant: c });
     await r.speak(1);
-    await new Promise(res => setTimeout(res, 30));
+    await wait(30);
     expect(calls).toHaveLength(1);
   });
   it('a refusal says so and passes the request to the agent once, with the refusal text', async () => {
@@ -1117,7 +1122,7 @@ describe('hands-free: what it acts on', () => {
       await h.tap(); h.mics[0].onChunk!(quiet(0.1));
       await h.say();
       expect(h.agent.sent).toEqual([]);
-      await new Promise(r => setTimeout(r, 120));
+      await wait(120);
       expect(h.agent.sent).toEqual(['Can I call you']);
     });
     it('an instant command and a longer request go at once', async () => {
@@ -1137,7 +1142,7 @@ describe('hands-free: what it acts on', () => {
       h.session.start();
       await h.tap(); h.mics[0].onChunk!(quiet(0.1));
       await h.say(); await h.say();
-      await new Promise(r => setTimeout(r, 120));
+      await wait(120);
       expect(h.agent.sent).toEqual([]);
     });
   });
@@ -1157,7 +1162,7 @@ describe('hands-free: what it acts on', () => {
       await h.tap(); h.mics[0].onChunk!(quiet(0.1));
       await h.say();
       expect(h.agent.sent).toEqual([]);
-      await new Promise(r => setTimeout(r, 120));
+      await wait(120);
       expect(h.agent.sent).toEqual(['open the']);   // addressed by the tap
     });
     it('a fragment the gate would refuse alone is sent when the joined text is an instruction', async () => {
@@ -1189,7 +1194,7 @@ describe('hands-free: what it acts on', () => {
       h.session.start();
       await h.tap(); h.mics[0].onChunk!(quiet(0.1));
       await h.say(); await h.say();
-      await new Promise(r => setTimeout(r, 120));
+      await wait(120);
       expect(h.agent.sent).toEqual([]);
     });
     it('push-to-talk ending in "the" is sent at once', async () => {
@@ -1231,7 +1236,7 @@ describe('hands-free: what it acts on', () => {
     const h = hands({ idleMs: 30 });
     h.session.start();
     await h.tap(); h.mics[0].onChunk!(quiet(0.1));
-    await new Promise(r => setTimeout(r, 80));
+    await wait(80);
     expect(h.link.pills.at(-1)).toBe('dormant');
     expect(h.lines.some(l => /Dormant \(nothing said\)/.test(l))).toBe(true);
   });
@@ -1240,12 +1245,12 @@ describe('hands-free: what it acts on', () => {
     h.session.start();
     await h.tap(); h.mics[0].onChunk!(quiet(0.1));
     await h.say();
-    await new Promise(r => setTimeout(r, 90));
+    await wait(90);
     expect(h.link.pills.at(-1)).toBe('working');
     h.agent.settle({ ok: true, text: 'Opened the folder.' });
     await tick(); await tick();
     expect(h.link.thread.at(-1)).toBe('Opened the folder.');
-    await new Promise(r => setTimeout(r, 90));
+    await wait(90);
     expect(h.link.pills.at(-1)).toBe('dormant');
   });
   it('"hey realtime" wakes it from dormant; "hey realtime, <request>" is acted on without the gate', async () => {
@@ -1423,7 +1428,7 @@ describe('starts dormant when the wake word is on', () => {
     h.agent.settle({ ok: true, text: 'Opened Paint.' });
     await tick(); await tick();
     expect(h.link.pills.at(-1)).toBe('listening');
-    await new Promise(r => setTimeout(r, 90));
+    await wait(90);
     expect(h.link.pills.at(-1)).toBe('dormant');
   });
   it('without the wake word: idle, mic closed', () => {
@@ -1661,7 +1666,7 @@ describe('a tap to dormant', () => {
     expect(h.agent.sent).toEqual([]);   // held, waiting for more
     await h.tap();
     expect(h.lines.filter(l => l === 'Dropped 1 queued request.')).toHaveLength(1);
-    await new Promise(r => setTimeout(r, 400)); await tick();
+    await wait(400); await tick();
     expect(h.agent.sent).toEqual([]);
   });
   it('an utterance still being decoded when the tap comes is not sent', async () => {
@@ -2174,7 +2179,7 @@ describe('a dead microphone is reopened', () => {
     lose(1);   // opened, then failed before a single chunk (attempt 0 reopened it: the next wait is attempt 1)
     await vi.waitFor(() => expect(r.mics).toHaveLength(3), { timeout: 2000, interval: 5 });
     lose(2);   // again: attempt 2 waits 60 s, so no fourth open now
-    await new Promise(res => setTimeout(res, 50));
+    await wait(50);
     expect(r.mics).toHaveLength(3);
     expect(r.lines.filter(l => /Microphone lost/.test(l))).toHaveLength(1);
     expect(r.lines).not.toContain('Microphone is back.');
@@ -2209,7 +2214,7 @@ describe('an agent turn that never ends', () => {
     // Settled once it was sent: a settle before the send reaches no request (seen on a loaded machine), and the limit then fires.
     await vi.waitFor(() => expect(r.agent.sent).toEqual(['write a poem']), { timeout: 2000, interval: 2 });
     r.agent.settle({ ok: true, text: 'Wrote it.' });
-    await new Promise(res => setTimeout(res, 500));   // past the limit: it was cleared
+    await wait(500);   // past the limit: it was cleared
     expect(r.agent.aborted).toBe(0);
     expect(r.lines.some(l => /took too long/.test(l))).toBe(false);
   });
