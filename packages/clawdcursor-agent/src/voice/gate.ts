@@ -252,8 +252,10 @@ const SAID_NO = /^(?:no|nope|cancel|don't|dont|do not)(?: [a-z']+){0,2}$/;
 /** "the second one", "third", "number 2", "option three", "the last one": an ordinal word, or a bare number only as the whole answer. */
 const ORDINAL_WORDS = ['first|1st', 'second|2nd', 'third|3rd', 'fourth|4th', 'fifth|5th', 'sixth|6th'];
 const NUMBER_WORDS = ['one|1', 'two|2', 'three|3', 'four|4', 'five|5', 'six|6'];
+/** What may stand beside an ordinal word that picks an option; with any other word it is talk ("let me check first", "I'll go first"). */
+const picks = (ord: string): RegExp => new RegExp(`^(?:(?:um|uh|okay|ok|yes|yeah|just|i want|i'll take|go with|go for|pick|take|choose|use|the|option|choice|number) )*(?:${ord})(?: (?:one|option|choice))?(?: (?:please|thanks))?$`);
 function ordinal(t: string, count: number): number {
-  for (let i = 0; i < 6; i++) if (new RegExp(`\\b(?:${ORDINAL_WORDS[i]})\\b`).test(t)) return i;
+  for (let i = 0; i < 6; i++) if (picks(ORDINAL_WORDS[i]).test(t)) return i;
   for (let i = 0; i < 6; i++) if (new RegExp(`^(?:(?:number|option|choice|the) )?(?:${NUMBER_WORDS[i]})(?: please)?$`).test(t)) return i;
   return /^(?:the )?last(?: one| option| choice)?(?: please)?$/.test(t) ? count - 1 : -1;
 }
@@ -356,6 +358,50 @@ const YES_NO = new Set(['yes', 'yeah', 'yep', 'yup', 'sure', 'okay', 'ok', 'no',
 export function isYesNo(text: string): boolean {
   const words = norm(text).split(' ').filter(w => w && (YES_NO.has(w) || !ANSWER_FILLERS.has(w)));
   return words.length > 0 && words.length <= MAX_ANSWER_WORDS && words.every(w => YES_NO.has(w));
+}
+
+/** What a card says when its yes is hard to take back: sending, publishing, deleting, paying (English words, as the lists above). */
+const HARD_TO_UNDO = /\b(?:send|sends|sending|e ?mail|reply|forward|post|publish|share|submit|delete|deleting|remove|erase|discard|overwrite|uninstall|trash|unsaved|without saving|pay|paying|payment|buy|purchase|order|check ?out|book|transfer|donate|subscribe)\b/;
+/** Does the message ask for a yes ("Send it to Dana?"), not only for words ("What should I send?", "Type the text to send.")? */
+const asksForYes = (message: string): boolean => (message.match(/[^.?!\n]+\?/g) ?? []).some(q => !/\b(?:what|what's|which|who|whom|where|when|how|why)\b/.test(norm(q)));
+/** A word of agreement in a sentence, unless it is turned round ("not sure", "don't do it"). */
+const AGREES = /(?<!\b(?:not|don't|dont|never) )\b(?:yes|yeah|yea|yep|yup|sure|ok|okay|alright|definitely|absolutely|go ahead|go for it|do it|sounds good|approved?|confirm(?:ed)?)\b/;
+/** The options that are the way out: "No, don't", "Cancel", "Keep it", "Not yet". ("Discard" is the act itself.) */
+const WAY_OUT = new Set([...LABEL_NO, 'keep', 'not', 'never']);
+WAY_OUT.delete('discard');
+/** Is this answer the card's yes: Resume, or the option that does it ("Yes, send it", "Delete 14 files")? */
+export function goesAhead(a: CardAnswer | null | undefined, card: CardInfo): boolean {
+  if (!a || !('choice' in a)) return !!a && 'resume' in a;
+  const t = norm(card.choices?.[a.choice] ?? ''), first = t.split(' ')[0];
+  return !WAY_OUT.has(first) && (LABEL_YES.has(first) || HARD_TO_UNDO.test(t));
+}
+/** Words that add nothing to a yes ("yes, that's fine, go ahead"). */
+const YES_TALK = new Set(['yes', 'yeah', 'yea', 'yep', 'yup', 'sure', 'definitely', 'absolutely', 'approve', 'approved', 'confirm', 'confirmed', 'go', 'ahead', 'do', 'sounds', 'looks', 'good', 'great', 'perfect', 'fine', 'correct', 'course', "that's", 'is', 'am', ...ANSWER_FILLERS, ...NEUTRAL]);
+YES_TALK.delete('but');   // "yes, but ..." is a condition
+
+/**
+ * Must realtime ask "Was that a yes?" before it takes these spoken words? The person may be talking to someone else ("yes, I
+ * think we should go to the cinema tonight", "I'll send her one"), or asking for a change first ("yes, change it to Friday"):
+ * the first must not send anything, the second must not send it unchanged. So on a card whose yes is hard to take back, a yes
+ * (a word of agreement, or the option that does it) counts at once only when it says nothing the card did not.
+ */
+export function maybeYes(text: string, card: CardInfo): boolean {
+  const choices = card.choices ?? [];
+  if (!HARD_TO_UNDO.test(norm([card.message, ...choices].join(' '))) || (!choices.length && !asksForYes(card.message)) || isYesNo(text)) return false;
+  const t = norm(text), a = matchCard(text, card);
+  if (a ? !goesAhead(a, card) || ordinal(t, choices.length) >= 0 : !AGREES.test(t)) return false;
+  const onCard = sig([card.message, ...choices].join(' '));
+  return sig(t).some(w => !YES_TALK.has(w) && !onCard.some(c => like(w, c)));
+}
+
+/** A yes to that question and nothing else: "yes", "sure", or the option that does it by name or number. */
+export function plainYes(text: string, card: CardInfo, typed = false): boolean {
+  if (maybeYes(text, card)) return false;
+  const word = matchCard(text, { id: card.id, message: '' }, false, typed);   // yes or no, whatever the card's options are
+  if (word) return 'resume' in word;
+  const a = matchCard(text, card);
+  if (a) return goesAhead(a, card);
+  return isYesNo(text) && !/\b(?:no|nope)\b/.test(norm(text));
 }
 
 /** Wording for the line printed when a card is answered. */

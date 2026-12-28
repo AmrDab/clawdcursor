@@ -38,7 +38,7 @@
 #     BANNER_CHOICE <index> (only the index; the parent maps it to the text). CLAWD_BANNER_INPUT (JSON
 #     {placeholder, multiline}) puts a text box on the card (Send / Enter sends as BANNER_REPLY, "Something else"
 #     is then not needed). Both unset = the plain prompt above. "DRAFT <base64 UTF-8>" on stdin (clawdcursor realtime)
-#     shows what the person has said so far in that text box.
+#     shows what the person has said so far in that text box; "NOTE <base64 UTF-8>" shows a line in place of the title.
 #
 # High definition: the pill is per-monitor-v2 DPI aware (sharp on a scaled display; every size goes through Px and is drawn
 # again when the monitor's scale changes), and its smooth rounded edge, hairline and shadow are a layered, click-through
@@ -159,6 +159,8 @@ public class NoActivateBannerForm : Form {
     public event Action<string> LinesChanged;
     // ...and, on the pause card: "DRAFT <base64 of the UTF-8 text>", what the person has said so far in answer (realtime).
     public event Action<string> DraftChanged;
+    // ...and "NOTE <base64 of the UTF-8 text>": a line of realtime's own in place of the card's title; empty puts the title back.
+    public event Action<string> NoteChanged;
     // ...and the right-click menu: "MENU <json>" (what it says). "MENUOPEN", "MENUPICK <id>", "TESTLISTEN" and "TESTPROBE" exist
     // for the pill's own system test only: honoured when the process has CLAWD_BANNER_TEST=1 (read once, here), ignored otherwise.
     public event Action<string> MenuChanged;
@@ -206,6 +208,11 @@ public class NoActivateBannerForm : Form {
                         try {
                             string draft = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(line.Substring(6).Trim()));
                             BeginInvoke((Action)(() => DraftChanged(draft)));
+                        } catch { }
+                    } else if ((line == "NOTE" || line.StartsWith("NOTE ")) && NoteChanged != null) {
+                        try {
+                            string note = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(line.Substring(4).Trim()));
+                            BeginInvoke((Action)(() => NoteChanged(note)));
                         } catch { }
                     }
                 }
@@ -1558,6 +1565,9 @@ if ($env:CLAWD_BANNER_MODE -eq 'paused') {
         $reply.SelectionStart = $reply.TextLength
         $reply.ScrollToCaret()
     })
+    # "NOTE <base64>" (clawdcursor realtime): its question about what it heard ("Was that a yes?"), where the title is.
+    $titleText = $title.Text
+    $form.add_NoteChanged([Action[string]]{ param($t) $title.Text = if ($t) { [string]$t } else { $titleText } })
     $form.Add_Shown({ $form.StartStdinCommands() })
     [System.Windows.Forms.Application]::Run($form)
     exit 0

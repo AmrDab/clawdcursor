@@ -25,6 +25,8 @@ export interface Link {
   answer(id: number, a: CardAnswer): void;
   /** What the person has said so far in answer to this card: the card shows it in its text box until the answer is sent. */
   draft?(id: number, text: string): void;
+  /** A line of realtime's own on this card, in place of its title ("Was that a yes?"); an empty one puts the title back. */
+  note?(id: number, text: string): void;
   /** The pill's right-click menu. */
   menu(menu: Menu): void;
   /** Handlers, set by the session. */
@@ -66,6 +68,7 @@ export function createLink(wire: Wire, token: string): Link {
     resend: () => { if (lastPill) send('pill', { state: lastPill }); if (lastLines) send('lines', { lines: lastLines }); if (lastMenu) send('menu', { menu: lastMenu }); },
     answer: (id, a) => send('answer', { id, ...a }),
     draft: (id, text) => send('draft', { id, text }),
+    note: (id, text) => send('note', { id, text }),
     requestEnd: () => send('requestEnd', {}),
   };
   wire.onNotification((method, p) => {
@@ -100,6 +103,7 @@ export function deferredLink(ready: Promise<Link | undefined>): Link {
     lines: l => { linesLast = l; real?.lines(l); },
     answer: (id, a) => real?.answer(id, a),
     draft: (id, text) => real?.draft?.(id, text),
+    note: (id, text) => real?.note?.(id, text),
     menu: m => { menuLast = m; real?.menu(m); },
     ask: (m, c) => (real?.ask ? real.ask(m, c) : Promise.resolve(null)),
     requestEnd: () => real?.requestEnd?.(),

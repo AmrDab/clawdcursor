@@ -788,6 +788,25 @@ describe('the pill\'s Pause and Resume', () => {
     expect(cutWords('x'.repeat(80), 60)).toBe('x'.repeat(59) + '\u2026');   // one word longer than the limit: cut inside, marked
   });
 
+  it('a line of realtime\'s own goes to the card on screen, with or without a text box (NOTE, base64), an empty one too: Windows and macOS', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    try {
+      for (const os of ['win32', 'darwin', 'linux']) {
+        Object.defineProperty(process, 'platform', { value: os });
+        controlBanner.__resetForTests();
+        expect(controlBanner.cardNote('no card'), os).toBe(false);
+        controlBanner.showPaused({ id: 1, message: 'Send it?', since: 0, choices: ['Yes', 'No'] }, () => {});
+        const took = [controlBanner.cardNote('Was that a yes? Say "yes" or "no".'), controlBanner.cardNote('')];
+        const sent = spawned.at(-1)!.written.filter(l => l.startsWith('NOTE'));
+        expect(took, os).toEqual(os === 'linux' ? [false, false] : [true, true]);
+        expect(sent.map(l => Buffer.from(l.slice(4), 'base64').toString('utf8')), os).toEqual(os === 'linux' ? [] : ['Was that a yes? Say "yes" or "no".', '']);
+        controlBanner.showRunning();
+      }
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   it('the words said so far in answer to a card go to the card\'s text box (DRAFT, base64): Windows and macOS, a card with a box only', () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
     try {

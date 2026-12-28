@@ -628,6 +628,12 @@ class ControlBanner {
     return send(this.child, `DRAFT ${Buffer.from(cut(String(text).replace(/[\r\n]+/g, ' ').trim(), MAX_DRAFT), 'utf8').toString('base64')}`);
   }
 
+  /** A line of realtime's own on the card on screen, in place of its title ("Was that a yes?"); an empty one puts the title back. Base64, as DRAFT. */
+  cardNote(text: string): boolean {
+    if (!REALTIME_PILL_OS.has(process.platform) || !this.paused) return false;
+    return send(this.child, `NOTE ${Buffer.from(cut(String(text).replace(/[\r\n]+/g, ' ').trim(), MAX_NOTE), 'utf8').toString('base64')}`);
+  }
+
   private rtMenu = '';                 // the right-click menu, as one JSON line
   private rtMenuIds = new Set<string>();  // the ids the pill may answer with: those of the last menu sent
   private onChoose: ((id: string) => void) | undefined;
@@ -1079,6 +1085,8 @@ export const cutWords = (s: string, n: number): string => {
 const MAX_LINE = 600;
 /** A reply on the card is at most 2000 characters (pause-gate.ts): so is what is shown of it while it is said. */
 const MAX_DRAFT = 2000;
+/** One line of the card's title row, at its size. */
+const MAX_NOTE = 60;
 const text = (v: unknown, max: number): string | null => typeof v === 'string' ? cut(v.replace(/[\r\n]+/g, ' ').trim(), max) : null;
 type MenuItem = { line: true } | { id: string; label: string; hint?: string; checked?: boolean; disabled?: boolean; fix?: boolean; children?: MenuItem[] };
 

@@ -837,7 +837,7 @@ describe('the Done line carries the whole final reply', () => {
 // ── hands-free, the pill, voice answers ──
 
 class FakeLink implements Link {
-  pills: PillState[] = []; levels: number[] = []; threads: PillLine[][] = []; answers: [number, CardAnswer][] = []; drafts: [number, string][] = [];
+  pills: PillState[] = []; levels: number[] = []; threads: PillLine[][] = []; answers: [number, CardAnswer][] = []; drafts: [number, string][] = []; notes: [number, string][] = [];
   onCard?: (c: CardInfo) => void; onCardEnd?: (id: number) => void; onStep?: (t: string) => void; onListen?: () => void;
   menu() { /* not under test here */ }
   pill(s: PillState) { this.pills.push(s); }
@@ -845,6 +845,7 @@ class FakeLink implements Link {
   lines(l: PillLine[]) { this.threads.push(l); }
   answer(id: number, a: CardAnswer) { this.answers.push([id, a]); }
   draft(id: number, text: string) { this.drafts.push([id, text]); }
+  note(id: number, text: string) { this.notes.push([id, text]); }
   get thread() { return (this.threads.at(-1) ?? []).map(l => l.t); }
 }
 const loud = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE)).fill(0.1);
@@ -1997,14 +1998,116 @@ describe('voice answers: short and clear only', () => {
     await wait(90);
     expect(h.link.answers).toEqual([]);
   });
-  it('background speech with a yes in it answers nothing; the same words at the microphone reach the agent as said, never as the yes', async () => {
-    const said = 'yes I think we should go to the cinema tonight';
-    const h = await askPaint([said, said]);
-    h.link.onCardEnd!(paint.id); h.link.onCard!({ id: 10, message: 'Send it?', choices: ['Yes, send it', "No, don't"] });
-    await h.sayAt(0.02); await wait(5);              // across the room
+  const send: CardInfo = { id: 10, message: 'Send it?', choices: ['Yes, send it', "No, don't"] };
+  const askCard = async (card: CardInfo, answers: string[], opts: Parameters<typeof hands>[0] = {}) => {
+    const h = await askPaint(answers, opts);
+    h.link.onCardEnd!(paint.id); h.link.onCard!(card);
+    return h;
+  };
+  const ASKS = 'Was that a yes? Say "yes" or "no".';
+  const cinema = 'yes I think we should go to the cinema tonight';
+  it('"Send it?": a sentence with a yes in it is not sent, at any loudness; said at the microphone, the card asks "Was that a yes?"', async () => {
+    const h = await askCard(send, [cinema, cinema]);
+    await h.sayAt(0.02); await wait(5);              // across the room: nothing at all
+    expect(h.link.notes).toEqual([]);
+    await h.sayAt(0.1); await wait(5);
     expect(h.link.answers).toEqual([]);
-    await h.sayAt(0.1); await wait(5);               // at the mic: the agent's to read, not a yes
-    expect(h.link.answers).toEqual([[10, { reply: said }]]);
+    expect(h.link.notes).toEqual([[10, ASKS]]);
+    expect(h.lines).toContain(`Heard "${cinema}". ${ASKS}`);
+    expect(h.agent.aborted).toBe(0);
+  });
+  it('... and a yes to that sends the whole sentence, so a condition in it is never lost; said by name, held or typed it does too', async () => {
+    const said = 'Yes, but change the subject to Friday first.';
+    for (const yes of ['Yes.', 'Yeah.', 'Sure.', 'Yes, send it.', 'Go ahead.']) {
+      const h = await askCard(send, [said, yes]);
+      await h.sayAt(0.1); await wait(5);
+      await h.sayAt(0.1); await wait(5);
+      expect(h.link.answers, yes).toEqual([[10, { reply: `${said} Yes.` }]]);
+    }
+    for (const yes of ['yes', 'y']) {
+      const h = await askCard(send, [said]);
+      await h.sayAt(0.1); await wait(5);
+      h.session.typed(yes); await tick();
+      expect(h.link.answers, yes).toEqual([[10, { reply: `${said} Yes.` }]]);
+    }
+    const k = await askCard(send, [cinema, 'yes']);
+    await k.sayAt(0.1); await wait(5);
+    k.session.onKey('down'); k.advance(1000); k.mics.at(-1)!.onChunk!(loud(1)); k.session.onKey('up');
+    await tick(); await tick(); await tick();
+    expect(k.link.answers).toEqual([[10, { reply: `${cinema}. Yes.` }]]);
+  });
+  it('... a yes from across the room does not answer it; a no is the card\'s no; other words are a new answer and put the title back', async () => {
+    const far = await askCard(send, [cinema, 'yes', 'No.']);
+    await far.sayAt(0.1); await wait(5);
+    await far.sayAt(0.02); await wait(5);
+    expect(far.link.answers).toEqual([]);
+    await far.sayAt(0.1); await wait(5);
+    expect(far.link.answers).toEqual([[10, { choice: 1 }]]);
+    const other = await askCard(send, [cinema, 'Change the subject to Friday.']);
+    await other.sayAt(0.1); await wait(5); await other.sayAt(0.1); await wait(5);
+    expect(other.link.notes).toEqual([[10, ASKS], [10, '']]);
+    expect(other.link.answers).toEqual([[10, { reply: 'Change the subject to Friday.' }]]);
+    const again = await askCard(send, [cinema, 'okay then let us eat first']);   // still talking to someone: asked again, never sent
+    await again.sayAt(0.1); await wait(5); await again.sayAt(0.1); await wait(5);
+    expect(again.link.answers).toEqual([]);
+    expect(again.link.notes.at(-1)).toEqual([10, ASKS]);
+  });
+  it('... a yes said while a longer sentence is still waiting to be sent does not press Yes and lose it', async () => {
+    const h = await askCard(send, [cinema, 'yes'], { cardGraceMs: 60 });
+    await h.sayAt(0.1); await h.sayAt(0.1);
+    expect(h.link.answers).toEqual([]);
+    await wait(120);
+    expect(h.link.answers).toEqual([]);
+    expect(h.link.notes).toEqual([[10, ASKS]]);
+    const change = await askCard(send, ['change the subject to Friday', 'yes'], { cardGraceMs: 60 });
+    await change.sayAt(0.1); await change.sayAt(0.1); await wait(120);
+    expect(change.link.answers).toEqual([[10, { reply: 'change the subject to Friday' }]]);
+  });
+  it('... words that name the yes option by accident, or ask for a change, do not press it', async () => {
+    const yn: CardInfo = { id: 16, message: 'Send it?', choices: ['Yes', 'No'] };
+    for (const said of ['yes change it to Friday', 'Yes, but only to Dana.']) {
+      const h = await askCard(yn, [said, 'yes']);
+      await h.sayAt(0.1); await wait(5);
+      expect(h.link.answers, said).toEqual([]);
+      expect(h.link.notes, said).toEqual([[16, ASKS]]);
+      await h.sayAt(0.1); await wait(5);
+      expect(h.link.answers, said).toEqual([[16, { reply: `${said}${said.endsWith('.') ? '' : '.'} Yes.` }]]);
+    }
+    const talk = await askCard({ id: 17, message: 'Send this?', choices: ['Send', 'Cancel'] }, ["I'll send her", 'let me check first']);
+    await talk.sayAt(0.02); await wait(5);           // across the room it answers nothing either
+    expect(talk.link.answers).toEqual([]);
+    await talk.sayAt(0.1); await wait(5);
+    expect(talk.link.answers).toEqual([[17, { reply: 'let me check first' }]]);   // not option 1: the agent reads it
+  });
+  it('... the short clear answers are not asked about, and neither is any other card', async () => {
+    for (const [said, a] of [['Yes.', { choice: 0 }], ['Yes, send it.', { choice: 0 }], ['No.', { choice: 1 }], ['Sure.', { reply: 'Sure.' }], ["I'm not sure, read it to me first.", { reply: "I'm not sure, read it to me first." }]] as const) {
+      const h = await askCard(send, [said]);
+      await h.sayAt(0.1); await wait(5);
+      expect(h.link.answers, said).toEqual([[10, a]]);
+      expect(h.link.notes, said).toEqual([]);
+    }
+    const h = await askPaint([cinema]);               // nothing to take back on this one: the agent reads it
+    await h.sayAt(0.1); await wait(5);
+    expect(h.link.answers).toEqual([[9, { reply: cinema }]]);
+  });
+  it('... a text-box card is asked about when it wants a yes, not when it asks for words; "no" there is told to the agent, not End task', async () => {
+    const box: CardInfo = { id: 13, message: 'Send this email to Dana? Say what to change.', input: true };
+    const h = await askCard(box, [cinema, 'No.']);
+    await h.sayAt(0.1); await wait(5);
+    expect(h.link.answers).toEqual([]);
+    expect(h.link.notes).toEqual([[13, ASKS]]);
+    await h.sayAt(0.1); await wait(5);
+    expect(h.link.answers).toEqual([[13, { reply: 'No.' }]]);
+    const words = await askCard({ id: 14, message: 'What should I send to Dana?', input: true }, ["Yes, I'll be there at eight."]);
+    await words.sayAt(0.1); await wait(5);
+    expect(words.link.answers).toEqual([[14, { reply: "Yes, I'll be there at eight." }]]);
+  });
+  it('... nothing asked about one card is left for the next', async () => {
+    const h = await askCard(send, [cinema, 'yes']);
+    await h.sayAt(0.1); await wait(5);
+    h.link.onCardEnd!(10); h.link.onCard!({ ...send, id: 15 });
+    await h.sayAt(0.1); await wait(5);
+    expect(h.link.answers).toEqual([[15, { choice: 0 }]]);
   });
 });
 

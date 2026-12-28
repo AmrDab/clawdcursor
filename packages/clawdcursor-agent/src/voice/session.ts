@@ -14,7 +14,7 @@ import { checkHotkey } from './hotkey-cmd';
 import { buildMenu, CLAUDE_ALIASES, modelText, type AgentAvail, type SpeechOption } from './menu';
 import type { RealtimeConfig } from './config';
 import type { HotkeyEvent } from './hotkey';
-import { describeAnswer, isInstruction, isLoneWord, isYesNo, leadOpen, matchCard, matchWake, onlyFiller, seemsIncomplete, startsMedia, stripWake, whileRunning } from './gate';
+import { describeAnswer, goesAhead, isInstruction, isLoneWord, isYesNo, leadOpen, matchCard, matchWake, maybeYes, onlyFiller, plainYes, seemsIncomplete, startsMedia, stripWake, whileRunning } from './gate';
 import { afterReaction, matchInstant, matchMedia, type InstantCommand } from './instant';
 import type { CardAnswer, CardInfo, Link, PillState } from './link';
 import { FIELD_NAME, isCorrection, troubleOf, type CallRec, type RunRecord } from './learn';
@@ -76,6 +76,8 @@ export const ANSWER_MIN_SECONDS = 0.2;
 export const CARD_GRACE_MS = 1500;
 /** ...and while they speak, the card's text box shows what has been heard so far, decoded again each time this much more has been said. */
 export const CARD_PARTIAL_SECONDS = 1.5;
+/** Asked on the card, in place of sending, when the words may hold a yes that was not meant for it (gate.ts maybeYes). */
+export const WAS_THAT_A_YES = 'Was that a yes? Say "yes" or "no".';
 /** An answer still being said or decoded holds the send back, for at most this long. */
 const CARD_SPEECH_WAIT_MS = 8000;
 const LEVEL_EVERY_MS = 100;
@@ -251,6 +253,8 @@ export class VoiceSession {
   private cardWaitHinted = false;
   /** The free answer being said to the open card: shown in its text box, sent CARD_GRACE_MS after the person stops (answerCard). */
   private cardDraft: { text: string; timer: ReturnType<typeof setTimeout> | null; since: number } | null = null;
+  /** The words the card is asking about ("Was that a yes?"): not sent, unless a yes comes next. */
+  private cardAsked: string | null = null;
   private resumeNeeded = false;                    // the pill's Stop is still in force: the next request gives control back first
   private resuming: Promise<boolean> | null = null;
   /** A short hands-free request held back for the rest of the sentence (see holdShort). */
@@ -1323,6 +1327,7 @@ export class VoiceSession {
   private dropDraft(): void {
     if (this.cardDraft?.timer) clearTimeout(this.cardDraft.timer);
     this.cardDraft = null;
+    this.cardAsked = null;
   }
 
   private sendAnswer(card: CardInfo, a: CardAnswer): void {
@@ -1341,9 +1346,18 @@ export class VoiceSession {
    *     that stop mid-sentence ("okay, let's say um") are never sent as they are: they wait for the rest. Fillers alone
    *     answer nothing, and neither does quieter speech. On a card with options, a lone yes or no that picks none of them
    *     ("sure", "okay") is such a free answer too: the agent reads it.
+   *   - On a card about sending, deleting or paying, a yes that says more than the card did (maybeYes) is neither pressed nor
+   *     sent: the card asks "Was that a yes?" (askYes). A yes then, said at the microphone, sends the whole of it, so that
+   *     "yes, but change the subject first" is never cut down to a yes. A no is the card's no; other words are a new answer.
    */
   private answerCard(text: string, held: boolean, typed = false, spoken = false): void {
     const card = this.card!;
+    const asked = this.cardAsked;
+    if (asked !== null && plainYes(text, card, typed)) {
+      if (held || spoken) this.sendAnswer(card, { reply: `${asked}${/[.!?]$/.test(asked) ? '' : '.'} Yes.` });
+      else this.hintUnclear();
+      return;
+    }
     if (held) {
       const a = matchCard(text, card, true, typed);
       if (a) { this.sendAnswer(card, a); return; }
@@ -1355,8 +1369,11 @@ export class VoiceSession {
     const whole = joinAnswer(this.cardDraft?.text, text);
     // With words already waiting, the two halves may name an option together ("Draw on the ... checkerboard"); and an option
     // named by itself is still that option. A yes or a no then is part of the sentence, not the card's answer.
-    const picked = this.cardDraft ? [whole, text].map(t => matchCard(t, card)).find(a => !!a && 'choice' in a) : matchCard(text, card);
-    if (picked) { this.sendAnswer(card, picked); return; }
+    const named = this.cardDraft ? [whole, text].map(t => matchCard(t, card)).find(a => !!a && 'choice' in a) : matchCard(text, card);
+    // A yes that says more than the card did, now or in the words already waiting, goes the way of a free answer: it is asked about.
+    const picked = goesAhead(named, card) && maybeYes(whole, card) ? null : named;
+    // "No" to "Was that a yes?" on a card with no options is told to the agent: it does not end the task, as a plain no there does.
+    if (picked) { this.sendAnswer(card, asked !== null && 'end' in picked ? { reply: text } : picked); return; }
     // A lone yes or no that picked no option above ("Uh sure." on [Finished / Cancel]) is an answer too, for the agent to read.
     // Not with words already waiting: there a lone word is the middle of the sentence.
     const yesNo = !!card.choices?.length && !this.cardDraft && isYesNo(text);
@@ -1369,9 +1386,18 @@ export class VoiceSession {
       else if (!this.cardWrong) { this.cardWrong = true; this.d.out('I did not catch which: say yes, no, the number or the name.'); }
       return;
     }
+    if (asked !== null) { this.cardAsked = null; this.d.link?.note?.(card.id, ''); }
     this.cardDraft = { text: whole, timer: this.cardDraft?.timer ?? null, since: this.clock() };
     this.d.link?.draft?.(card.id, whole);
     this.armDraft(card);
+  }
+
+  /** The yes in these words may not have been for the card: send nothing, and ask. */
+  private askYes(card: CardInfo, text: string): void {
+    this.dropDraft();
+    this.cardAsked = text;
+    this.d.out(`Heard ${quoted(text)}. ${WAS_THAT_A_YES}`);
+    this.d.link?.note?.(card.id, WAS_THAT_A_YES);
   }
 
   /** (Re)start the wait before the free answer is sent. Words that stop mid-sentence are not sent: they wait for the rest. */
@@ -1388,7 +1414,8 @@ export class VoiceSession {
       if (this.cardDraft !== d || this.card !== card || this.closed) return;
       // The person is talking again (or it is being decoded): what they say is added when it arrives, so wait for it (up to a limit).
       if ((this.hf.speaking || this.hfDecoding > 0 || this.recording || this.inflight > 0) && this.clock() - d.since < CARD_SPEECH_WAIT_MS) { d.timer = setTimeout(fire, 100); d.timer.unref?.(); return; }
-      this.sendAnswer(card, { reply: d.text });
+      if (maybeYes(d.text, card)) this.askYes(card, d.text);
+      else this.sendAnswer(card, { reply: d.text });
     };
     d.timer = setTimeout(fire, this.d.cardGraceMs ?? CARD_GRACE_MS);
     d.timer.unref?.();

@@ -35,11 +35,12 @@ describe('the realtime link', () => {
     later.requestEnd!();
     expect(x.sent).toHaveLength(2);
   });
-  it('the words said so far in answer to a card go out as realtime/draft, with the token', () => {
+  it('the words said so far in answer to a card go out as realtime/draft, and a line of realtime\'s own on it as realtime/note, with the token', () => {
     const x = wire();
     const link = createLink(x.w, TOKEN);
     link.draft!(4, 'Just say hi');
-    expect(x.sent).toEqual([['realtime/draft', { token: TOKEN, id: 4, text: 'Just say hi' }]]);
+    link.note!(4, 'Was that a yes?');
+    expect(x.sent).toEqual([['realtime/draft', { token: TOKEN, id: 4, text: 'Just say hi' }], ['realtime/note', { token: TOKEN, id: 4, text: 'Was that a yes?' }]]);
   });
   it('a card, its end and a step come in with the token; the same without it or with another is ignored', () => {
     const x = wire();

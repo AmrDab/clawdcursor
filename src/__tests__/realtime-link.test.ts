@@ -50,12 +50,24 @@ describe('handleRealtimeNotification', () => {
     expect(draft).toHaveBeenCalledTimes(1);
     expect(handleRealtimeNotification(note('draft', { id: 3, text: 'x' }), TOKEN, target())).toBe(false);
   });
-  it('the real target: a spoken free reply answers a card that has options (it comes back as the reply, beside no choice), and a draft only goes to the card that is up', async () => {
+  it('realtime/note puts a line of realtime\'s own on the card (an empty one takes it off): checked as a draft is', () => {
+    const line = vi.fn(() => true);
+    const t = { ...target(), note: line };
+    expect(handleRealtimeNotification(note('note', { id: 3, text: 'Was that a yes?' }), TOKEN, t)).toBe(true);
+    expect(handleRealtimeNotification(note('note', { id: 3, text: '' }), TOKEN, t)).toBe(true);
+    expect(line.mock.calls).toEqual([[3, 'Was that a yes?'], [3, '']]);
+    expect(handleRealtimeNotification(note('note', { id: 3, text: 'x' }, 'wrong'), TOKEN, t)).toBe(false);
+    expect(handleRealtimeNotification(note('note', { id: 3 }), TOKEN, t)).toBe(false);
+    expect(handleRealtimeNotification(note('note', { id: 3, text: 'x' }), TOKEN, target())).toBe(false);
+    expect(line).toHaveBeenCalledTimes(2);
+  });
+  it('the real target: a spoken free reply answers a card that has options (it comes back as the reply, beside no choice), and a draft or a note only goes to the card that is up', async () => {
     const { bannerTarget } = await import('../core/realtime-link');
     pauseGate.__resetForTests();
     const shown = vi.spyOn(controlBanner, 'showPaused').mockImplementation(() => {});
     const running = vi.spyOn(controlBanner, 'showRunning').mockImplementation(() => {});
     const drafted = vi.spyOn(controlBanner, 'cardDraft').mockReturnValue(true);
+    const noted = vi.spyOn(controlBanner, 'cardNote').mockReturnValue(true);
     try {
       expect(bannerTarget.draft!(1, 'no card is up')).toBe(false);
       const asked = pauseGate.requestWithReply({ message: 'Draw on checkerboard Paint?', choices: ['Draw on the checkerboard', 'Open a new blank canvas'] });
@@ -64,9 +76,12 @@ describe('handleRealtimeNotification', () => {
       expect(bannerTarget.draft!(id + 1, 'another card')).toBe(false);
       expect(bannerTarget.draft!(id, 'Use the canvas')).toBe(true);
       expect(drafted).toHaveBeenCalledWith('Use the canvas');
+      expect(bannerTarget.note!(id + 1, 'another card')).toBe(false);
+      expect(bannerTarget.note!(id, 'Was that a yes?')).toBe(true);
+      expect(noted.mock.calls).toEqual([['Was that a yes?']]);
       expect(bannerTarget.answer(id, { reply: 'Use the canvas that is already open.' })).toBe(true);
       expect(await asked).toEqual({ outcome: 'replied', reply: 'Use the canvas that is already open.' });
-    } finally { shown.mockRestore(); running.mockRestore(); drafted.mockRestore(); pauseGate.__resetForTests(); }
+    } finally { shown.mockRestore(); running.mockRestore(); drafted.mockRestore(); noted.mockRestore(); pauseGate.__resetForTests(); }
   });
   it('a missing, wrong or non-string token is ignored: nothing is driven, nothing answered', () => {
     const t = target();
