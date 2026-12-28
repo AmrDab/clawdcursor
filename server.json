@@ -6,12 +6,12 @@
     "url": "https://github.com/AmrDab/clawdcursor",
     "source": "github"
   },
-  "version": "2.6.1",
+  "version": "2.6.2",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "clawdcursor",
-      "version": "2.6.1",
+      "version": "2.6.2",
       "transport": {
         "type": "stdio"
       },
