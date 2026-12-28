@@ -1608,7 +1608,7 @@ describe('a card from dormant: answered, then dormant again, nothing addressed',
     h.link.onCard!(card);
     h.mics[0].onChunk!(quiet(0.1));
     const sayFar = far(h);
-    await sayFar(); await sayFar(); await sayFar();
+    await sayFar(); await sayFar(); await sayFar(); await wait(5);
     expect(h.link.answers).toEqual([]);
     expect(h.lines.filter(l => /^Not heard clearly: say it again closer to the mic/.test(l))).toHaveLength(1);
     await h.say();                                   // the same card, said at the mic
@@ -1620,7 +1620,7 @@ describe('a card from dormant: answered, then dormant again, nothing addressed',
     h.link.onCard!(card);
     await tick(); const m = h.mics.at(-1)!;
     m.onChunk!(new Float32Array(Math.round(0.6 * SAMPLE_RATE)).fill(0.02)); m.onChunk!(quiet(1));
-    await tick(); await tick(); await tick();
+    await tick(); await tick(); await tick(); await wait(5);
     expect(h.link.answers).toEqual([]);
     await h.say();
     expect(h.link.answers).toEqual([[5, { choice: 0 }]]);
@@ -1997,13 +1997,14 @@ describe('voice answers: short and clear only', () => {
     await wait(90);
     expect(h.link.answers).toEqual([]);
   });
-  it('background speech with a yes in it does not approve', async () => {
-    const h = hands({ transcripts: ['yes I think we should go to the cinema tonight'] });
-    h.session.start();
-    await h.tap(); h.mics[0].onChunk!(quiet(0.1));
-    h.link.onCard!({ id: 9, message: 'Send it?', choices: ['Yes, send it', "No, don't"] });
-    await h.say();
+  it('background speech with a yes in it answers nothing; the same words at the microphone reach the agent as said, never as the yes', async () => {
+    const said = 'yes I think we should go to the cinema tonight';
+    const h = await askPaint([said, said]);
+    h.link.onCardEnd!(paint.id); h.link.onCard!({ id: 10, message: 'Send it?', choices: ['Yes, send it', "No, don't"] });
+    await h.sayAt(0.02); await wait(5);              // across the room
     expect(h.link.answers).toEqual([]);
+    await h.sayAt(0.1); await wait(5);               // at the mic: the agent's to read, not a yes
+    expect(h.link.answers).toEqual([[10, { reply: said }]]);
   });
 });
 
