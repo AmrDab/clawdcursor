@@ -2,6 +2,16 @@
 
 All notable changes to Clawd Cursor will be documented in this file.
 
+## [2.6.2] - 2026-12-28
+
+### Fixed
+- **Realtime: talk with a "yes" in it no longer approves a card about sending, deleting or paying.** A spoken yes counts
+  at once only when it says nothing the card did not ("yes", "go ahead", "yes, send it"). Anything longer, such as "yes,
+  change it to Friday" or a sentence said to someone else, presses nothing and is not sent: the card asks "Was that a
+  yes? Say "yes" or "no"." A yes then sends the whole sentence, so a change you asked for is not lost.
+- **Realtime: "first" or "second" in a sentence no longer picks an option.** "Let me check first" picked a card's first
+  option, on any card. The number words now count only in a phrase that picks ("the first one", "go with the second").
+
 ## [2.6.1] - 2026-12-20
 
 ### Fixed

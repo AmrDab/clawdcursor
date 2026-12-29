@@ -1238,6 +1238,12 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMen
         field.stringValue = text
     }
 
+    /// "NOTE <base64 of the UTF-8 text>" (clawdcursor realtime): its question about what it heard ("Was that a yes?"), in
+    /// place of the card's title; empty puts the title back.
+    var cardTitle: NSTextField?
+    var cardTitleText = ""
+    func setNote(_ text: String) { cardTitle?.stringValue = text.isEmpty ? cardTitleText : text }
+
     /// stdin carries "HIDE <ms>" from the parent just before an agent's click: the pill steps aside so the click reaches
     /// the app under it (it sits where browsers keep their tab strip and address bar), then comes back on its own.
     var hideToken = 0
@@ -1289,6 +1295,11 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMen
                         if let data = Data(base64Encoded: String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)) {
                             let draft = String(decoding: data, as: UTF8.self)
                             DispatchQueue.main.async { self?.setDraft(draft) }
+                        }
+                    } else if line == "NOTE" || line.hasPrefix("NOTE ") {
+                        if let data = Data(base64Encoded: String(line.dropFirst(4)).trimmingCharacters(in: .whitespaces)) {
+                            let note = String(decoding: data, as: UTF8.self)
+                            DispatchQueue.main.async { self?.setNote(note) }
                         }
                     } else if testCommands && (line == "MENUOPEN" || line == "TESTLISTEN" || line == "TESTPROBE" || line.hasPrefix("MENUPICK ")) {
                         let cmd = line
@@ -1419,6 +1430,8 @@ final class Overlay: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSMen
             if !app.isEmpty { titleText += " \u{00B7} " + app }
             let title = label(titleText, size: 11, color: headerBlue, semibold: true)
             title.lineBreakMode = .byTruncatingTail
+            cardTitle = title
+            cardTitleText = titleText
             let msg = NSTextField(wrappingLabelWithString: message)
             msg.font = NSFont.systemFont(ofSize: 13)
             msg.textColor = NSColor(srgbRed: 232 / 255, green: 234 / 255, blue: 237 / 255, alpha: 1)

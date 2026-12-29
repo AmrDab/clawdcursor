@@ -18,8 +18,13 @@ import { wavBytes } from '../src/voice/wav';
 import type { CardAnswer, CardInfo, Link, PillLine, PillState } from '../src/voice/link';
 
 const tick = () => new Promise(r => setImmediate(r));
-/** Real time: for a card's free answer, sent a moment after the person stops (the grace is 0 ms in these tests unless one sets it). */
-const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+/**
+ * Every timer in this file runs on a clock only the test moves, so no test depends on how busy the computer is: `wait(50)`
+ * is exactly 50 ms of it, and nothing fires while a test does something else. `tick` (setImmediate) stays real.
+ */
+beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
+afterEach(() => { vi.useRealTimers(); });
+const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const seconds = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE)).fill(0.1);
 
 class FakeMic implements Mic {
@@ -534,7 +539,7 @@ describe('instant commands', () => {
     const r = rig({ transcripts: ['Open Paint.'], instant: c, instantRetryMs: 20 });
     await r.speak(1);
     r.session.onKey('down');            // the next chord is already down
-    await new Promise(res => setTimeout(res, 50));
+    await wait(50);
     expect(calls).toHaveLength(1);
   });
   // Found live 2026-12-20: a stopped request's call, already in the server, acted when the person's Pause ended.
@@ -559,7 +564,7 @@ describe('instant commands', () => {
     const r = rig({ transcripts: ['Open Paint.', 'stop'], instant: c, instantRetryMs: 40, stopCalls: () => {} });
     await r.speak(1);
     await r.speak(1);
-    await new Promise(res => setTimeout(res, 100));
+    await wait(100);
     expect(calls).toHaveLength(1);
     expect(r.agent.sent).toEqual([]);
     expect(r.lines.filter(l => /Instant command failed/.test(l))).toEqual([]);
@@ -585,7 +590,7 @@ describe('instant commands', () => {
     const c = { call: async () => { calls.push(1); return { ok: false, text: 'No matching window found.' }; } };
     const r = rig({ transcripts: ['close notepad'], instant: c });
     await r.speak(1);
-    await new Promise(res => setTimeout(res, 30));
+    await wait(30);
     expect(calls).toHaveLength(1);
   });
   it('a refusal says so and passes the request to the agent once, with the refusal text', async () => {
@@ -837,7 +842,7 @@ describe('the Done line carries the whole final reply', () => {
 // ── hands-free, the pill, voice answers ──
 
 class FakeLink implements Link {
-  pills: PillState[] = []; levels: number[] = []; threads: PillLine[][] = []; answers: [number, CardAnswer][] = []; drafts: [number, string][] = [];
+  pills: PillState[] = []; levels: number[] = []; threads: PillLine[][] = []; answers: [number, CardAnswer][] = []; drafts: [number, string][] = []; notes: [number, string][] = [];
   onCard?: (c: CardInfo) => void; onCardEnd?: (id: number) => void; onStep?: (t: string) => void; onListen?: () => void;
   menu() { /* not under test here */ }
   pill(s: PillState) { this.pills.push(s); }
@@ -845,6 +850,7 @@ class FakeLink implements Link {
   lines(l: PillLine[]) { this.threads.push(l); }
   answer(id: number, a: CardAnswer) { this.answers.push([id, a]); }
   draft(id: number, text: string) { this.drafts.push([id, text]); }
+  note(id: number, text: string) { this.notes.push([id, text]); }
   get thread() { return (this.threads.at(-1) ?? []).map(l => l.t); }
 }
 const loud = (s: number) => new Float32Array(Math.round(s * SAMPLE_RATE)).fill(0.1);
@@ -1116,7 +1122,7 @@ describe('hands-free: what it acts on', () => {
       await h.tap(); h.mics[0].onChunk!(quiet(0.1));
       await h.say();
       expect(h.agent.sent).toEqual([]);
-      await new Promise(r => setTimeout(r, 120));
+      await wait(120);
       expect(h.agent.sent).toEqual(['Can I call you']);
     });
     it('an instant command and a longer request go at once', async () => {
@@ -1136,7 +1142,7 @@ describe('hands-free: what it acts on', () => {
       h.session.start();
       await h.tap(); h.mics[0].onChunk!(quiet(0.1));
       await h.say(); await h.say();
-      await new Promise(r => setTimeout(r, 120));
+      await wait(120);
       expect(h.agent.sent).toEqual([]);
     });
   });
@@ -1156,7 +1162,7 @@ describe('hands-free: what it acts on', () => {
       await h.tap(); h.mics[0].onChunk!(quiet(0.1));
       await h.say();
       expect(h.agent.sent).toEqual([]);
-      await new Promise(r => setTimeout(r, 120));
+      await wait(120);
       expect(h.agent.sent).toEqual(['open the']);   // addressed by the tap
     });
     it('a fragment the gate would refuse alone is sent when the joined text is an instruction', async () => {
@@ -1188,7 +1194,7 @@ describe('hands-free: what it acts on', () => {
       h.session.start();
       await h.tap(); h.mics[0].onChunk!(quiet(0.1));
       await h.say(); await h.say();
-      await new Promise(r => setTimeout(r, 120));
+      await wait(120);
       expect(h.agent.sent).toEqual([]);
     });
     it('push-to-talk ending in "the" is sent at once', async () => {
@@ -1230,7 +1236,7 @@ describe('hands-free: what it acts on', () => {
     const h = hands({ idleMs: 30 });
     h.session.start();
     await h.tap(); h.mics[0].onChunk!(quiet(0.1));
-    await new Promise(r => setTimeout(r, 80));
+    await wait(80);
     expect(h.link.pills.at(-1)).toBe('dormant');
     expect(h.lines.some(l => /Dormant \(nothing said\)/.test(l))).toBe(true);
   });
@@ -1239,12 +1245,12 @@ describe('hands-free: what it acts on', () => {
     h.session.start();
     await h.tap(); h.mics[0].onChunk!(quiet(0.1));
     await h.say();
-    await new Promise(r => setTimeout(r, 90));
+    await wait(90);
     expect(h.link.pills.at(-1)).toBe('working');
     h.agent.settle({ ok: true, text: 'Opened the folder.' });
     await tick(); await tick();
     expect(h.link.thread.at(-1)).toBe('Opened the folder.');
-    await new Promise(r => setTimeout(r, 90));
+    await wait(90);
     expect(h.link.pills.at(-1)).toBe('dormant');
   });
   it('"hey realtime" wakes it from dormant; "hey realtime, <request>" is acted on without the gate', async () => {
@@ -1422,7 +1428,7 @@ describe('starts dormant when the wake word is on', () => {
     h.agent.settle({ ok: true, text: 'Opened Paint.' });
     await tick(); await tick();
     expect(h.link.pills.at(-1)).toBe('listening');
-    await new Promise(r => setTimeout(r, 90));
+    await wait(90);
     expect(h.link.pills.at(-1)).toBe('dormant');
   });
   it('without the wake word: idle, mic closed', () => {
@@ -1660,7 +1666,7 @@ describe('a tap to dormant', () => {
     expect(h.agent.sent).toEqual([]);   // held, waiting for more
     await h.tap();
     expect(h.lines.filter(l => l === 'Dropped 1 queued request.')).toHaveLength(1);
-    await new Promise(r => setTimeout(r, 400)); await tick();
+    await wait(400); await tick();
     expect(h.agent.sent).toEqual([]);
   });
   it('an utterance still being decoded when the tap comes is not sent', async () => {
@@ -1997,14 +2003,116 @@ describe('voice answers: short and clear only', () => {
     await wait(90);
     expect(h.link.answers).toEqual([]);
   });
-  it('background speech with a yes in it answers nothing; the same words at the microphone reach the agent as said, never as the yes', async () => {
-    const said = 'yes I think we should go to the cinema tonight';
-    const h = await askPaint([said, said]);
-    h.link.onCardEnd!(paint.id); h.link.onCard!({ id: 10, message: 'Send it?', choices: ['Yes, send it', "No, don't"] });
-    await h.sayAt(0.02); await wait(5);              // across the room
+  const send: CardInfo = { id: 10, message: 'Send it?', choices: ['Yes, send it', "No, don't"] };
+  const askCard = async (card: CardInfo, answers: string[], opts: Parameters<typeof hands>[0] = {}) => {
+    const h = await askPaint(answers, opts);
+    h.link.onCardEnd!(paint.id); h.link.onCard!(card);
+    return h;
+  };
+  const ASKS = 'Was that a yes? Say "yes" or "no".';
+  const cinema = 'yes I think we should go to the cinema tonight';
+  it('"Send it?": a sentence with a yes in it is not sent, at any loudness; said at the microphone, the card asks "Was that a yes?"', async () => {
+    const h = await askCard(send, [cinema, cinema]);
+    await h.sayAt(0.02); await wait(5);              // across the room: nothing at all
+    expect(h.link.notes).toEqual([]);
+    await h.sayAt(0.1); await wait(5);
     expect(h.link.answers).toEqual([]);
-    await h.sayAt(0.1); await wait(5);               // at the mic: the agent's to read, not a yes
-    expect(h.link.answers).toEqual([[10, { reply: said }]]);
+    expect(h.link.notes).toEqual([[10, ASKS]]);
+    expect(h.lines).toContain(`Heard "${cinema}". ${ASKS}`);
+    expect(h.agent.aborted).toBe(0);
+  });
+  it('... and a yes to that sends the whole sentence, so a condition in it is never lost; said by name, held or typed it does too', async () => {
+    const said = 'Yes, but change the subject to Friday first.';
+    for (const yes of ['Yes.', 'Yeah.', 'Sure.', 'Yes, send it.', 'Go ahead.']) {
+      const h = await askCard(send, [said, yes]);
+      await h.sayAt(0.1); await wait(5);
+      await h.sayAt(0.1); await wait(5);
+      expect(h.link.answers, yes).toEqual([[10, { reply: `${said} Yes.` }]]);
+    }
+    for (const yes of ['yes', 'y']) {
+      const h = await askCard(send, [said]);
+      await h.sayAt(0.1); await wait(5);
+      h.session.typed(yes); await tick();
+      expect(h.link.answers, yes).toEqual([[10, { reply: `${said} Yes.` }]]);
+    }
+    const k = await askCard(send, [cinema, 'yes']);
+    await k.sayAt(0.1); await wait(5);
+    k.session.onKey('down'); k.advance(1000); k.mics.at(-1)!.onChunk!(loud(1)); k.session.onKey('up');
+    await tick(); await tick(); await tick();
+    expect(k.link.answers).toEqual([[10, { reply: `${cinema}. Yes.` }]]);
+  });
+  it('... a yes from across the room does not answer it; a no is the card\'s no; other words are a new answer and put the title back', async () => {
+    const far = await askCard(send, [cinema, 'yes', 'No.']);
+    await far.sayAt(0.1); await wait(5);
+    await far.sayAt(0.02); await wait(5);
+    expect(far.link.answers).toEqual([]);
+    await far.sayAt(0.1); await wait(5);
+    expect(far.link.answers).toEqual([[10, { choice: 1 }]]);
+    const other = await askCard(send, [cinema, 'Change the subject to Friday.']);
+    await other.sayAt(0.1); await wait(5); await other.sayAt(0.1); await wait(5);
+    expect(other.link.notes).toEqual([[10, ASKS], [10, '']]);
+    expect(other.link.answers).toEqual([[10, { reply: 'Change the subject to Friday.' }]]);
+    const again = await askCard(send, [cinema, 'okay then let us eat first']);   // still talking to someone: asked again, never sent
+    await again.sayAt(0.1); await wait(5); await again.sayAt(0.1); await wait(5);
+    expect(again.link.answers).toEqual([]);
+    expect(again.link.notes.at(-1)).toEqual([10, ASKS]);
+  });
+  it('... a yes said while a longer sentence is still waiting to be sent does not press Yes and lose it', async () => {
+    const h = await askCard(send, [cinema, 'yes'], { cardGraceMs: 60 });
+    await h.sayAt(0.1); await h.sayAt(0.1);
+    expect(h.link.answers).toEqual([]);
+    await wait(120);
+    expect(h.link.answers).toEqual([]);
+    expect(h.link.notes).toEqual([[10, ASKS]]);
+    const change = await askCard(send, ['change the subject to Friday', 'yes'], { cardGraceMs: 60 });
+    await change.sayAt(0.1); await change.sayAt(0.1); await wait(120);
+    expect(change.link.answers).toEqual([[10, { reply: 'change the subject to Friday' }]]);
+  });
+  it('... words that name the yes option by accident, or ask for a change, do not press it', async () => {
+    const yn: CardInfo = { id: 16, message: 'Send it?', choices: ['Yes', 'No'] };
+    for (const said of ['yes change it to Friday', 'Yes, but only to Dana.']) {
+      const h = await askCard(yn, [said, 'yes']);
+      await h.sayAt(0.1); await wait(5);
+      expect(h.link.answers, said).toEqual([]);
+      expect(h.link.notes, said).toEqual([[16, ASKS]]);
+      await h.sayAt(0.1); await wait(5);
+      expect(h.link.answers, said).toEqual([[16, { reply: `${said}${said.endsWith('.') ? '' : '.'} Yes.` }]]);
+    }
+    const talk = await askCard({ id: 17, message: 'Send this?', choices: ['Send', 'Cancel'] }, ["I'll send her", 'let me check first']);
+    await talk.sayAt(0.02); await wait(5);           // across the room it answers nothing either
+    expect(talk.link.answers).toEqual([]);
+    await talk.sayAt(0.1); await wait(5);
+    expect(talk.link.answers).toEqual([[17, { reply: 'let me check first' }]]);   // not option 1: the agent reads it
+  });
+  it('... the short clear answers are not asked about, and neither is any other card', async () => {
+    for (const [said, a] of [['Yes.', { choice: 0 }], ['Yes, send it.', { choice: 0 }], ['No.', { choice: 1 }], ['Sure.', { reply: 'Sure.' }], ["I'm not sure, read it to me first.", { reply: "I'm not sure, read it to me first." }]] as const) {
+      const h = await askCard(send, [said]);
+      await h.sayAt(0.1); await wait(5);
+      expect(h.link.answers, said).toEqual([[10, a]]);
+      expect(h.link.notes, said).toEqual([]);
+    }
+    const h = await askPaint([cinema]);               // nothing to take back on this one: the agent reads it
+    await h.sayAt(0.1); await wait(5);
+    expect(h.link.answers).toEqual([[9, { reply: cinema }]]);
+  });
+  it('... a text-box card is asked about when it wants a yes, not when it asks for words; "no" there is told to the agent, not End task', async () => {
+    const box: CardInfo = { id: 13, message: 'Send this email to Dana? Say what to change.', input: true };
+    const h = await askCard(box, [cinema, 'No.']);
+    await h.sayAt(0.1); await wait(5);
+    expect(h.link.answers).toEqual([]);
+    expect(h.link.notes).toEqual([[13, ASKS]]);
+    await h.sayAt(0.1); await wait(5);
+    expect(h.link.answers).toEqual([[13, { reply: 'No.' }]]);
+    const words = await askCard({ id: 14, message: 'What should I send to Dana?', input: true }, ["Yes, I'll be there at eight."]);
+    await words.sayAt(0.1); await wait(5);
+    expect(words.link.answers).toEqual([[14, { reply: "Yes, I'll be there at eight." }]]);
+  });
+  it('... nothing asked about one card is left for the next', async () => {
+    const h = await askCard(send, [cinema, 'yes']);
+    await h.sayAt(0.1); await wait(5);
+    h.link.onCardEnd!(10); h.link.onCard!({ ...send, id: 15 });
+    await h.sayAt(0.1); await wait(5);
+    expect(h.link.answers).toEqual([[15, { choice: 0 }]]);
   });
 });
 
@@ -2071,7 +2179,7 @@ describe('a dead microphone is reopened', () => {
     lose(1);   // opened, then failed before a single chunk (attempt 0 reopened it: the next wait is attempt 1)
     await vi.waitFor(() => expect(r.mics).toHaveLength(3), { timeout: 2000, interval: 5 });
     lose(2);   // again: attempt 2 waits 60 s, so no fourth open now
-    await new Promise(res => setTimeout(res, 50));
+    await wait(50);
     expect(r.mics).toHaveLength(3);
     expect(r.lines.filter(l => /Microphone lost/.test(l))).toHaveLength(1);
     expect(r.lines).not.toContain('Microphone is back.');
@@ -2106,7 +2214,7 @@ describe('an agent turn that never ends', () => {
     // Settled once it was sent: a settle before the send reaches no request (seen on a loaded machine), and the limit then fires.
     await vi.waitFor(() => expect(r.agent.sent).toEqual(['write a poem']), { timeout: 2000, interval: 2 });
     r.agent.settle({ ok: true, text: 'Wrote it.' });
-    await new Promise(res => setTimeout(res, 500));   // past the limit: it was cleared
+    await wait(500);   // past the limit: it was cleared
     expect(r.agent.aborted).toBe(0);
     expect(r.lines.some(l => /took too long/.test(l))).toBe(false);
   });

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { afterReaction, matchInstant, matchMedia } from '../src/voice/instant';
-import { isInstruction, isLoneWord, isYesNo, leadOpen, matchCard, matchWake, onlyFiller, seemsIncomplete, startsMedia, stripWake, whileRunning } from '../src/voice/gate';
+import { goesAhead, isInstruction, isLoneWord, isYesNo, leadOpen, matchCard, matchWake, maybeYes, onlyFiller, plainYes, seemsIncomplete, startsMedia, stripWake, whileRunning } from '../src/voice/gate';
 import { DONE_FADE_MS, INSTANT_FADE_MS, Thread, rollMs } from '../src/voice/thread';
 import type { CardInfo } from '../src/voice/link';
 import { isStopWord } from '../src/voice/session';
@@ -116,6 +116,37 @@ describe('matchCard: options by name, near match and number; free replies', () =
   it('a plain card (Resume / End task) takes no free reply', () => {
     expect(matchCard('I am still looking for my password', { id: 3, message: 'Sign in, then click Resume.' }, true)).toBeNull();
     expect(matchCard('yes', { id: 3, message: 'Sign in, then click Resume.' }, true)).toEqual({ resume: true });
+  });
+  it('an ordinal word picks an option only in a phrase that picks: "let me check first" picks nothing, on any card', () => {
+    const card: CardInfo = { id: 1, message: 'Send it?', choices: ['Send', 'Cancel'] };
+    for (const t of ['let me check first', 'first let me check', "I'll go first", 'you go first', 'do that first', 'wait a second']) expect(matchCard(t, card), t).toBe(null);
+    for (const [t, at] of [['the first one', 0], ['First.', 0], ['the second one, please', 1], ['go with the second', 1], ['Uh, the 1st option', 0], ['option second', 1], ["I'll take the second", 1]] as const) expect(matchCard(t, card), t).toEqual({ choice: at });
+  });
+  const yesNo = (message: string, choices: string[] = ['Yes', 'No']): CardInfo => ({ id: 1, message, choices });
+  it('maybeYes: a yes that says more than the card did, on a card whose yes is hard to take back', () => {
+    const said = 'yes I think we should go to the cinema tonight';
+    for (const c of [yesNo('Send it?'), yesNo('Email this to Dana?'), yesNo('Post the update to the team?'), yesNo('Delete 14 files?'), yesNo('Pay $40 to Acme?'), yesNo('Place the order?'),
+      yesNo('Close without saving?'), yesNo('Ready?', ['Submit the form', 'Not yet']), { id: 1, message: 'Send this to Dana? Say what to change.', input: true }] as CardInfo[]) expect(maybeYes(said, c), c.message).toBe(true);
+    for (const c of [yesNo('Draw on the checkerboard?'), yesNo('Which colour?', ['Red', 'Blue']), yesNo('Open the sender list?'), { id: 1, message: 'What should I send to Dana?', input: true }, { id: 1, message: 'Name the file?', input: true }] as CardInfo[]) expect(maybeYes(said, c), c.message).toBe(false);
+    for (const c of [yesNo('Send it?'), yesNo('Send it?', ['Yes, send it', "No, don't"]), yesNo('Send it?', ['Send', 'Cancel'])]) {
+      for (const t of ['Yes, but change the subject first.', 'yes change it to Friday', "yes I'll send her one", 'okay so where do you want to eat', 'I told her go ahead and book the table', 'yeah she said that yesterday', 'Sure, once you have fixed the date.']) expect(maybeYes(t, c), `${c.choices} ${t}`).toBe(true);
+      for (const t of ['Yes.', 'Yes, please.', 'Go ahead.', 'Yes, go ahead and send it.', "yes that's fine, send it", 'the first one', 'sure', 'Yeah, sure.', 'No.', 'Change the subject to Friday.', "I'm not sure, read it to me first.", "don't do it yet, wait for Sam", 'I saw her yesterday', 'No, not that one, the other one.']) expect(maybeYes(t, c), `${c.choices} ${t}`).toBe(false);
+    }
+    expect(maybeYes("I'll send her", yesNo('Send it?', ['Send', 'Cancel']))).toBe(true);       // names the option by accident
+    expect(maybeYes("I'd delete that", yesNo('Delete 14 files?', ['Keep', 'Delete']))).toBe(true);
+    expect(maybeYes('yes, send this email to Dana', yesNo('Send this email to Dana?'))).toBe(false);   // all of it is on the card
+    expect(maybeYes('keep it, I think', yesNo('Delete 14 files?', ['Keep', 'Delete']))).toBe(false);   // the way out is never asked about
+  });
+  it('goesAhead and plainYes: the card\'s yes, by word, by name or by number', () => {
+    const send = yesNo('Send it?', ['Yes, send it', "No, don't send it"]), del = yesNo('Delete 14 files?', ['Keep them', 'Delete']), drop = yesNo('Discard the draft?', ['Discard', 'Cancel']);
+    expect([send, del, drop].map(c => [0, 1].map(choice => goesAhead({ choice }, c)))).toEqual([[true, false], [false, true], [true, false]]);
+    expect([goesAhead({ resume: true }, send), goesAhead({ end: true }, send), goesAhead({ reply: 'yes' }, send), goesAhead(null, send)]).toEqual([true, false, false, false]);
+    for (const t of ['Yes.', 'yeah', 'Sure.', 'okay', 'go ahead', 'Yes, send it.', 'the first one']) expect(plainYes(t, send), t).toBe(true);
+    for (const t of ['No.', 'the second one', 'yeah no', 'um', 'Change the subject.', 'yes I think we should go to the cinema tonight']) expect(plainYes(t, send), t).toBe(false);
+    expect([plainYes('yes', del), plainYes('delete', del), plainYes('keep them', del)]).toEqual([true, true, false]);
+    expect(plainYes('y', send)).toBe(false); expect(plainYes('y', send, true)).toBe(true);   // typed only
+    expect(plainYes('yes', { id: 1, message: 'Send it?', input: true })).toBe(true);
+    expect(plainYes('no', { id: 1, message: 'Send it?', input: true })).toBe(false);
   });
   it('isYesNo: a yes or a no and nothing else, fillers aside; never a filler alone, an option, or a sentence', () => {
     for (const t of ['Sure.', 'Uh sure.', 'yes', 'Yeah!', 'okay', 'Um, okay.', 'OK', 'no', 'Nope.', 'yeah yeah', 'oh, sure']) expect(isYesNo(t), t).toBe(true);

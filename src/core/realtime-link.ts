@@ -14,6 +14,7 @@
  *                      realtime/lines  {token, lines: [{t, d}]}       the thread under the pill
  *                      realtime/answer {token, id, choice?|reply?|resume?|end?}   the person's voice answer to a card
  *                      realtime/draft  {token, id, text}              ...and its words so far, shown in the card's text box until it is sent
+ *                      realtime/note   {token, id, text}              a line of realtime's own on that card, in place of its title ("" puts the title back)
  *                      realtime/ask    {token, ref, message, choices}   put up a card of realtime's own (the menu's Send report)
  *                      realtime/requestEnd {token}                   a request was stopped: its card comes down, and no answer kept for it reaches the next request
  *   core -> realtime   realtime/choose {token, id}                    a row of that menu was chosen on the pill (stop, pause and resume are done here, as the pill's buttons do)
@@ -43,6 +44,8 @@ export interface RealtimeTarget {
   answer(id: number, a: { choice?: number; reply?: string; resume?: boolean; end?: boolean }): boolean;
   /** What the person has said so far in answer to the card with this id, for its text box; false when that card is gone or has no box. */
   draft?(id: number, text: string): boolean;
+  /** A line of realtime's own on the card with this id, in place of its title; empty puts the title back. False when that card is gone. */
+  note?(id: number, text: string): boolean;
   /** A card of realtime's own: the choice picked (by click or by voice), null when it was ended or none could be shown. */
   ask?(message: string, choices: string[]): Promise<string | null>;
   /** A request was stopped and its agent is gone: what it asked the person is withdrawn (pause-gate.ts withdrawOwned). */
@@ -88,6 +91,7 @@ export function handleRealtimeNotification(n: { method?: unknown; params?: unkno
     }
     case 'requestEnd': if (!target.requestEnd) return false; target.requestEnd(); return true;
     case 'draft': return Number.isInteger(p.id) && typeof p.text === 'string' && !!target.draft?.(p.id as number, p.text);
+    case 'note': return Number.isInteger(p.id) && typeof p.text === 'string' && !!target.note?.(p.id as number, p.text);
     case 'ask': {
       const choices = p.choices;
       if (!target.ask || !Number.isInteger(p.ref) || typeof p.message !== 'string' || !p.message || p.message.length > 400
@@ -115,6 +119,9 @@ export const bannerTarget: RealtimeTarget = {
   },
   draft(id, text) {
     return pauseGate.current()?.id === id && controlBanner.cardDraft(text);
+  },
+  note(id, text) {
+    return pauseGate.current()?.id === id && controlBanner.cardNote(text);
   },
   requestEnd() { pauseGate.withdrawOwned(); },
   answer(id, a) {
