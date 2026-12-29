@@ -453,6 +453,130 @@
     .cli-details[open] > summary { border-color: var(--accent); }
     .cli-details[open] > summary .cli-summary-chev { transform: rotate(90deg); color: var(--accent); }
 
+    /* Background demo: a drawn desktop with the three screen states. Colours are the real ones:
+       amber #f59e0b (scripts/window-outline.ps1, scripts/edge-glow.ps1), blue #3b82f6 (src/core/banner.ts),
+       the pill's panel and text (scripts/banner.ps1). Sizes inside the drawing are in em of .bg-screen. */
+    .bg-demo { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 12px; align-items: stretch; }
+    .bg-stage { container-type: inline-size; min-width: 0; }
+    .bg-screen {
+      position: relative; overflow: hidden; aspect-ratio: 16 / 10;
+      background: #0c0c0f; border: 1px solid var(--border2); border-radius: 10px;
+      font-size: 9px; font-size: clamp(7.5px, 1.9cqw, 11.5px); line-height: 1.3;
+      -webkit-user-select: none; user-select: none;
+    }
+    .bg-win {
+      position: absolute; background: var(--surface); border: 1px solid var(--border2);
+      border-radius: 0.7em; overflow: hidden; transition: box-shadow 0.3s;
+    }
+    .bg-yours { left: 4%; top: 25%; width: 44%; height: 62%; z-index: 2; }
+    .bg-agent { left: 43%; top: 35%; width: 53%; height: 57%; z-index: 1; }
+    .bg-screen:not([data-state="bg"]) .bg-agent { z-index: 3; }
+    .bg-screen:not([data-state="you"]) .bg-agent { box-shadow: 0 0 0 0.2em #f59e0b; }
+    .bg-bar {
+      display: flex; align-items: center; gap: 0.4em; padding: 0.55em 0.8em;
+      background: var(--bg2); border-bottom: 1px solid var(--border);
+      color: var(--text2); font-family: 'JetBrains Mono', monospace; white-space: nowrap;
+    }
+    .bg-bar i { width: 0.6em; height: 0.6em; border-radius: 50%; background: var(--text3); }
+    .bg-bar span { margin-left: 0.4em; }
+    .bg-body { padding: 1em 1em 0; display: grid; gap: 0.8em; }
+    .bg-line { height: 0.6em; border-radius: 0.3em; background: rgba(255,255,255,0.14); }
+    .bg-typing { display: flex; align-items: center; gap: 0.2em; height: 1em; }
+    .bg-typing .bg-line { width: 46%; animation: bg-type 7s steps(20) infinite; }
+    .bg-caret { width: 1px; height: 1em; background: var(--text); }
+    .bg-screen:not([data-state="bg"]) .bg-caret { visibility: hidden; }
+    .bg-field {
+      height: 1.7em; border: 1px solid var(--border2); border-radius: 0.4em;
+      padding: 0 0.5em; display: flex; align-items: center;
+    }
+    .bg-field .bg-line { width: 60%; background: rgba(255,255,255,0.3); animation: 9s linear infinite; }
+    .bg-field:nth-child(1) .bg-line { animation-name: bg-fill1; }
+    .bg-field:nth-child(2) .bg-line { animation-name: bg-fill2; width: 75%; }
+    .bg-field:nth-child(3) .bg-line { animation-name: bg-fill3; width: 45%; }
+    @keyframes bg-type  { from { width: 6%; } to { width: 72%; } }
+    @keyframes bg-fill1 { 0%, 5% { width: 0; } 25%, 100% { width: 60%; } }
+    @keyframes bg-fill2 { 0%, 32% { width: 0; } 52%, 100% { width: 75%; } }
+    @keyframes bg-fill3 { 0%, 60% { width: 0; } 78%, 100% { width: 45%; } }
+
+    /* The full-screen glow: fades in from the edges, dim to bright and back. Drawn slower than the real 1.6 s cycle. */
+    .bg-glow {
+      position: absolute; inset: 0; z-index: 4; border-radius: inherit; pointer-events: none;
+      box-shadow: inset 0 0 2.6em 0.5em rgba(245,158,11,0.78); opacity: 0; transition: opacity 0.3s;
+    }
+    .bg-screen[data-state="you"] .bg-glow { box-shadow: inset 0 0 2.6em 0.5em rgba(59,130,246,0.78); }
+    .bg-screen:not([data-state="bg"]) .bg-glow { opacity: 1; animation: bg-pulse 2.4s ease-in-out infinite; }
+    @keyframes bg-pulse { 0%, 100% { opacity: 0.3; } 50% { opacity: 1; } }
+
+    /* The pill and the pause card: top centre, above the glow. */
+    .bg-pill, .bg-card {
+      position: absolute; top: 5%; left: 50%; transform: translateX(-50%); z-index: 5;
+      background: rgb(23,28,39); border: 1px solid rgba(255,255,255,0.13); font-weight: 600;
+    }
+    .bg-pill {
+      display: flex; align-items: center; gap: 0.55em; white-space: nowrap;
+      padding: 0.45em 0.6em 0.45em 0.85em; border-radius: 100px; font-size: 1.05em;
+    }
+    .bg-orb { width: 0.65em; height: 0.65em; border-radius: 50%; background: rgb(137,182,255); }
+    .bg-brand { color: rgb(172,184,205); }
+    .bg-mode { color: rgb(241,245,255); min-width: 11.2em; }
+    .bg-mode b, .bg-card { display: none; font-weight: 600; }
+    .bg-screen[data-state="bg"] .bg-mode b:first-child,
+    .bg-screen[data-state="fg"] .bg-mode b:last-child { display: inline; }
+    .bg-btn {
+      width: 1.7em; height: 1.7em; border-radius: 50%; background: rgba(255,255,255,0.08);
+      display: flex; align-items: center; justify-content: center; gap: 0.2em;
+    }
+    .bg-btn i { width: 0.2em; height: 0.65em; background: rgb(241,245,255); }
+    .bg-btn.stop i { width: 0.6em; height: 0.6em; border-radius: 0.1em; background: rgb(255,123,144); }
+    .bg-screen[data-state="you"] .bg-pill { display: none; }
+    .bg-screen[data-state="you"] .bg-card { display: block; }
+    .bg-card { width: 58%; padding: 1em 1.1em; border-radius: 1em; font-size: 1.05em; }
+    .bg-card-t { color: rgb(137,182,255); margin-bottom: 0.35em; }
+    .bg-card-m { color: rgb(241,245,255); font-size: 1.1em; margin-bottom: 0.8em; }
+    .bg-card-b { display: flex; justify-content: flex-end; gap: 0.5em; }
+    .bg-card-b span { padding: 0.35em 0.9em; border-radius: 100px; background: rgba(255,123,144,0.13); color: rgb(255,123,144); }
+    .bg-card-b span:last-child { background: rgb(137,182,255); color: rgb(23,28,39); }
+
+    /* The one mouse pointer: in your window, in the agent's window, or by the card. */
+    .bg-ptr { position: absolute; z-index: 6; width: 1.5em; height: 1.5em; left: 33%; top: 64%; transition: left 0.9s ease, top 0.9s ease; }
+    .bg-ptr svg { display: block; width: 100%; height: 100%; animation: bg-drift 5s ease-in-out infinite alternate; }
+    .bg-screen[data-state="fg"] .bg-ptr { left: 72%; top: 62%; }
+    .bg-screen[data-state="you"] .bg-ptr { left: 71%; top: 25%; }
+    @keyframes bg-drift { from { transform: translate(-1.4em, 0.5em); } to { transform: translate(1.4em, -0.4em); } }
+
+    /* At a pause, and off screen, everything but the glow stands still. */
+    .bg-screen[data-state="fg"] .bg-yours *, .bg-screen[data-state="you"] .bg-win *, .bg-screen[data-state="you"] .bg-ptr svg,
+    .bg-screen.is-off * { animation-play-state: paused !important; }
+
+    /* The three states to pick from. */
+    .bg-opts { display: grid; gap: 12px; }
+    .bg-opt {
+      --c: 245,158,11;
+      display: grid; grid-template-columns: auto 1fr; column-gap: 12px; row-gap: 4px; align-content: center;
+      text-align: left; font-family: inherit; color: var(--text); cursor: pointer;
+      background: var(--bg2); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px;
+      transition: border-color 0.2s, background 0.2s;
+    }
+    .bg-opt[data-s="you"] { --c: 59,130,246; }
+    .bg-opt:hover { border-color: var(--border2); }
+    .bg-opt[aria-pressed="true"] { border-color: rgba(var(--c),0.55); background: rgba(var(--c),0.06); }
+    .bg-opt:focus-visible { border-radius: 10px; }
+    .bg-ico {
+      grid-row: 1 / 3; align-self: start; margin-top: 2px; width: 34px; height: 24px; border-radius: 4px;
+      background: #0c0c0f; border: 1px solid var(--border2); display: flex; align-items: center; justify-content: flex-end;
+    }
+    .bg-opt[data-s="bg"] .bg-ico::after { content: ''; width: 14px; height: 11px; margin-right: 4px; border: 2px solid #f59e0b; border-radius: 3px; }
+    .bg-opt:not([data-s="bg"]) .bg-ico { box-shadow: inset 0 0 7px 1px rgb(var(--c)); border-color: rgba(var(--c),0.5); }
+    .bg-opt-t { font-size: 0.85rem; font-weight: 700; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+    .bg-opt-t .tag { font-weight: 500; }
+    .bg-opt-d { font-size: 0.78rem; color: var(--text2); line-height: 1.55; }
+
+    @media (max-width: 768px) { .bg-demo { grid-template-columns: 1fr; } }
+    @media (max-width: 520px) { .bg-screen { aspect-ratio: 4 / 3; } }
+    @media (prefers-reduced-motion: reduce) {
+      .bg-screen *, .bg-opt { animation: none !important; transition: none !important; }
+    }
+
     /* Responsive */
     @media (max-width: 768px) {
       .stat { padding: 16px 8px; }
@@ -494,7 +618,7 @@
   <div class="hero">
     <div class="hero-badge"><div class="pulse"></div> v2.6.1 &middot; free and open source &middot; Windows, macOS, Linux</div>
     <h1>Gives any AI control<br><span class="gr">over the GUI.</span></h1>
-    <p>The fallback execution layer: when there's no API, CLI or file edit for the job, your AI uses the screen through clawdcursor. It picks the fastest way into each app: the page itself in browsers, the accessibility tree in desktop apps, text recognition when there's no tree, and screenshots last. After every action it tells your AI whether it worked.</p>
+    <p>The fallback execution layer: when there's no API, CLI or file edit for the job, your AI uses the screen through clawdcursor. It picks the fastest way into each app: the page itself in browsers, the accessibility tree in desktop apps, text recognition when there's no tree, and screenshots last. After every action it tells your AI whether it worked. It can work <a href="#background">in the background</a>, in its own window, while you keep using your computer.</p>
     <div class="hero-btns">
       <a href="https://github.com/AmrDab/clawdcursor" class="btn-p" id="star-btn">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/></svg>
@@ -544,6 +668,68 @@
       <span class="tag">Zed</span>
       <span class="tag">local models</span>
     </div>
+  </section>
+
+  <!-- In the background: the three screen states, drawn. The drawing is decoration; the three buttons carry the text. -->
+  <section class="sect" id="background">
+    <div class="sect-label">In the background</div>
+    <h2>It works in its own window. You keep using yours.</h2>
+    <p class="sub">Your AI works in its own window while you keep using the computer. Some steps cannot be done that way and need the mouse and keyboard, so the screen always shows which it is.</p>
+    <div class="bg-demo">
+      <div class="bg-stage">
+        <div class="bg-screen" data-state="bg" aria-hidden="true">
+          <div class="bg-win bg-yours">
+            <div class="bg-bar"><i></i><i></i><i></i><span>Your window</span></div>
+            <div class="bg-body">
+              <div class="bg-line" style="width:82%"></div>
+              <div class="bg-line" style="width:94%"></div>
+              <div class="bg-line" style="width:66%"></div>
+              <div class="bg-typing"><div class="bg-line"></div><div class="bg-caret"></div></div>
+            </div>
+          </div>
+          <div class="bg-win bg-agent">
+            <div class="bg-bar"><i></i><i></i><i></i><span>Agent's window</span></div>
+            <div class="bg-body">
+              <div class="bg-field"><div class="bg-line"></div></div>
+              <div class="bg-field"><div class="bg-line"></div></div>
+              <div class="bg-field"><div class="bg-line"></div></div>
+            </div>
+          </div>
+          <div class="bg-glow"></div>
+          <div class="bg-pill">
+            <span class="bg-orb"></span><span class="bg-brand">ClawdCursor</span>
+            <span class="bg-mode"><b>running in background</b><b>requires foreground</b></span>
+            <span class="bg-btn"><i></i><i></i></span><span class="bg-btn stop"><i></i></span>
+          </div>
+          <div class="bg-card">
+            <div class="bg-card-t">ClawdCursor &middot; waiting for you</div>
+            <div class="bg-card-m">Enter the code from your phone.</div>
+            <div class="bg-card-b"><span>End task</span><span>Resume</span></div>
+          </div>
+          <div class="bg-ptr"><svg viewBox="0 0 16 16"><path d="M2 1.5v11.2l3.1-2.9 2 4.5 2-.9-2-4.4h4.3z" fill="#fff" stroke="#09090b" stroke-width="1" stroke-linejoin="round"/></svg></div>
+        </div>
+      </div>
+      <div class="bg-opts" role="group" aria-label="Screen state to show">
+        <button type="button" class="bg-opt" data-s="bg" aria-pressed="true">
+          <span class="bg-ico"></span>
+          <span class="bg-opt-t">Background <span class="tag">running in background</span></span>
+          <span class="bg-opt-d">A thin amber outline around the agent's window only. The mouse and keyboard stay yours, so you keep working.</span>
+        </button>
+        <button type="button" class="bg-opt" data-s="fg" aria-pressed="false">
+          <span class="bg-ico"></span>
+          <span class="bg-opt-t">Foreground <span class="tag">requires foreground</span></span>
+          <span class="bg-opt-d">The edges of the whole screen pulse amber. Your AI is using the mouse and keyboard for this step.</span>
+        </button>
+        <button type="button" class="bg-opt" data-s="you" aria-pressed="false">
+          <span class="bg-ico"></span>
+          <span class="bg-opt-t">Needs you <span class="tag">waiting for you</span></span>
+          <span class="bg-opt-d">The edges of the whole screen pulse blue, and a card says the one step it needs. Do it, and your AI carries on.</span>
+        </button>
+      </div>
+    </div>
+    <p style="color:var(--text2);font-size:0.88rem;margin-top:18px;line-height:1.65;">
+      <strong style="color:var(--text);">It does not take the mouse from you</strong> (Windows, macOS). A step that needs the mouse or keyboard waits until you have been idle for 1 s, and your AI goes on with background steps meanwhile. On Windows (one machine, 2.2) the agent took the window in use 0 times: <a href="#own-window" style="color:var(--accent2);">the measurement</a>. Linux has the pill, the outline and the card but no full-screen glow, and it cannot read idle time, so nothing waits there.
+    </p>
   </section>
 
   <!-- Four ways to use it. Keeps the id "modes": the stdio and HTTP transports are in the first card. -->
@@ -768,7 +954,7 @@ claude plugin install clawdcursor@clawdcursor</code></pre>
       The scripted reference run (the "oracle") also needs 4 screenshots: the drawing-canvas tasks have no named parts. A task's seconds include starting the agent and the model's own thinking, not only clawdcursor.
     </p>
 
-    <h3 style="font-size:1.05rem;font-weight:700;margin:32px 0 12px;">Own-window work on Windows (2.2)</h3>
+    <h3 id="own-window" style="font-size:1.05rem;font-weight:700;margin:32px 0 12px;">Own-window work on Windows (2.2)</h3>
     <div class="stats" style="margin-bottom:14px;">
       <div class="stat"><div class="stat-val">14/14</div><div class="stat-lbl">On-screen checks passed</div></div>
       <div class="stat"><div class="stat-val">0</div><div class="stat-lbl">Focus steals</div></div>
@@ -840,7 +1026,7 @@ claude plugin install clawdcursor@clawdcursor</code></pre>
       <div class="feat-card">
         <div class="feat-icon">🟧</div>
         <h4>Three screen states</h4>
-        <p>An amber outline around the agent's window: it works in the background and you keep using the computer. An amber glow on the whole screen: it is using the mouse and keyboard. A blue glow on the whole screen: it needs you for a step. The pill says which of the first two it is: "running in background" or "requires foreground".</p>
+        <p>An outline or a glow on screen shows whether your AI is working in the background, using the mouse and keyboard, or waiting for you. <a href="#background" style="color:var(--accent2);">See the three states</a>.</p>
       </div>
       <div class="feat-card">
         <div class="feat-icon">🟦</div>
@@ -1187,6 +1373,34 @@ clawdcursor report           <span style="color:var(--text3)"># send a redacted 
       rafHandle = requestAnimationFrame(tick);
     }
   });
+  })();
+
+  // Background demo: the three buttons pick the state the drawn desktop shows. Until one is picked it steps through
+  // them slowly. Stands still while off screen or in a hidden tab, and never steps by itself for reduced-motion users.
+  (function () {
+    const screen = document.querySelector('.bg-screen');
+    const opts = [...document.querySelectorAll('.bg-opt')];
+    if (!screen || !opts.length) return;
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let timer = 0, picked = false, inView = !('IntersectionObserver' in window);
+    function show(s) {
+      screen.dataset.state = s;
+      opts.forEach(o => o.setAttribute('aria-pressed', String(o.dataset.s === s)));
+    }
+    function next() {
+      const i = opts.findIndex(o => o.dataset.s === screen.dataset.state);
+      show(opts[(i + 1) % opts.length].dataset.s);
+    }
+    function run() {
+      clearInterval(timer); timer = 0;
+      const on = inView && !document.hidden;
+      screen.classList.toggle('is-off', !on);
+      if (on && !picked && !still) timer = setInterval(next, 6000);
+    }
+    opts.forEach(o => o.addEventListener('click', () => { picked = true; show(o.dataset.s); run(); }));
+    if (!inView) new IntersectionObserver(e => { inView = e[e.length - 1].isIntersecting; run(); }, { threshold: 0.25 }).observe(screen);
+    document.addEventListener('visibilitychange', run);
+    run();
   })();
 
   // Install card: method (oneliner/npm/source) × OS (win/unix)
