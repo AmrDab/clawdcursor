@@ -2,7 +2,7 @@
 
 All notable changes to Clawd Cursor will be documented in this file.
 
-## [Unreleased]
+## [2.6.3] - 2026-12-30
 
 ### Added
 - **`clawdcursor doctor` connects the realtime agent.** After its checks it shows Claude Code and Codex with how each is
