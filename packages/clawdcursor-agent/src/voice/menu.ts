@@ -3,12 +3,13 @@
  * what it is doing, the model to use, the voice settings, then Pause / Stop / Quit. Pure: the session hands in its state and
  * sends the result; a row the person chooses comes back as its id (session.ts applies it).
  */
+import type { ModelChoice } from '../detect';
 import { CLAUDE_MODELS, modelLabel } from './config';
 
 export type Item = { line: true } | { id: string; label: string; hint?: string; checked?: boolean; disabled?: boolean; fix?: boolean; children?: Item[] };
 export interface Menu { title: string; state: string; kind: 'ok' | 'busy' | 'warn'; items: Item[] }
 
-/** ok: usable; signin: installed but signed out; missing: not installed. */
+/** ok: usable; signin: installed but not signed in to a plan; missing: not installed. */
 export type AgentAvail = 'ok' | 'signin' | 'missing';
 export interface MicInfo { index: number; name: string; isDefault: boolean }
 
@@ -27,6 +28,10 @@ export interface MenuState {
   agent: 'claude' | 'codex';
   model?: string;
   avail: { claude: AgentAvail; codex: AgentAvail };
+  /** The models Codex offers (detect.ts codexModels); only its default until they are known. */
+  codexModels?: ModelChoice[];
+  /** The agent the person is signing in to now, in their browser. */
+  signingIn?: 'claude' | 'codex' | null;
   /** The wake word is on (and works). */
   wakeOn: boolean;
   /** It can be switched on: the check has not said the PC is too slow, and there is a speech model to check with. */
@@ -60,8 +65,19 @@ export function modelText(agent: 'claude' | 'codex', model?: string): string {
   return model ? modelLabel(model) : agent === 'claude' ? "Claude Code's default" : 'Codex default';
 }
 
+/** The pill's menu does not scroll: the first few of Codex's models, `clawdcursor doctor` has the rest. */
+const CODEX_ROWS = 5;
+
 const cut = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-const NOT = { missing: 'not installed', signin: 'sign in first' } as const;
+export const AGENT_NAMES = { claude: 'Claude Code', codex: 'Codex' } as const;
+
+/** The one row of an agent that cannot be used yet: not installed, or the way to sign in to it. One sign-in at a time. */
+function notReadyRow(s: MenuState, agent: 'claude' | 'codex'): Item {
+  const name = AGENT_NAMES[agent];
+  if (s.avail[agent] === 'missing') return { id: `model:${agent}:default`, label: name, hint: 'not installed', disabled: true };
+  if (s.signingIn === agent) return { id: 'signin-cancel', label: 'Cancel sign-in', hint: name };
+  return { id: `signin:${agent}`, label: `Sign in to ${name}…`, ...(s.signingIn ? { disabled: true } : {}) };
+}
 
 function modelRows(s: MenuState): Item[] {
   const here = (agent: 'claude' | 'codex', alias: string) => s.agent === agent && (s.model ?? 'default') === alias;
@@ -69,10 +85,12 @@ function modelRows(s: MenuState): Item[] {
   if (s.avail.claude === 'ok') {
     for (const a of CLAUDE_ALIASES) rows.push({ id: `model:claude:${a}`, label: modelLabel(a), hint: RANK.find(r => r.alias === a)!.hint, ...(here('claude', a) ? { checked: true } : {}) });
     rows.push({ id: 'model:claude:default', label: "Claude Code's default", ...(here('claude', 'default') ? { checked: true } : {}) });
-  } else rows.push({ id: 'model:claude:default', label: 'Claude Code', hint: NOT[s.avail.claude], disabled: true });
+  } else rows.push(notReadyRow(s, 'claude'));
   rows.push({ line: true });
-  if (s.avail.codex === 'ok') rows.push({ id: 'model:codex:default', label: 'Codex default', ...(here('codex', 'default') ? { checked: true } : {}) });
-  else rows.push({ id: 'model:codex:default', label: 'Codex', hint: NOT[s.avail.codex], disabled: true });
+  if (s.avail.codex === 'ok') {
+    for (const m of (s.codexModels ?? []).slice(0, CODEX_ROWS)) rows.push({ id: `model:codex:${m.alias}`, label: m.label, ...(here('codex', m.alias) ? { checked: true } : {}) });
+    rows.push({ id: 'model:codex:default', label: 'Codex default', ...(here('codex', 'default') ? { checked: true } : {}) });
+  } else rows.push(notReadyRow(s, 'codex'));
   return rows;
 }
 
@@ -101,6 +119,7 @@ function header(s: MenuState): Pick<Menu, 'state' | 'kind'> {
   if (s.card) return { state: 'Waiting for you', kind: 'busy' };
   if (s.held) return { state: 'Paused', kind: 'busy' };
   if (s.working !== null) return { state: cut(s.working ? `Working: ${s.working}` : 'Working', 60), kind: 'busy' };
+  if (s.signingIn) return { state: `Sign in to ${AGENT_NAMES[s.signingIn]} in your browser`, kind: 'busy' };
   if (s.speechBusy) return { state: s.speechBusy, kind: 'busy' };
   if (s.mode === 'listening') return { state: 'Listening', kind: 'ok' };
   if (s.mode === 'dormant') return { state: s.wakeOn ? "Dormant · say 'hey realtime'" : `Dormant · tap ${s.hotkey}`, kind: 'ok' };

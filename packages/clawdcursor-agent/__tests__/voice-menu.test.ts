@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { buildMenu, type Item, type Menu, type MenuState } from '../src/voice/menu';
 import { SAMPLE_RATE, type Hook, type Mic, type MicDevice } from '../src/voice/engine';
-import { HOTKEY_CAPTURE_MS, VoiceSession, type MenuDeps } from '../src/voice/session';
+import { HOTKEY_CAPTURE_MS, SIGN_IN_MS, VoiceSession, type MenuDeps } from '../src/voice/session';
 import type { VoiceAgent } from '../src/voice/agent';
 import type { CardInfo, Link, PillLine, PillState } from '../src/voice/link';
 import type { RealtimeConfig } from '../src/voice/config';
@@ -83,14 +83,19 @@ describe('the Model row', () => {
     expect(kids({ ...base, model: undefined }).filter(r => r.checked).map(r => r.id)).toEqual(['model:claude:default']);
     expect(kids({ ...base, agent: 'codex', model: undefined }).filter(r => r.checked).map(r => r.id)).toEqual(['model:codex:default']);
   });
-  it('an agent that is not installed is one disabled row, and says why', () => {
+  it('an agent that is not ready is one row: not installed (disabled), or the way to sign in', () => {
     const k = kids({ ...base, avail: { claude: 'ok', codex: 'missing' } });
     expect(k.at(-1)).toMatchObject({ id: 'model:codex:default', disabled: true, hint: 'not installed' });
     const none = kids({ ...base, avail: { claude: 'missing', codex: 'signin' }, agent: 'codex' });
     expect(none).toEqual([
       { id: 'model:claude:default', label: 'Claude Code', hint: 'not installed', disabled: true },
-      { id: 'model:codex:default', label: 'Codex', hint: 'sign in first', disabled: true },
+      { id: 'signin:codex', label: 'Sign in to Codex…' },
     ]);
+  });
+  it('while the person signs in: the row cancels it, the other one waits, and the header says where', () => {
+    const s: MenuState = { ...base, avail: { claude: 'signin', codex: 'signin' }, signingIn: 'codex' };
+    expect(kids(s)).toEqual([{ id: 'signin:claude', label: 'Sign in to Claude Code…', disabled: true }, { id: 'signin-cancel', label: 'Cancel sign-in', hint: 'Codex' }]);
+    expect(buildMenu(s)).toMatchObject({ state: 'Sign in to Codex in your browser', kind: 'busy' });
   });
 });
 
@@ -171,6 +176,77 @@ function setup(over: { menu?: Partial<MenuDeps>; mics?: MicDevice[]; hook?: Part
     wakeCheck: over.wakeCheck === null ? undefined : over.wakeCheck ?? Promise.resolve(true), startDormant: over.startDormant ?? true, postRollMs: 0 });
   return { session, link, lines, mics, saved, switched, quit, devices, choose: (id: string) => link.onChoose!(id) };
 }
+
+describe('signing in from the menu', () => {
+  /** A sign-in the test finishes by hand. */
+  function signing(over: Partial<MenuDeps> = {}) {
+    const asked: string[] = []; let finish!: (a: 'ok' | 'signin') => void; let signal!: AbortSignal;
+    const t = setup({ menu: { avail: { claude: 'ok', codex: 'signin' }, ...over,
+      signIn: (agent, s) => { asked.push(agent); signal = s; return new Promise(res => { finish = res; s.addEventListener('abort', () => res('signin')); }); } } });
+    t.session.start();
+    const ids = () => rows(find(t.link.last, 'model').children!).map(r => r.id);
+    return { ...t, asked, ids, finish: (a: 'ok' | 'signin') => finish(a), signal: () => signal };
+  }
+  it('opens the sign-in once, then uses that agent with its default model, saved', async () => {
+    const t = signing();
+    t.choose('signin:codex'); t.choose('signin:codex');
+    expect(t.asked).toEqual(['codex']);
+    expect(t.ids()).toContain('signin-cancel');
+    expect(t.switched).toEqual([]);
+    t.finish('ok'); await tick();
+    expect(t.switched).toEqual([['codex', undefined]]);
+    expect(t.saved).toEqual([{ agent: 'codex', model: undefined }]);
+    expect(t.lines.slice(-3)).toEqual(['Sign in to Codex in your browser.', 'Signed in to Codex.', 'Model: Codex default.']);
+    expect(find(t.link.last, 'model').hint).toBe('Codex default');
+  });
+  it('one that does not finish changes nothing, says so, and can be tried again', async () => {
+    const t = signing();
+    t.choose('signin:codex'); t.finish('signin'); await tick();
+    expect(t.lines.at(-1)).toBe('The Codex sign-in did not finish. Try again from the menu, or run `clawdcursor doctor`.');
+    expect(t.switched).toEqual([]); expect(t.saved).toEqual([]);
+    expect(t.ids()).toContain('signin:codex');
+    t.choose('signin:codex');
+    expect(t.asked).toHaveLength(2);
+  });
+  it('Cancel ends it, and so does the end of realtime', async () => {
+    const t = signing();
+    t.choose('signin:codex'); t.choose('signin-cancel'); await tick();
+    expect(t.signal().aborted).toBe(true);
+    expect(t.lines.at(-1)).toBe('Sign-in cancelled.');
+    t.choose('signin:codex'); expect(t.signal().aborted).toBe(false);
+    t.session.shutdown();
+    expect(t.signal().aborted).toBe(true);
+  });
+  it('one nobody finishes is ended after five minutes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const t = signing();
+      t.choose('signin:codex');
+      vi.advanceTimersByTime(SIGN_IN_MS - 1); expect(t.signal().aborted).toBe(false);
+      vi.advanceTimersByTime(1); expect(t.signal().aborted).toBe(true);
+      await tick();
+      expect(t.lines.at(-1)).toMatch(/did not finish/);
+    } finally { vi.useRealTimers(); }
+  });
+  it('another model chosen meanwhile is kept', async () => {
+    const t = signing();
+    t.choose('signin:codex'); t.choose('model:claude:opus'); t.finish('ok'); await tick();
+    expect(t.switched).toEqual([['claude', 'opus']]);
+    expect(t.lines.at(-1)).toBe('Signed in to Codex.');
+    expect(t.ids()).toContain('model:codex:default');
+  });
+  it('the agent in use, signed out while it ran, starts again on the new sign-in with its model', async () => {
+    const t = signing({ avail: { claude: 'signin', codex: 'ok' } });
+    t.choose('signin:claude'); t.finish('ok'); await tick();
+    expect(t.switched).toEqual([['claude', 'sonnet']]);
+    expect(t.saved).toEqual([]);
+  });
+  it('an agent that is ready or not installed has no sign-in to start', () => {
+    const t = signing({ avail: { claude: 'ok', codex: 'missing' } });
+    t.choose('signin:codex'); t.choose('signin:claude'); t.choose('signin:x');
+    expect(t.asked).toEqual([]);
+  });
+});
 
 describe('the session sends the menu', () => {
   it('at start, built from its state', async () => {
@@ -293,6 +369,27 @@ describe('choosing a model', () => {
     expect(t.saved).toEqual([{ agent: 'codex', model: undefined }, { agent: 'claude', model: undefined }]);
     expect(t.lines).toContain('Model: Codex default.');
     expect(t.lines).toContain("Model: Claude Code's default.");
+  });
+  it('a model Codex offers: listed once it is known, chosen and saved like any other', () => {
+    const codexModels: NonNullable<MenuDeps['codexModels']> = { list: [] };
+    const t = setup({ menu: { codexModels } });
+    t.session.start();
+    const ids = () => rows(find(t.link.last, 'model').children!).map(r => r.id).filter(i => i.startsWith('model:codex'));
+    expect(ids()).toEqual(['model:codex:default']);
+    t.choose('model:codex:gpt-fast');
+    expect(t.switched).toEqual([]);   // not offered yet
+    codexModels.list = [{ alias: 'gpt-best', label: 'GPT Best', hint: 'x'.repeat(200) }, { alias: 'gpt-fast', label: 'GPT Fast' }];
+    codexModels.changed!();
+    expect(ids()).toEqual(['model:codex:gpt-best', 'model:codex:gpt-fast', 'model:codex:default']);
+    t.choose('model:codex:gpt-fast');
+    expect(t.switched).toEqual([['codex', 'gpt-fast']]);
+    expect(t.saved).toEqual([{ agent: 'codex', model: 'gpt-fast' }]);
+    expect(rows(find(t.link.last, 'model').children!).filter(r => r.checked).map(r => r.id)).toEqual(['model:codex:gpt-fast']);
+  });
+  it('the pill lists the first five of Codex\'s models', () => {
+    const list = Array.from({ length: 8 }, (_, i) => ({ alias: `m${i}`, label: `M${i}` }));
+    const ids = rows(find(buildMenu({ ...base, codexModels: list }), 'model').children!).map(r => r.id).filter(i => i.startsWith('model:codex'));
+    expect(ids).toEqual(['model:codex:m0', 'model:codex:m1', 'model:codex:m2', 'model:codex:m3', 'model:codex:m4', 'model:codex:default']);
   });
   it('the one already in use changes nothing', () => {
     const t = setup();

@@ -1,5 +1,5 @@
 /**
- * Which agent and model `clawdcursor realtime` uses, saved by `clawdcursor doctor --setup` in <data dir>/realtime.json:
+ * Which agent and model `clawdcursor realtime` uses, saved by `clawdcursor doctor` in <data dir>/realtime.json:
  * { "agent": "claude" | "codex", "model": "sonnet" }. `--agent` and `--model` override it for one run.
  */
 import * as fs from 'fs';

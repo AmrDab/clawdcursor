@@ -16,7 +16,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 
   <!--
-    AGENT-READABLE SUMMARY (v2.6.2)
+    AGENT-READABLE SUMMARY (v2.6.3)
     clawdcursor: a local MCP server that gives an AI agent control of the desktop.
 
     ── WHAT IT IS ──────────────────────────────────────────────────────────────
@@ -616,7 +616,7 @@
 
   <!-- Hero -->
   <div class="hero">
-    <div class="hero-badge"><div class="pulse"></div> v2.6.2 &middot; free and open source &middot; Windows, macOS, Linux</div>
+    <div class="hero-badge"><div class="pulse"></div> v2.6.3 &middot; free and open source &middot; Windows, macOS, Linux</div>
     <h1>Gives any AI control<br><span class="gr">over the GUI.</span></h1>
     <p>The fallback execution layer: when there's no API, CLI or file edit for the job, your AI uses the screen through clawdcursor. It picks the fastest way into each app: the page itself in browsers, the accessibility tree in desktop apps, text recognition when there's no tree, and screenshots last. After every action it tells your AI whether it worked. It can work <a href="#background">in the background</a>, in its own window, while you keep using your computer.</p>
     <div class="hero-btns">
@@ -1197,7 +1197,7 @@ claude plugin install clawdcursor@clawdcursor</code></pre>
         <pre style="background:transparent;font-size:0.82rem;line-height:1.55;color:var(--text);overflow-x:auto;"><code><span style="color:var(--text3)"># Set up</span>
 clawdcursor consent          <span style="color:var(--text3)"># one-time desktop-control authorization (always required); registers the skill</span>
 clawdcursor grant            <span style="color:var(--text3)"># macOS only: Accessibility + Screen Recording prompts. MCP setup ends here.</span>
-clawdcursor doctor           <span style="color:var(--text3)"># diagnose the install: version, consent, screen capture, accessibility, permissions</span>
+clawdcursor doctor           <span style="color:var(--text3)"># check the install, connect the Realtime agent (sign in) and choose its model</span>
 clawdcursor status           <span style="color:var(--text3)"># readiness check (consent, permissions, whether the daemon is running)</span>
 clawdcursor versions         <span style="color:var(--text3)"># every installed copy and its version</span>
 clawdcursor update           <span style="color:var(--text3)"># update the global npm install, list the other copies to update (from 2.1)</span>
@@ -1212,7 +1212,7 @@ clawdcursor register-skill   <span style="color:var(--text3)"># register the usa
 <span style="color:var(--text3)"># Direct agent and Realtime (the clawdcursor-agent add-on)</span>
 clawdcursor task "&lt;task&gt;"   <span style="color:var(--text3)"># your Claude Code or Codex does &lt;task&gt; with clawdcursor only, then PASS or FAIL</span>
 clawdcursor logs             <span style="color:var(--text3)"># the logs, readably (-f, --session, --tool, --errors, --since, --run)</span>
-clawdcursor doctor --setup   <span style="color:var(--text3)"># pick the runner and model for task and Realtime</span>
+clawdcursor doctor --setup   <span style="color:var(--text3)"># pick the runner and model for clawdcursor task</span>
 clawdcursor realtime         <span style="color:var(--text3)"># talk to your computer; plain clawdcursor in a terminal starts it too</span>
 clawdcursor hotkey           <span style="color:var(--text3)"># choose the keys you hold to talk</span>
 
@@ -1241,7 +1241,7 @@ clawdcursor report           <span style="color:var(--text3)"># send a redacted 
 </div>
 
 <footer>
-  <p>clawd<strong>cursor</strong> v2.6.2 · localhost only · MIT ·
+  <p>clawd<strong>cursor</strong> v2.6.3 · localhost only · MIT ·
     <a href="https://clawdcursor.com">Home</a> ·
     <a href="https://realtime.clawdcursor.com">Realtime</a> ·
     <a href="https://github.com/AmrDab/clawdcursor">GitHub</a> ·

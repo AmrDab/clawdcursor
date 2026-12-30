@@ -2,6 +2,32 @@
 
 All notable changes to Clawd Cursor will be documented in this file.
 
+## [2.6.3] - 2026-12-30
+
+### Added
+- **`clawdcursor doctor` connects the realtime agent.** After its checks it shows Claude Code and Codex with how each is
+  signed in, signs you in when needed (the agent's own sign-in, in your browser), and lets you pick the model. The
+  questions about the test agent behind `clawdcursor task` are now only in `clawdcursor doctor --setup`.
+- **Realtime: choose any model your agent has.** Codex's models are listed in `doctor` and in the pill's right-click
+  menu; before, only its default could be chosen. In `doctor` the name of any other model can be typed.
+- **Realtime: sign in to Claude Code or Codex from the pill.** In the right-click menu, under Model, an agent that is not
+  signed in now has a "Sign in to ..." row. It opens the agent's own sign-in in your browser, and realtime uses that
+  agent once you are signed in. "Cancel sign-in" ends it, and so do five minutes without an answer.
+
+### Changed
+- **Realtime and `clawdcursor task`: an agent that is not signed in is no longer a dead end.** The question before
+  running on an API key now also offers to sign in now, or to use the other agent when that one is signed in. Enter
+  signs in; before, it stopped. Using the key now takes the word `key`, never a number. A signed-out agent with no key
+  gets the same question from realtime.
+- Realtime says at the start how to change the agent or model.
+- With no agent chosen, realtime takes the one that is signed in to a plan before one that would run on an API key.
+
+### Fixed
+- **Codex that cannot say how it is signed in, with `CODEX_API_KEY` set, is asked about like any other key.** Before, it
+  ran without the question.
+- **Pill menu on Windows: a long list no longer runs off a small screen.** The rows move closer so that Stop and Quit stay
+  on it.
+
 ## [2.6.2] - 2026-12-28
 
 ### Fixed

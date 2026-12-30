@@ -1153,6 +1153,7 @@ describe('the full-screen glow is the foreground-mode drawer only', () => {
     expect(ps).toContain("'CHOOSE ' + $id");
     expect(ps).toContain("if ($e.Button -eq 'Right') { Show-Menu }");
     expect(ps).toContain('public class PillMenu : Form');
+    expect(ps).toContain('if (n > 0 && n * rowH > left) rowH = Math.Max(S(18), left / n);');   // it does not scroll: a long list still fits a small screen
     expect(ps).toContain('p.ExStyle |= 0x00000080;   // WS_EX_TOOLWINDOW');
     expect(ps.match(/SetWindowDisplayAffinity\(Handle, 0x11\)/g)).toHaveLength(3);   // the pill, its backdrop and the menu
     expect(ps).toContain('lastButton == MouseButtons.Left');              // a right-click never presses Pause or Stop

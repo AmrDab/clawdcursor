@@ -516,7 +516,7 @@ For people setting up or diagnosing an install. Agents connect over MCP. Start h
 
 ```
 clawdcursor                 Talk to it (realtime), when run in a terminal
-clawdcursor doctor          Check the install and set it up
+clawdcursor doctor          Check the install, connect the realtime agent (sign in) and choose its model
 clawdcursor agent           Run clawdcursor, with a live log of every action on this computer
 clawdcursor task "<task>"   Test an agent: it does <task> with clawdcursor as its only tool, then PASS or FAIL
 ```
@@ -536,7 +536,7 @@ clawdcursor mcp             stdio MCP server; your host starts this (--compact f
 clawdcursor agent           HTTP MCP server on 127.0.0.1:3847, with the live log in a terminal (--port, --compact, --no-vision)
 clawdcursor stop            Stop every running instance; agents stay stopped until resume
 clawdcursor resume          Continue the daemon's paused task or give control back after a stop (--end to end the task)
-clawdcursor doctor          Diagnose the install (version, consent, screen capture, accessibility, permissions)
+clawdcursor doctor          Diagnose the install (version, consent, screen capture, accessibility, permissions), then connect the realtime agent and choose its model
 clawdcursor status          Readiness check (consent, permissions, whether the daemon is running)
 clawdcursor versions        Every installed copy and its version
 clawdcursor update          Update the global npm install, then list the other copies to update (from 2.1)
@@ -578,7 +578,7 @@ clawdcursor doctor --setup                               # pick the default runn
   the clawdcursor session it drove. `logs` shows the day log's tool calls with their outcome, result code and where the
   time went, and stop, pause, refusals and server start and exit; `--session last`, `--tool click`, `--errors`,
   `--since 10m`, `-f` narrow or follow it.
-- **The add-ons:** `clawdcursor-agent` (`task` and `logs`) and `clawdcursor-doctor` (`doctor --setup`), installed with
+- **The add-ons:** `clawdcursor-agent` (`task` and `logs`) and `clawdcursor-doctor` (`doctor`'s setup), installed with
   `npm install --prefix ~/.clawdcursor/addons` at clawdcursor's own version. With no terminal to ask in, the command is
   printed and nothing is downloaded; `--yes` installs without asking (CI). `doctor --setup` stores an API key in
   `~/.clawdcursor/agent.json`, readable only by you, or just the name of the variable that holds it.

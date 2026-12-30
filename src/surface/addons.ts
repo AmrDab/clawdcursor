@@ -1,7 +1,7 @@
 /**
  * Optional developer add-ons, downloaded on demand and only after asking:
  *   clawdcursor-agent   `clawdcursor task` (a test agent with clawdcursor as its only tool), `clawdcursor logs` and `clawdcursor realtime`
- *   clawdcursor-doctor  `clawdcursor doctor --setup` (sets that test agent up)
+ *   clawdcursor-doctor  the realtime step of `clawdcursor doctor` (agent, sign-in, model), and `doctor --setup` (sets the test agent up)
  * They live in ~/.clawdcursor/addons (npm install --prefix there) and must be the same version as core: a different
  * one is offered as an update the same way. Nothing is downloaded without a yes (or --yes); with no terminal to ask in,
  * the exact install command is printed and the command fails.
@@ -257,9 +257,9 @@ export async function runHotkeyCommand(arg: string | undefined, opts: { yes?: bo
 }
 
 /**
- * Doctor's setup step. `direct` (doctor --setup): straight to setup. Otherwise (after the diagnostics) offers only in a
- * terminal: the test agent while it is not set up; and, when it is set up or declined, the realtime agent and model step
- * (doctor is where the model is changed). A yes to an offer covers the download it names.
+ * Doctor's setup step. `direct` (doctor --setup): the test agent, then realtime. Otherwise (after the diagnostics), and only
+ * in a terminal: realtime's agent, sign-in and model, which is what people come to doctor for; the test agent is one line
+ * that names its command. A yes to an offer covers the download it names.
  */
 export async function doctorSetupStep(direct: boolean, deps: Partial<AddonDeps> = {}): Promise<number> {
   const d: AddonDeps = { ...DEFAULT_DEPS, ...deps };
@@ -268,27 +268,22 @@ export async function doctorSetupStep(direct: boolean, deps: Partial<AddonDeps> 
   const download = missing.length && !d.env.CLAWDCURSOR_ADDONS_DIR
     ? ` It downloads ${missing.map(p => `${p}@${VERSION}`).join(' and ')} from npm into ${installDir(d.dataDir)}.` : '';
   let preApproved = false;
-  let realtimeOnly = false;
   if (!direct) {
     if (!d.isTTY) return 0;
-    if (fs.existsSync(path.join(d.dataDir, 'agent.json'))) {
-      d.out('🧪 Test agent (clawdcursor task): set up. Change it with `clawdcursor doctor --setup`.');
-      realtimeOnly = true;
-    } else if (await d.ask(`🧪 Set up the test agent (clawdcursor task)?${download} [y/N] `)) preApproved = true;
-    else realtimeOnly = true;
-    if (realtimeOnly) {
-      // The add-ons are already here: the step shows the current choice and asks "Change it?" itself. Otherwise one question names the download.
-      if (missing.length) {
-        if (!(await d.ask(`🎙️ Choose the realtime agent and model (clawdcursor realtime)?${download} [y/N] `))) return 0;
-        preApproved = true;
-      }
+    const set = fs.existsSync(path.join(d.dataDir, 'agent.json'));
+    d.out(`🧪 Test agent (clawdcursor task): ${set ? 'set up. Change it' : 'not set up. Set it up'} with \`clawdcursor doctor --setup\`.`);
+    // The add-ons are already here: the step shows the current choice and asks by itself. Otherwise one question names the download.
+    if (missing.length) {
+      if (!(await d.ask(`🎙️ Connect the realtime agent and choose its model (clawdcursor realtime)?${download} [y/N] `))) return 0;
+      preApproved = true;
     }
   }
-  const ready = await ensureAddons(pkgs, '`clawdcursor doctor --setup`', { preApproved, deps: d });
+  const command = direct ? '`clawdcursor doctor --setup`' : '`clawdcursor doctor`';
+  const ready = await ensureAddons(pkgs, command, { preApproved, deps: d });
   if (ready !== 'ready') return ready;
   if (!d.isTTY) { d.out('Setup asks a few questions: run `clawdcursor doctor --setup` in a terminal.'); return 1; }
-  const doctor = load<DoctorAddon>(DOCTOR_ADDON, realtimeOnly ? 'runRealtimeSetup' : 'runSetup', '`clawdcursor doctor --setup`', d);
-  const agent = load<AgentAddon>(AGENT_ADDON, 'runTask', '`clawdcursor doctor --setup`', d);
+  const doctor = load<DoctorAddon>(DOCTOR_ADDON, direct ? 'runSetup' : 'runRealtimeSetup', command, d);
+  const agent = load<AgentAddon>(AGENT_ADDON, 'runTask', command, d);
   if (!doctor || !agent) return 1;
-  return realtimeOnly ? doctor.runRealtimeSetup({ ...coreContext(), agent }) : doctor.runSetup({ ...coreContext(), agent, hasConsent });
+  return direct ? doctor.runSetup({ ...coreContext(), agent, hasConsent }) : doctor.runRealtimeSetup({ ...coreContext(), agent });
 }
