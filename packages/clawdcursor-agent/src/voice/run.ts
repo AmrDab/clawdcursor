@@ -171,7 +171,7 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   const first = 'error' in found ? signedOut! : found.cli;
   const otherCli = first.id === 'claude' ? codex : claude;
   const cli = await settleAgent(first, { isTTY: setup.isTTY, ask: d.askLine ?? askLine, out, env: d.env, signIn: d.signIn,
-    ...(onPlan(otherCli) ? { other: otherCli, otherCommand: `clawdcursor realtime --agent ${otherCli.id}` } : {}) });
+    ...(onPlan(otherCli) && otherCli.signedIn ? { other: otherCli, otherCommand: `clawdcursor realtime --agent ${otherCli.id}` } : {}) });
   if (!cli) return { exitCode: 1 };
   const picked = { agent: cli.id, cli: cli as CliStatus & { exe: string } };
   if (cli.id !== first.id && !opts.agent) {   // the other one was chosen: kept, so the question is not asked at every start
@@ -185,7 +185,8 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   const authLine = claudeAuthLine(picked.cli);
   if (authLine) out(authLine);
   // The saved model belongs to the saved agent: another agent given with --agent runs on its own default.
-  const model = opts.model ?? (picked.agent === saved.agent ? saved.model : undefined);
+  // --model named a model of the agent asked for: it does not go along to the other one.
+  const model = (cli.id === first.id ? opts.model : undefined) ?? (picked.agent === saved.agent ? saved.model : undefined);
 
   // Installing without asking (the command passes yes in a terminal): said once that it can be cancelled, then each step says what it fetches.
   if (opts.yes && !opts.announced && (missingPackages(ctx.dataDir).length || missingModels(ctx.dataDir).length)) out('Setting up realtime (Ctrl+C cancels).');

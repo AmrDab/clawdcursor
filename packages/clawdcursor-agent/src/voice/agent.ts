@@ -355,7 +355,7 @@ export function pickAgent(want: string | undefined, claude: CliStatus, codex: Cl
   if (want === 'claude') return usable(claude) ? { agent: 'claude', cli: claude } : { error: claude.fix ?? 'Claude Code cannot run.' };
   if (want === 'codex') return usable(codex) ? { agent: 'codex', cli: codex } : { error: codex.fix ?? 'Codex cannot run.' };
   // One that runs on the person's plan comes before one that would be billed to an API key.
-  if (usable(claude) && (onPlan(claude) || !onPlan(codex))) return { agent: 'claude', cli: claude };
+  if (usable(claude) && (onPlan(claude) || !(onPlan(codex) && codex.signedIn))) return { agent: 'claude', cli: claude };
   if (usable(codex)) return { agent: 'codex', cli: codex };
   return { error: `\`clawdcursor realtime\` hands what you say to your own Claude Code or Codex, and neither is ready. ${claude.fix ?? ''} ${codex.fix ?? ''}`.replace(/\s+/g, ' ').trim() };
 }

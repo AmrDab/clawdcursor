@@ -42,6 +42,7 @@ describe('which agent', () => {
     expect(pickAgent(undefined, status('claude', { keyEnv: ['ANTHROPIC_API_KEY'] }), status('codex'))).toMatchObject({ agent: 'codex' });
     expect(pickAgent(undefined, status('claude', { keyEnv: ['ANTHROPIC_API_KEY'] }), status('codex', { keyLogin: true }))).toMatchObject({ agent: 'claude' });
     expect(pickAgent('claude', status('claude', { keyEnv: ['ANTHROPIC_API_KEY'] }), status('codex'))).toMatchObject({ agent: 'claude' });
+    expect(pickAgent(undefined, status('claude', { keyEnv: ['ANTHROPIC_API_KEY'] }), status('codex', { signedIn: null }))).toMatchObject({ agent: 'claude' });   // it did not say it is signed in
   });
   it('neither: says what to install; --agent names the one that cannot run', () => {
     const r = pickAgent(undefined, missing('claude'), missing('codex'));

@@ -17,11 +17,14 @@ All notable changes to Clawd Cursor will be documented in this file.
 ### Changed
 - **Realtime and `clawdcursor task`: an agent that is not signed in is no longer a dead end.** The question before
   running on an API key now also offers to sign in now, or to use the other agent when that one is signed in. Enter
-  signs in; before, it stopped. A signed-out agent with no key gets the same question from realtime.
+  signs in; before, it stopped. Using the key now takes the word `key`, never a number. A signed-out agent with no key
+  gets the same question from realtime.
 - Realtime says at the start how to change the agent or model.
 - With no agent chosen, realtime takes the one that is signed in to a plan before one that would run on an API key.
 
 ### Fixed
+- **Codex that cannot say how it is signed in, with `CODEX_API_KEY` set, is asked about like any other key.** Before, it
+  ran without the question.
 - **Pill menu on Windows: a long list no longer runs off a small screen.** The rows move closer so that Stop and Quit stay
   on it.
 

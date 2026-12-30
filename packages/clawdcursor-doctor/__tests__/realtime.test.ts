@@ -87,11 +87,11 @@ describe('realtime step of doctor', () => {
     await realtimeStep(api, dir, t.io);
     expect(t.asked.at(-1)).toContain('[claude-next-1[1m]]');
     expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ agent: 'claude', model: 'claude-next-1[1m]' });
-    for (const bad of ['--dangerously-skip-permissions', 'the fast one', '-1', 'a"b', 'y', 'No']) {
+    for (const bad of ['--dangerously-skip-permissions', 'the fast one', '-1', 'a"b', 'y', 'No', '0', '9']) {
       const b = io(['y', '1', bad]);
       await realtimeStep(api, dir, b.io);
-      expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ agent: 'claude' });
-      expect(b.lines.join('\n')).toMatch(/not a model name/);
+      expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ agent: 'claude', model: 'claude-next-1[1m]' });   // the one in use is kept
+      expect(b.lines.join('\n')).toMatch(/not one of its models: keeping claude-next-1/);
     }
   });
   it('Enter keeps the current agent and model as the defaults', async () => {
@@ -99,7 +99,7 @@ describe('realtime step of doctor', () => {
     await realtimeStep(api, dir, io(['y', '', '']).io);
     expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ agent: 'claude', model: 'haiku' });
   });
-  it('an out-of-range model number means the default', async () => {
+  it('an out-of-range model number with nothing saved means the default', async () => {
     await realtimeStep(api, dir, io(['y', '1', '9']).io);
     expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ agent: 'claude' });
   });
@@ -107,6 +107,27 @@ describe('realtime step of doctor', () => {
 
 describe('connecting an agent from doctor', () => {
   const read = () => JSON.parse(fs.readFileSync(file(), 'utf8'));
+  it('the agent by its number or its name; any other answer changes nothing', async () => {
+    fs.writeFileSync(file(), JSON.stringify({ agent: 'claude', model: 'opus' }));
+    for (const bad of ['n', 'q', '3', '2.', 'gemini']) {
+      const t = io(['y', bad, '3']);
+      await realtimeStep(api, dir, t.io);
+      expect(t.asked).toHaveLength(2);
+      expect(t.lines.at(-1)).toBe('  That is not 1 or 2. Nothing was changed.');
+      expect(read()).toEqual({ agent: 'claude', model: 'opus' });
+    }
+    await realtimeStep(api, dir, io(['y', 'codex', '']).io);
+    expect(read()).toEqual({ agent: 'codex' });
+    await realtimeStep(api, dir, io(['y', 'Claude Code', '3']).io);
+    expect(read()).toEqual({ agent: 'claude', model: 'opus' });
+  });
+  it('nothing chosen and Claude Code not installed: Codex is the one to set up, signed out or on a key', async () => {
+    for (const codex of [status('codex', { signedIn: false }), onKey('codex')]) {
+      const t = io(['n']);
+      await realtimeStep({ ...api, detectClaude: async () => status('claude', { exe: null, signedIn: null }), detectCodex: async () => codex }, dir, t.io);
+      expect(t.asked).toEqual(['Codex is not ready for realtime. Set it up now? [Y/n] ']);
+    }
+  });
   it('shows both agents and how each is signed in', async () => {
     const t = io(['']);
     await realtimeStep({ ...api, detectClaude: async () => status('claude', { signedIn: false }), detectCodex: async () => status('codex', { detail: 'Logged in using ChatGPT' }) }, dir, t.io);

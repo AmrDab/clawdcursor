@@ -984,7 +984,7 @@ describe('what Claude Code runs on is said once at the start', () => {
 
 describe('an agent on an API key: asked before realtime starts, never billed unnoticed', () => {
   const onKey: Partial<CliStatus> = { detail: 'api_key', keyEnv: ['ANTHROPIC_API_KEY'] };
-  const run = async (o: { isTTY?: boolean; answer?: string; env?: NodeJS.ProcessEnv; codex?: Partial<CliStatus>; claude?: Partial<CliStatus>; agent?: string; saved?: RealtimeConfig; after?: Partial<CliStatus> } = {}) => {
+  const run = async (o: { isTTY?: boolean; answer?: string; env?: NodeJS.ProcessEnv; codex?: Partial<CliStatus>; claude?: Partial<CliStatus>; agent?: string; model?: string; saved?: RealtimeConfig; after?: Partial<CliStatus> } = {}) => {
     const r = rig({ isTTY: o.isTTY });
     const asked: string[] = [];
     if (o.saved) writeRealtimeConfig(r.dataDir, o.saved);
@@ -992,7 +992,7 @@ describe('an agent on an API key: asked before realtime starts, never billed unn
     r.deps.askLine = async q => { asked.push(q); return o.answer ?? ''; };
     r.deps.signIn = async c => ({ ...cli(c.id), ...o.after });
     r.deps.env = o.env ?? {};
-    const res = await runVoice({ agent: o.agent }, ctx(r.dataDir), r.deps);
+    const res = await runVoice({ agent: o.agent, model: o.model }, ctx(r.dataDir), r.deps);
     const config = readRealtimeConfig(r.dataDir);
     r.cleanup();
     return { ...r, res, asked, config };
@@ -1033,8 +1033,9 @@ describe('an agent on an API key: asked before realtime starts, never billed unn
     expect(r.config).toEqual({ agent: 'codex', mic: 'USB Mic', wake: false });
   });
   it('the other agent taken in a run with --agent is for that run: the saved choice stays', async () => {
-    const r = await run({ isTTY: true, answer: '2', agent: 'claude', codex: chatgpt, saved: { agent: 'claude', model: 'opus' } });
+    const r = await run({ isTTY: true, answer: '2', agent: 'claude', model: 'opus', codex: chatgpt, saved: { agent: 'claude', model: 'opus' } });
     expect(r.newAgent.mock.calls[0][0]).toBe('codex');
+    expect(r.newAgent.mock.calls[0][4]).toBeUndefined();   // --model opus was for Claude Code
     expect(r.config).toEqual({ agent: 'claude', model: 'opus' });
   });
   it('signed out with no key: a terminal asks (sign in now), no terminal ends with the way to sign in', async () => {
@@ -1054,9 +1055,9 @@ describe('an agent on an API key: asked before realtime starts, never billed unn
     expect(r.lines).toEqual(['install it']);
   });
   it('a terminal, and the person chooses the key: realtime starts on it', async () => {
-    const r = await run({ isTTY: true, answer: '2' });
+    const r = await run({ isTTY: true, answer: 'key' });
     expect(r.res.exitCode).toBe(0);
-    expect(r.lines).toContain("  2. Use the key: requests are billed to that key's account.");
+    expect(r.lines).toContain("  Or type \"key\" to use the key: requests are billed to that key's account.");
     expect(r.lines.some(l => l.startsWith('Using the key'))).toBe(true);
     expect(r.newAgent.mock.calls[0][1]).toMatchObject({ keyEnv: ['ANTHROPIC_API_KEY'] });
   });

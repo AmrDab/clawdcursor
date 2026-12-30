@@ -70,7 +70,7 @@ function describeAgent(api: RealtimeApi, c: CliStatus): string {
 /** A name to hand to the CLI's --model: a word, never a flag. */
 const MODEL_NAME = /^[A-Za-z0-9][\w.:/[\]-]{0,99}$/;
 
-/** The model question: a number from the list, a name typed as it is, or Enter for the one in use. Undefined: the agent's own default. */
+/** The model question: a number from the list, a name typed as it is, or Enter for the one in use, which any other answer keeps too. Undefined: the agent's own default. */
 async function askModel(name: string, models: ModelChoice[], current: string | undefined, io: RealtimeIo): Promise<string | undefined> {
   const width = Math.max(...models.map(m => m.label.length), 0);
   io.out('  Model:');
@@ -79,12 +79,13 @@ async function askModel(name: string, models: ModelChoice[], current: string | u
   const at = models.findIndex(m => m.alias === current);
   const keep = current === undefined ? '1' : at >= 0 ? String(at + 2) : current;
   const answer = (await io.ask(`  Type a number, or the name of any other model it has [${keep}]: `)) || keep;
-  if (/^\d+$/.test(answer)) return models[Number(answer) - 2]?.alias;
+  if (answer === '1') return undefined;
+  if (/^\d+$/.test(answer) && models[Number(answer) - 2]) return models[Number(answer) - 2].alias;
   const listed = models.find(m => [m.alias, m.label].some(n => n.toLowerCase() === answer.toLowerCase()));
   if (listed) return listed.alias;
-  if (MODEL_NAME.test(answer) && !/^(y|yes|n|no)$/i.test(answer)) return answer;
-  io.out(`  That is not a model name: using ${name}'s own default.`);
-  return undefined;
+  if (MODEL_NAME.test(answer) && !/^(y|yes|n|no|q|quit|\d+)$/i.test(answer)) return answer;
+  io.out(`  That is not one of its models: keeping ${current ?? `${name}'s own default`}.`);
+  return current;
 }
 
 export async function realtimeStep(api: RealtimeApi, dataDir: string, io: RealtimeIo): Promise<void> {
@@ -98,15 +99,17 @@ export async function realtimeStep(api: RealtimeApi, dataDir: string, io: Realti
   io.out(`  1) ${AGENTS.claude}: ${describeAgent(api, claude)}`);
   io.out(`  2) ${AGENTS.codex}: ${describeAgent(api, codex)}`);
   const cur = api.readRealtimeConfig(dataDir);
-  // With nothing chosen, realtime takes Claude Code when it can run, else Codex: the same one is the default here.
-  const inUse = cur.agent ?? (api.onPlan(claude) || !api.onPlan(codex) ? 'claude' : 'codex');
+  // With nothing chosen, the same one realtime would take: ready on a plan, else on a key, else signed out; Claude Code first.
+  const both = [claude, codex];
+  const inUse = cur.agent ?? (both.find(c => api.onPlan(c)) ?? both.find(c => c.exe && c.signedIn !== false) ?? both.find(c => c.exe) ?? claude).id;
   const ready = api.onPlan(inUse === 'claude' ? claude : codex);
   const go = await io.ask(ready ? 'Change the agent or model? [y/N] ' : `${AGENTS[inUse]} is not ready for realtime. Set it up now? [Y/n] `);
   if (ready ? !/^y(es)?$/i.test(go) : /^no?$/i.test(go)) return;
 
   const defAgent = inUse === 'codex' ? 2 : 1;
-  const a = Number((await io.ask(`  Agent, 1 or 2 [${defAgent}]: `)) || defAgent);
-  const agent: 'claude' | 'codex' = a === 2 ? 'codex' : 'claude';
+  const a = (await io.ask(`  Agent, 1 or 2 [${defAgent}]: `)).trim() || String(defAgent);
+  const agent = /^(1|claude( code)?)$/i.test(a) ? 'claude' : /^(2|codex)$/i.test(a) ? 'codex' : null;
+  if (!agent) { io.out('  That is not 1 or 2. Nothing was changed.'); return; }
   let cli = agent === 'claude' ? claude : codex;
   if (!cli.exe) { io.out(`  ${cli.fix ?? `${AGENTS[agent]} is not installed.`} Then run \`clawdcursor doctor\` again. Nothing was changed.`); return; }
   if (!api.onPlan(cli) && !/^no?$/i.test(await io.ask(`  Sign in to ${AGENTS[agent]} now? It opens your browser. [Y/n] `))) {
@@ -116,6 +119,7 @@ export async function realtimeStep(api: RealtimeApi, dataDir: string, io: Realti
   // Everything else in the file (wake, mic, speech, speechAuto, any key a newer build adds) is the pill menu's: keep it.
   const next: Record<string, unknown> = { ...rawConfig(api.realtimeConfigPath(dataDir), cur), agent };
   delete next.model;
+  if (agent === 'codex') io.out('  Asking Codex for its models ...');
   const models = agent === 'claude' ? api.CLAUDE_MODELS : await api.codexModels(cli);
   const model = await askModel(AGENTS[agent], models, cur.agent === agent ? cur.model : undefined, io);
   if (model) next.model = model;

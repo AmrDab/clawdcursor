@@ -64,8 +64,9 @@ export async function runTask(opts: TaskOptions, ctx: CoreContext, io: TaskIo = 
   if (picked.cli && !onPlan(picked.cli)) {
     const o = await (io.detect ?? DETECT)[picked.cli.id === 'claude' ? 'codex' : 'claude']();
     const cli = await settleAgent(picked.cli, { isTTY: process.stdin.isTTY === true && process.stdout.isTTY === true, ask: askLine, out,
-      ...(onPlan(o) ? { other: o, otherCommand: `clawdcursor task --with ${o.id} "<task>"` } : {}), ...io.keyGate });
+      ...(onPlan(o) && o.signedIn ? { other: o, otherCommand: `clawdcursor task --with ${o.id} "<task>"` } : {}), ...io.keyGate });
     if (!cli) return { exitCode: 1, verdict: null, runId: null, runFile: null, session: null, finalText: '', reason: 'not run: it would have been billed to an API key' };
+    if (cli.id !== picked.cli.id) opts = { ...opts, model: undefined };   // it named a model of the other agent
     picked.cli = cli; picked.runner = cli.id;
   }
   const { runner } = picked;

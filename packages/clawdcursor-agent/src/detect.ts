@@ -2,7 +2,7 @@
 import { execFile, spawn } from 'child_process';
 import * as os from 'os';
 import * as readline from 'readline';
-import { codexAppBinary, findShim, hostSessionEnv, killTree, start, which } from './hosts';
+import { codexAppBinary, findShim, hostSessionEnv, start, which } from './hosts';
 
 export interface CliStatus {
   id: 'claude' | 'codex';
@@ -119,7 +119,7 @@ export async function signIn(c: CliStatus, signal?: AbortSignal): Promise<CliSta
   await new Promise<void>(resolve => {
     if (signal?.aborted) { resolve(); return; }
     const child = signal ? start(c.exe!, args, { env, stdio: 'ignore', cwd: os.tmpdir() }) : spawn(c.exe!, args, { env, stdio: 'inherit', cwd: os.tmpdir(), shell: false });
-    const stop = () => killTree(child.pid);
+    const stop = () => { child.kill(); };   // the CLI alone: the browser it opened may be its child, with the person's tabs in it
     signal?.addEventListener('abort', stop, { once: true });
     const done = () => { signal?.removeEventListener('abort', stop); resolve(); };
     child.once('error', done);
@@ -131,7 +131,8 @@ export async function signIn(c: CliStatus, signal?: AbortSignal): Promise<CliSta
 /**
  * The agent to run on, settled before any request. Ready (onPlan): itself, with no question. Signed out, or on an API key that
  * is billed per request: the person is asked in the terminal (sign in now, use the other agent, use the key, stop), and
- * anything but one of the numbers stops. With no terminal to ask in nothing runs, unless ALLOW_KEY_ENV is set. Null: stop;
+ * anything that is not one of the choices stops. The key takes the word "key", never a number: a stray digit must not start
+ * billing. With no terminal to ask in nothing runs, unless ALLOW_KEY_ENV is set. Null: stop;
  * what to do next has been said.
  */
 export async function settleAgent(c: CliStatus, io: AgentGateIo): Promise<CliStatus | null> {
@@ -148,15 +149,15 @@ export async function settleAgent(c: CliStatus, io: AgentGateIo): Promise<CliSta
     return null;
   }
   io.out(what);
-  const ways: { text: string; does: 'sign in' | 'other' | 'key' | 'stop' }[] = [
+  const ways: { text: string; does: 'sign in' | 'other' | 'stop' }[] = [
     { text: `Sign in to ${name} now, to use your plan (opens your browser).`, does: 'sign in' },
     ...(io.other ? [{ text: `Use ${agentName(io.other)} instead: it is signed in.`, does: 'other' as const }] : []),
-    ...(key ? [{ text: `Use the key: ${billed}.`, does: 'key' as const }] : []),
     { text: 'Stop.', does: 'stop' },
   ];
   ways.forEach((w, i) => io.out(`  ${i + 1}. ${w.text}`));
-  const answer = (await io.ask(`Type a number from 1 to ${ways.length}, then Enter [1]: `)).trim() || '1';
-  const way = /^\d+$/.test(answer) ? ways[Number(answer) - 1]?.does : undefined;
+  if (key) io.out(`  Or type "key" to use the key: ${billed}.`);
+  const answer = (await io.ask(`Type a number from 1 to ${ways.length}${key ? ', or key' : ''}, then Enter [1]: `)).trim() || '1';
+  const way = key && /^"?key"?$/i.test(answer) ? 'key' : /^\d+$/.test(answer) ? ways[Number(answer) - 1]?.does : undefined;
   if (way === 'other') return io.other!;
   if (way === 'key') { io.out(`Using the key: ${billed}. Set ${ALLOW_KEY_ENV}=1 to skip this question.`); return c; }
   if (way === 'sign in') {
@@ -223,10 +224,11 @@ export function parseCodexLogin(r: { code: number; out: string } | null): { sign
 /**
  * CODEX_API_KEY in the environment is what `codex exec` runs on, whatever the sign-in. Signed in to a ChatGPT plan: the
  * key is dropped (`dropEnv`). Signed in with an API key: that is what it runs on (`keyLogin`, or `keyEnv` for the one in the environment).
+ * When Codex could not say how it is signed in, the key in the environment is what it may run on: asked, not assumed away.
  */
 export function codexAuthOf(keys: string[], l: ReturnType<typeof parseCodexLogin>): Pick<CliStatus, 'signedIn' | 'detail' | 'dropEnv' | 'keyEnv' | 'keyLogin'> {
   const base = { signedIn: l.signedIn, detail: l.detail };
-  if (l.signedIn !== true) return base;
+  if (l.signedIn !== true) return l.signedIn === null && keys.length ? { ...base, keyEnv: keys } : base;
   if (!l.key) return keys.length ? { ...base, dropEnv: keys } : base;
   return keys.length ? { ...base, keyEnv: keys } : { ...base, keyLogin: true };
 }
