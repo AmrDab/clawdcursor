@@ -518,8 +518,13 @@ public class PillMenu : Form {
         int y = S(Pad + HeaderH);
         rects.Clear();
         if (rows.Count > 0) y += S(LineH);
+        // A long list on a small screen: the rows move closer, so that Stop and Quit at the end stay on it.
+        int lines = 0;
+        foreach (int i in vis) if (rows[i].Line) lines++;
+        int rowH = S(RowH), left = area.Height - y - S(Pad) - lines * S(LineH), n = vis.Count - lines;
+        if (n > 0 && n * rowH > left) rowH = Math.Max(S(18), left / n);
         for (int k = 0; k < vis.Count; k++) {
-            int h = rows[vis[k]].Line ? S(LineH) : S(RowH);
+            int h = rows[vis[k]].Line ? S(LineH) : rowH;
             rects.Add(new RectangleF(S(Pad), y, pw - 2 * S(Pad), h));
             y += h;
         }

@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { resolveRunner, runTask } from '../src/task';
 import type { CliStatus } from '../src/detect';
-import { ALLOW_KEY_ENV, claudeAuthLine, claudeAuthOf, codexAuthOf, confirmKeyUse, keyUse, parseClaudeAuth, parseCodexLogin } from '../src/detect';
+import { ALLOW_KEY_ENV, claudeAuthLine, claudeAuthOf, codexAuthOf, keyUse, parseClaudeAuth, parseCodexModels, settleAgent, signInCommand, parseCodexLogin } from '../src/detect';
 import { hostSessionEnv } from '../src/hosts';
 
 const entry = mcpEntry({ node: '/usr/bin/node', coreEntry: '/opt/clawdcursor/dist/surface/cli.js', runId: '2026-11-15T07-00-43-532Z' });
@@ -180,7 +180,7 @@ describe('a key in the environment does not take the place of the sign-in', () =
   it('one line says which it runs on; nothing when that is not known', () => {
     expect(claudeAuthLine(cli('claude', { detail: 'claude.ai, max subscription', dropEnv: ['ANTHROPIC_API_KEY'] })))
       .toBe('Claude Code runs on your sign-in (claude.ai, max subscription): ANTHROPIC_API_KEY in the environment is not passed to it.');
-    expect(claudeAuthLine(cli('claude', { detail: 'api_key', keyEnv: ['ANTHROPIC_API_KEY'] }))).toBeNull();   // a key is asked about (confirmKeyUse), not just said
+    expect(claudeAuthLine(cli('claude', { detail: 'api_key', keyEnv: ['ANTHROPIC_API_KEY'] }))).toBeNull();   // a key is asked about (settleAgent), not just said
     expect(claudeAuthLine(cli('codex', { detail: 'Logged in using ChatGPT', dropEnv: ['CODEX_API_KEY'] }))).toBe('Codex runs on your sign-in: CODEX_API_KEY in the environment is not passed to it.');
     expect(claudeAuthLine(cli('claude', { detail: 'claude.ai, max subscription' }))).toBe('Claude Code runs on your sign-in (claude.ai, max subscription).');
     expect(claudeAuthLine(cli('claude', { signedIn: null }))).toBeNull();
@@ -188,66 +188,116 @@ describe('a key in the environment does not take the place of the sign-in', () =
   });
 });
 
-describe('an agent on an API key is asked about before anything runs', () => {
-  const gate = (o: { isTTY?: boolean; answer?: string; env?: NodeJS.ProcessEnv; other?: string } = {}) => {
+describe('an agent that is not ready is asked about before anything runs', () => {
+  const gate = (o: { isTTY?: boolean; answers?: string[]; env?: NodeJS.ProcessEnv; other?: CliStatus; after?: CliStatus[] } = {}) => {
     const lines: string[] = [];
     const asked: string[] = [];
-    return { lines, asked, io: { isTTY: o.isTTY ?? true, ask: async (q: string) => { asked.push(q); return o.answer ?? ''; }, out: (l: string) => lines.push(l), env: o.env ?? {}, other: o.other } };
+    const signedIn: string[] = [];
+    const answers = [...(o.answers ?? [])], after = [...(o.after ?? [])];
+    return { lines, asked, signedIn, io: { isTTY: o.isTTY ?? true, ask: async (q: string) => { asked.push(q); if (!answers.length) throw new Error('asked once too often'); return answers.shift()!; },
+      out: (l: string) => lines.push(l), env: o.env ?? {}, other: o.other, otherCommand: 'clawdcursor realtime --agent codex',
+      signIn: async (s: CliStatus) => { signedIn.push(s.id); return after.shift()!; } } };
   };
   const onEnvKey = cli('claude', { detail: 'api_key', keyEnv: ['ANTHROPIC_API_KEY'] });
-  const signIn = 'run `claude` once and sign in';
+  const plan = cli('claude', { detail: 'claude.ai, max subscription', dropEnv: ['ANTHROPIC_API_KEY'] });
+  const codexPlan = cli('codex', { detail: 'Logged in using ChatGPT' });
 
   it('what counts as a key: one from the environment, or a sign-in that is itself an API key; a plan sign-in does not', () => {
     expect(keyUse(onEnvKey)).toBe('ANTHROPIC_API_KEY from the environment');
     expect(keyUse(cli('claude', { signedIn: null, keyEnv: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'] }))).toBe('ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN from the environment');
     expect(keyUse(cli('codex', { keyLogin: true }))).toBe('the API key it is signed in with');
-    expect(keyUse(cli('claude', { detail: 'claude.ai, max subscription', dropEnv: ['ANTHROPIC_API_KEY'] }))).toBeNull();
-    expect(keyUse(cli('codex', { detail: 'Logged in using ChatGPT' }))).toBeNull();
+    expect(keyUse(plan)).toBeNull();
+    expect(keyUse(codexPlan)).toBeNull();
   });
   it('on a plan: no question and no line', async () => {
     const g = gate();
-    expect(await confirmKeyUse(cli('claude', { detail: 'claude.ai, max subscription' }), g.io)).toBe(true);
+    expect(await settleAgent(plan, g.io)).toBe(plan);
     expect(g.lines).toEqual([]);
     expect(g.asked).toEqual([]);
   });
-  it('in a terminal: two choices in plain words, saying who is billed and how to sign in; "1" uses the key', async () => {
-    const g = gate({ answer: ' 1 ' });
-    expect(await confirmKeyUse(onEnvKey, g.io)).toBe(true);
-    expect(g.lines.slice(0, 3)).toEqual([
+  it('in a terminal: every way on in plain words, who is billed included; the number of the key uses the key', async () => {
+    const g = gate({ answers: [' 3 '], other: codexPlan });
+    expect(await settleAgent(onEnvKey, g.io)).toBe(onEnvKey);
+    expect(g.lines.slice(0, 5)).toEqual([
       'Claude Code is not signed in to a plan. It would run on ANTHROPIC_API_KEY from the environment.',
-      "  1. Use the key: requests are billed to that key's account.",
-      `  2. Stop. To use your plan, ${signIn}.`,
+      '  1. Sign in to Claude Code now, to use your plan (opens your browser).',
+      '  2. Use Codex instead: it is signed in.',
+      "  3. Use the key: requests are billed to that key's account.",
+      '  4. Stop.',
     ]);
-    expect(g.asked).toEqual(['Type 1 or 2, then Enter [2]: ']);
-    expect(g.lines[3]).toBe(`Using the key: requests are billed to that key's account. Set ${ALLOW_KEY_ENV}=1 to skip this question.`);
+    expect(g.asked).toEqual(['Type a number from 1 to 4, then Enter [1]: ']);
+    expect(g.lines[5]).toBe(`Using the key: requests are billed to that key's account. Set ${ALLOW_KEY_ENV}=1 to skip this question.`);
+    expect(g.signedIn).toEqual([]);
   });
-  it('in a terminal: anything but "1" stops (Enter alone, "2", "y", "yes")', async () => {
-    for (const answer of ['', '2', 'y', 'yes', '11']) {
-      const g = gate({ answer });
-      expect(await confirmKeyUse(onEnvKey, g.io)).toBe(false);
-      expect(g.lines.at(-1)).toBe(`Stopped. Nothing was run, so nothing was billed. To use your plan, ${signIn}.`);
+  it('Enter alone signs in, never the key: it goes on with what the CLI says afterwards', async () => {
+    for (const answer of ['', '1']) {
+      const g = gate({ answers: [answer], after: [plan] });
+      expect(await settleAgent(onEnvKey, g.io)).toBe(plan);
+      expect(g.signedIn).toEqual(['claude']);
+      expect(g.lines.at(-1)).toBe('Signed in to Claude Code.');
     }
   });
-  it('no terminal to ask in: it does not run, is not asked, and says both ways on', async () => {
-    const g = gate({ isTTY: false, other: 'Or use Codex.' });
-    expect(await confirmKeyUse(onEnvKey, g.io)).toBe(false);
+  it('a sign-in that did not finish is said, and the same choices are asked again', async () => {
+    const g = gate({ answers: ['1', '3'], after: [onEnvKey] });
+    expect(await settleAgent(onEnvKey, g.io)).toBeNull();
+    expect(g.lines).toContain('The sign-in did not finish.');
+    expect(g.asked).toHaveLength(2);
+  });
+  it('the other agent, when it is chosen', async () => {
+    const g = gate({ answers: ['2'], other: codexPlan });
+    expect(await settleAgent(onEnvKey, g.io)).toBe(codexPlan);
+    expect(g.signedIn).toEqual([]);
+  });
+  it('with no other agent ready there is no such row, and the numbers close up', async () => {
+    const g = gate({ answers: ['2'] });
+    expect(await settleAgent(onEnvKey, g.io)).toBe(onEnvKey);
+    expect(g.lines.join('\n')).not.toContain('Codex');
+  });
+  it('Stop, and anything that is not one of the numbers, stops', async () => {
+    for (const answer of ['4', '0', '5', '11', 'y', 'yes', '1.', '-1']) {
+      const g = gate({ answers: [answer], other: codexPlan });
+      expect(await settleAgent(onEnvKey, g.io)).toBeNull();
+      expect(g.signedIn).toEqual([]);
+      expect(g.lines.at(-1)).toBe('Stopped. Nothing was run, so nothing was billed. Choose the agent and model with `clawdcursor doctor`.');
+    }
+  });
+  it('signed out with no key: the same question without the key', async () => {
+    const g = gate({ answers: ['1'], other: codexPlan, after: [cli('claude', { detail: 'claude.ai' })] });
+    expect(await settleAgent(cli('claude', { signedIn: false, fix: 'x' }), g.io)).toMatchObject({ id: 'claude', signedIn: true });
+    expect(g.lines.slice(0, 4)).toEqual(['Claude Code is not signed in.', '  1. Sign in to Claude Code now, to use your plan (opens your browser).', '  2. Use Codex instead: it is signed in.', '  3. Stop.']);
+  });
+  it('no terminal to ask in: it does not run, is not asked, and says every way on', async () => {
+    const g = gate({ isTTY: false, other: codexPlan });
+    expect(await settleAgent(onEnvKey, g.io)).toBeNull();
     expect(g.asked).toEqual([]);
-    expect(g.lines).toEqual([`Claude Code is not signed in to a plan. It would run on ANTHROPIC_API_KEY from the environment. Nothing was run, so nothing was billed. To use your plan, ${signIn}. To run on the key, set ${ALLOW_KEY_ENV}=1. Or use Codex.`]);
+    expect(g.signedIn).toEqual([]);
+    expect(g.lines).toEqual([`Claude Code is not signed in to a plan. It would run on ANTHROPIC_API_KEY from the environment. Nothing was run, so nothing was billed. To use your plan, run \`claude auth login\`. To run on the key, set ${ALLOW_KEY_ENV}=1. Or use Codex, which is signed in: \`clawdcursor realtime --agent codex\`.`]);
   });
   it(`${ALLOW_KEY_ENV}=1: runs with one line and no question, with or without a terminal; any other value does not count`, async () => {
     for (const isTTY of [true, false]) {
       const g = gate({ isTTY, env: { [ALLOW_KEY_ENV]: '1' } });
-      expect(await confirmKeyUse(onEnvKey, g.io)).toBe(true);
+      expect(await settleAgent(onEnvKey, g.io)).toBe(onEnvKey);
       expect(g.asked).toEqual([]);
       expect(g.lines).toEqual([`Claude Code runs on ANTHROPIC_API_KEY from the environment (${ALLOW_KEY_ENV} is set): requests are billed to that key's account.`]);
     }
-    expect(await confirmKeyUse(onEnvKey, gate({ isTTY: false, env: { [ALLOW_KEY_ENV]: 'true' } }).io)).toBe(false);
+    expect(await settleAgent(onEnvKey, gate({ isTTY: false, env: { [ALLOW_KEY_ENV]: 'true' } }).io)).toBeNull();
   });
-  it('Codex signed in with an API key is the same question, with its own sign-in step', async () => {
-    const g = gate({ answer: '2' });
-    expect(await confirmKeyUse(cli('codex', { detail: 'Logged in using an API key', keyLogin: true }), g.io)).toBe(false);
-    expect(g.lines[0]).toBe('Codex is not signed in to a plan. It would run on the API key it is signed in with.');
-    expect(g.lines[2]).toBe('  2. Stop. To use your plan, run `codex login` and sign in with your plan.');
+  it('Codex signed in with an API key is the same question', async () => {
+    const g = gate({ answers: ['3'] });
+    expect(await settleAgent(cli('codex', { detail: 'Logged in using an API key', keyLogin: true }), g.io)).toBeNull();
+    expect(g.lines.slice(0, 2)).toEqual(['Codex is not signed in to a plan. It would run on the API key it is signed in with.', '  1. Sign in to Codex now, to use your plan (opens your browser).']);
+  });
+  it('the sign-in is the CLI\'s own command, without the keys in the environment', () => {
+    expect(signInCommand(cli('claude'))).toMatchObject({ args: ['auth', 'login'] });
+    expect(signInCommand(cli('claude')).unsetEnv).toEqual(expect.arrayContaining(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']));
+    expect(signInCommand(cli('codex'))).toEqual({ args: ['login'], unsetEnv: ['CODEX_API_KEY'] });
+  });
+  it('Codex\'s models: the listed ones in its order, at most eight; hidden ones, odd names and other output are left out', () => {
+    const m = (slug: string, priority: number, visibility = 'list', more = {}) => ({ slug, display_name: slug.toUpperCase(), visibility, priority, ...more });
+    expect(parseCodexModels(JSON.stringify({ models: [m('b', 2), m('hidden', 0, 'hide'), m('a', 1, 'list', { description: 'Best.' }), m('--flag', 3), m('Has Space', 4)] })))
+      .toEqual([{ alias: 'a', label: 'A', hint: 'Best.' }, { alias: 'b', label: 'B' }]);
+    expect(parseCodexModels(JSON.stringify({ models: Array.from({ length: 12 }, (_, i) => m(`m${i}`, i)) }))).toHaveLength(8);
+    for (const bad of ['', 'error: unknown command', '{}', '[]', 'null']) expect(parseCodexModels(bad)).toEqual([]);
   });
 
   it('Claude Code signed in with an API key and no key in the environment is on a key too', () => {
@@ -293,14 +343,14 @@ describe('an agent on an API key is asked about before anything runs', () => {
       expect(lines[0]).toMatch(/^Claude Code is not signed in to a plan\. It would run on ANTHROPIC_API_KEY from the environment\. Nothing was run/);
       expect(files).toEqual([]);
     });
-    it('in a terminal, "2" stops it the same way; Codex on an API key too', async () => {
-      expect((await run({ isTTY: true, ask: async () => '2' })).r).toMatchObject({ exitCode: 1, runId: null });
+    it('in a terminal, "3" stops it the same way; Codex on an API key too', async () => {
+      expect((await run({ isTTY: true, ask: async () => '3' })).r).toMatchObject({ exitCode: 1, runId: null });
       const codex = await run({ isTTY: false }, cli('codex', { keyLogin: true }));
       expect(codex.r).toMatchObject({ exitCode: 1, runId: null });
       expect(codex.files).toEqual([]);
     });
-    it('in a terminal, "1" goes on to the run (here the binary does not exist, so the run itself fails)', async () => {
-      const { r, lines } = await run({ isTTY: true, ask: async () => '1' });
+    it('in a terminal, "2" uses the key and goes on to the run (here the binary does not exist, so the run itself fails)', async () => {
+      const { r, lines } = await run({ isTTY: true, ask: async () => '2' });
       expect(lines.some(l => l.startsWith('Using the key'))).toBe(true);
       expect(r.runId).not.toBeNull();
     });

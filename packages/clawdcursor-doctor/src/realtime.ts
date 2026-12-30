@@ -1,12 +1,27 @@
 /**
- * The realtime step of `clawdcursor doctor --setup`: which agent and model `clawdcursor realtime` uses. Saved in
- * <data dir>/realtime.json; `clawdcursor realtime --agent/--model` override it for one run.
+ * The realtime step of `clawdcursor doctor` (and of `doctor --setup`): connects the agent `clawdcursor realtime` uses (signs
+ * the person in to it when needed) and picks its model. Saved in <data dir>/realtime.json; `clawdcursor realtime
+ * --agent/--model` override it for one run.
  */
 import * as fs from 'fs';
 import * as path from 'path';
 
+/** What the add-on found out about Claude Code or Codex (clawdcursor-agent's detect.ts). */
+export interface CliStatus { id: 'claude' | 'codex'; exe: string | null; version: string | null; signedIn: boolean | null; detail: string | null; fix: string | null }
+interface ModelChoice { alias: string; label: string; hint?: string }
+
 /** The parts of clawdcursor-agent this step uses. */
 export interface RealtimeApi {
+  detectClaude(): Promise<CliStatus>;
+  detectCodex(): Promise<CliStatus>;
+  /** It runs on the person's plan as it is. */
+  onPlan(c: CliStatus): boolean;
+  /** The API key it would run on in place of a plan, in words; null when none. */
+  keyUse(c: CliStatus): string | null;
+  /** The CLI's own sign-in, in this terminal and the person's browser; what the CLI says afterwards. */
+  signIn(c: CliStatus): Promise<CliStatus>;
+  /** The models Codex offers; [] when it cannot say. */
+  codexModels(c: CliStatus): Promise<ModelChoice[]>;
   readRealtimeConfig(dataDir: string): { agent?: 'claude' | 'codex'; model?: string; hotkey?: string };
   realtimeConfigPath(dataDir: string): string;
   modelLabel(model: string): string;
@@ -43,30 +58,69 @@ function rawConfig(file: string, fallback: object): Record<string, unknown> {
   return { ...fallback };
 }
 
+/** One agent, as the person reads it: is it here, and is it signed in? */
+function describeAgent(api: RealtimeApi, c: CliStatus): string {
+  if (!c.exe) return 'not installed';
+  if (c.signedIn === false) return 'not signed in';
+  const key = api.keyUse(c);
+  if (key) return `not signed in to a plan (it would run on ${key}, billed per request)`;
+  return c.signedIn ? `ready, signed in${c.detail ? ` (${c.detail})` : ''}` : 'installed (it did not say whether it is signed in)';
+}
+
+/** A name to hand to the CLI's --model: a word, never a flag. */
+const MODEL_NAME = /^[A-Za-z0-9][\w.:/[\]-]{0,99}$/;
+
+/** The model question: a number from the list, a name typed as it is, or Enter for the one in use. Undefined: the agent's own default. */
+async function askModel(name: string, models: ModelChoice[], current: string | undefined, io: RealtimeIo): Promise<string | undefined> {
+  const width = Math.max(...models.map(m => m.label.length), 0);
+  io.out('  Model:');
+  io.out(`    1) ${name}'s own default`);
+  models.forEach((m, i) => io.out(`    ${i + 2}) ${m.hint ? `${m.label.padEnd(width)}  ${m.hint}` : m.label}`));
+  const at = models.findIndex(m => m.alias === current);
+  const keep = current === undefined ? '1' : at >= 0 ? String(at + 2) : current;
+  const answer = (await io.ask(`  Type a number, or the name of any other model it has [${keep}]: `)) || keep;
+  if (/^\d+$/.test(answer)) return models[Number(answer) - 2]?.alias;
+  const listed = models.find(m => [m.alias, m.label].some(n => n.toLowerCase() === answer.toLowerCase()));
+  if (listed) return listed.alias;
+  if (MODEL_NAME.test(answer) && !/^(y|yes|n|no)$/i.test(answer)) return answer;
+  io.out(`  That is not a model name: using ${name}'s own default.`);
+  return undefined;
+}
+
 export async function realtimeStep(api: RealtimeApi, dataDir: string, io: RealtimeIo): Promise<void> {
   io.out('');
-  io.out(`Realtime (clawdcursor realtime): ${describeRealtime(api, dataDir)}`);
+  io.out(`🎙️  Realtime (clawdcursor realtime): ${describeRealtime(api, dataDir)}`);
   const wake = describeWake(api, dataDir);
   if (wake) io.out(`  Wake word ("hey realtime"): ${wake}`);
-  if (!io.isTTY) { io.out('  Change it in a terminal with `clawdcursor doctor --setup`.'); return; }
-  if (!/^y(es)?$/i.test(await io.ask('Change it? [y/N] '))) return;
+  if (!io.isTTY) { io.out('  Change it in a terminal with `clawdcursor doctor`.'); return; }
 
+  const [claude, codex] = await Promise.all([api.detectClaude(), api.detectCodex()]);
+  io.out(`  1) ${AGENTS.claude}: ${describeAgent(api, claude)}`);
+  io.out(`  2) ${AGENTS.codex}: ${describeAgent(api, codex)}`);
   const cur = api.readRealtimeConfig(dataDir);
-  const defAgent = cur.agent === 'codex' ? 2 : 1;
-  const a = Number((await io.ask(`  Agent: 1) ${AGENTS.claude}  2) ${AGENTS.codex} [${defAgent}]: `)) || defAgent);
+  // With nothing chosen, realtime takes Claude Code when it can run, else Codex: the same one is the default here.
+  const inUse = cur.agent ?? (api.onPlan(claude) || !api.onPlan(codex) ? 'claude' : 'codex');
+  const ready = api.onPlan(inUse === 'claude' ? claude : codex);
+  const go = await io.ask(ready ? 'Change the agent or model? [y/N] ' : `${AGENTS[inUse]} is not ready for realtime. Set it up now? [Y/n] `);
+  if (ready ? !/^y(es)?$/i.test(go) : /^no?$/i.test(go)) return;
+
+  const defAgent = inUse === 'codex' ? 2 : 1;
+  const a = Number((await io.ask(`  Agent, 1 or 2 [${defAgent}]: `)) || defAgent);
   const agent: 'claude' | 'codex' = a === 2 ? 'codex' : 'claude';
+  let cli = agent === 'claude' ? claude : codex;
+  if (!cli.exe) { io.out(`  ${cli.fix ?? `${AGENTS[agent]} is not installed.`} Then run \`clawdcursor doctor\` again. Nothing was changed.`); return; }
+  if (!api.onPlan(cli) && !/^no?$/i.test(await io.ask(`  Sign in to ${AGENTS[agent]} now? It opens your browser. [Y/n] `))) {
+    cli = await api.signIn(cli);
+    io.out(api.onPlan(cli) ? `  Signed in to ${AGENTS[agent]}.` : `  The sign-in did not finish. Your choice is still saved: realtime asks again when it starts.`);
+  }
   // Everything else in the file (wake, mic, speech, speechAuto, any key a newer build adds) is the pill menu's: keep it.
   const next: Record<string, unknown> = { ...rawConfig(api.realtimeConfigPath(dataDir), cur), agent };
   delete next.model;
-  if (agent === 'claude') {
-    const models = api.CLAUDE_MODELS;
-    const keep = cur.agent === 'claude' && cur.model ? models.findIndex(m => m.alias === cur.model) + 2 : 1;
-    io.out('  Model: 1) Claude Code\'s own default' + models.map((m, i) => `  ${i + 2}) ${m.label}`).join(''));
-    const n = Number((await io.ask(`  Model [${keep > 1 ? keep : 1}]: `)) || (keep > 1 ? keep : 1));
-    if (n >= 2 && n <= models.length + 1) next.model = models[n - 2].alias;
-  }
+  const models = agent === 'claude' ? api.CLAUDE_MODELS : await api.codexModels(cli);
+  const model = await askModel(AGENTS[agent], models, cur.agent === agent ? cur.model : undefined, io);
+  if (model) next.model = model;
   const file = api.realtimeConfigPath(dataDir);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`);
-  io.out(`  Saved: ${describeRealtime(api, dataDir)}.`);
+  io.out(`  Saved: ${describeRealtime(api, dataDir)}. Realtime uses it from its next start; while it runs, right-click the pill to change it.`);
 }

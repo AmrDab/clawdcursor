@@ -1,8 +1,8 @@
-/** Is Claude Code / Codex installed here, and signed in? Asked of the CLIs themselves; nothing is changed. */
-import { execFile } from 'child_process';
+/** Is Claude Code / Codex installed here, and signed in? Asked of the CLIs themselves; nothing is changed unless the person signs in (signIn). */
+import { execFile, spawn } from 'child_process';
 import * as os from 'os';
 import * as readline from 'readline';
-import { codexAppBinary, findShim, hostSessionEnv, which } from './hosts';
+import { codexAppBinary, findShim, hostSessionEnv, killTree, start, which } from './hosts';
 
 export interface CliStatus {
   id: 'claude' | 'codex';
@@ -33,14 +33,14 @@ export const CLAUDE_KEY_ENV = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
 export const CODEX_KEY_ENV = ['CODEX_API_KEY'];
 
 /** Run a program by argument array (no shell) and return what it printed; null when it is missing or timed out. */
-export function capture(cmd: string, args: string[], o: { unsetEnv?: string[]; timeoutMs?: number } = {}): Promise<{ code: number; out: string } | null> {
+export function capture(cmd: string, args: string[], o: { unsetEnv?: string[]; timeoutMs?: number } = {}): Promise<{ code: number; out: string; stdout: string } | null> {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const k of o.unsetEnv ?? []) delete env[k];
   return new Promise(resolve => {
-    execFile(cmd, args, { env, timeout: o.timeoutMs ?? 20_000, windowsHide: true, cwd: os.tmpdir(), shell: false }, (err, stdout, stderr) => {
+    execFile(cmd, args, { env, timeout: o.timeoutMs ?? 20_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true, cwd: os.tmpdir(), shell: false }, (err, stdout, stderr) => {
       const e = err as (NodeJS.ErrnoException & { code?: unknown; killed?: boolean }) | null;
       if (e && (typeof e.code === 'string' || e.killed)) return resolve(null);   // not found, or timed out
-      resolve({ code: e ? Number(e.code ?? 1) : 0, out: `${stdout ?? ''}${stderr ?? ''}` });
+      resolve({ code: e ? Number(e.code ?? 1) : 0, out: `${stdout ?? ''}${stderr ?? ''}`, stdout: `${stdout ?? ''}` });
     });
   });
 }
@@ -70,12 +70,12 @@ export function claudeAuthOf(keys: string[], withEnv: ReturnType<typeof parseCla
   return { signedIn: withEnv.signedIn, detail: withEnv.detail, keyEnv: keys };
 }
 
-const nameOf = (c: CliStatus) => (c.id === 'claude' ? 'Claude Code' : 'Codex');
+export const agentName = (c: { id: 'claude' | 'codex' }): string => (c.id === 'claude' ? 'Claude Code' : 'Codex');
 
 /** One line for the start of realtime: the sign-in the agent runs on. Null when that is not known, or when it is a key (keyUse: that is asked, not said). */
 export function claudeAuthLine(c: CliStatus): string | null {
   if (c.signedIn !== true || keyUse(c)) return null;
-  if (c.dropEnv?.length) return `${nameOf(c)} runs on your sign-in${c.id === 'claude' && c.detail ? ` (${c.detail})` : ''}: ${c.dropEnv.join(' and ')} in the environment ${c.dropEnv.length > 1 ? 'are' : 'is'} not passed to it.`;
+  if (c.dropEnv?.length) return `${agentName(c)} runs on your sign-in${c.id === 'claude' && c.detail ? ` (${c.detail})` : ''}: ${c.dropEnv.join(' and ')} in the environment ${c.dropEnv.length > 1 ? 'are' : 'is'} not passed to it.`;
   return c.id === 'claude' && c.detail ? `Claude Code runs on your sign-in (${c.detail}).` : null;
 }
 
@@ -89,40 +89,107 @@ export function keyUse(c: CliStatus): string | null {
 export const ALLOW_KEY_ENV = 'CLAWDCURSOR_ALLOW_API_KEY';
 export const keyAllowed = (env: NodeJS.ProcessEnv = process.env): boolean => env[ALLOW_KEY_ENV] === '1';
 
-export interface KeyGateIo { isTTY: boolean; ask(question: string): Promise<string>; out(line: string): void; env?: NodeJS.ProcessEnv;
-  /** Another way to go on without the key ("Or use Codex, which is signed in: ..."). */ other?: string }
+/** It can run on the person's plan as it is: installed, not signed out, not on an API key. */
+export const onPlan = (c: CliStatus): boolean => !!c.exe && c.signedIn !== false && !keyUse(c);
+
+export interface AgentGateIo { isTTY: boolean; ask(question: string): Promise<string>; out(line: string): void; env?: NodeJS.ProcessEnv;
+  /** The other agent, when it is ready (onPlan): offered in place of this one. */ other?: CliStatus;
+  /** The command that runs on the other one, for when there is no terminal to ask in. */ otherCommand?: string;
+  /** Test hook: the sign-in (signIn). */ signIn?(c: CliStatus): Promise<CliStatus> }
 
 export function askLine(question: string): Promise<string> {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   return new Promise(resolve => rl.question(question, a => { rl.close(); resolve(a); }));
 }
 
+/** The CLI's own sign-in command. The keys in the environment are left out: they are not what the person signs in with. */
+export function signInCommand(c: CliStatus): { args: string[]; unsetEnv: string[] } {
+  return c.id === 'claude' ? { args: ['auth', 'login'], unsetEnv: [...hostSessionEnv(), ...CLAUDE_KEY_ENV] } : { args: ['login'], unsetEnv: CODEX_KEY_ENV };
+}
+
 /**
- * Before any request: an agent that would run on an API key (keyUse) is billed per request, so the person is asked first.
- * In a terminal: two choices, and anything but "1" stops. With no terminal to ask in: nothing runs, unless ALLOW_KEY_ENV is
- * set. True: go on (also when it is not on a key at all). False: stop; what to do next has been said.
+ * Sign in with the CLI's own command, in this terminal: it opens the browser and the person signs in there. clawdcursor
+ * reads nothing of it; the CLI is asked again afterwards. With a `signal` (the pill's menu) it runs without the terminal,
+ * which realtime is using, and an abort ends it.
  */
-export async function confirmKeyUse(c: CliStatus, io: KeyGateIo): Promise<boolean> {
-  const key = keyUse(c);
-  if (!key) return true;
-  const name = nameOf(c);
-  const signIn = c.id === 'claude' ? 'run `claude` once and sign in' : 'run `codex login` and sign in with your plan';
+export async function signIn(c: CliStatus, signal?: AbortSignal): Promise<CliStatus> {
+  const { args, unsetEnv } = signInCommand(c);
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const k of unsetEnv) delete env[k];
+  await new Promise<void>(resolve => {
+    if (signal?.aborted) { resolve(); return; }
+    const child = signal ? start(c.exe!, args, { env, stdio: 'ignore', cwd: os.tmpdir() }) : spawn(c.exe!, args, { env, stdio: 'inherit', cwd: os.tmpdir(), shell: false });
+    const stop = () => killTree(child.pid);
+    signal?.addEventListener('abort', stop, { once: true });
+    const done = () => { signal?.removeEventListener('abort', stop); resolve(); };
+    child.once('error', done);
+    child.once('close', done);
+  });
+  return c.id === 'claude' ? detectClaude() : detectCodex();
+}
+
+/**
+ * The agent to run on, settled before any request. Ready (onPlan): itself, with no question. Signed out, or on an API key that
+ * is billed per request: the person is asked in the terminal (sign in now, use the other agent, use the key, stop), and
+ * anything but one of the numbers stops. With no terminal to ask in nothing runs, unless ALLOW_KEY_ENV is set. Null: stop;
+ * what to do next has been said.
+ */
+export async function settleAgent(c: CliStatus, io: AgentGateIo): Promise<CliStatus | null> {
+  if (onPlan(c)) return c;
+  const name = agentName(c);
+  const key = c.signedIn === false ? null : keyUse(c);
+  const how = c.id === 'claude' ? 'run `claude auth login`' : 'run `codex login` and sign in with your plan';
   const billed = "requests are billed to that key's account";
-  if (keyAllowed(io.env)) { io.out(`${name} runs on ${key} (${ALLOW_KEY_ENV} is set): ${billed}.`); return true; }
-  const what = `${name} is not signed in to a plan. It would run on ${key}.`;
+  if (key && keyAllowed(io.env)) { io.out(`${name} runs on ${key} (${ALLOW_KEY_ENV} is set): ${billed}.`); return c; }
+  const what = key ? `${name} is not signed in to a plan. It would run on ${key}.` : `${name} is not signed in.`;
   if (!io.isTTY) {
-    io.out(`${what} Nothing was run, so nothing was billed. To use your plan, ${signIn}. To run on the key, set ${ALLOW_KEY_ENV}=1.${io.other ? ` ${io.other}` : ''}`);
-    return false;
+    io.out(`${what} Nothing was run${key ? ', so nothing was billed' : ''}. To use your plan, ${how}.${key ? ` To run on the key, set ${ALLOW_KEY_ENV}=1.` : ''}`
+      + (io.other && io.otherCommand ? ` Or use ${agentName(io.other)}, which is signed in: \`${io.otherCommand}\`.` : ''));
+    return null;
   }
   io.out(what);
-  io.out(`  1. Use the key: ${billed}.`);
-  io.out(`  2. Stop. To use your plan, ${signIn}.`);
-  if ((await io.ask('Type 1 or 2, then Enter [2]: ')).trim() === '1') {
-    io.out(`Using the key: ${billed}. Set ${ALLOW_KEY_ENV}=1 to skip this question.`);
-    return true;
+  const ways: { text: string; does: 'sign in' | 'other' | 'key' | 'stop' }[] = [
+    { text: `Sign in to ${name} now, to use your plan (opens your browser).`, does: 'sign in' },
+    ...(io.other ? [{ text: `Use ${agentName(io.other)} instead: it is signed in.`, does: 'other' as const }] : []),
+    ...(key ? [{ text: `Use the key: ${billed}.`, does: 'key' as const }] : []),
+    { text: 'Stop.', does: 'stop' },
+  ];
+  ways.forEach((w, i) => io.out(`  ${i + 1}. ${w.text}`));
+  const answer = (await io.ask(`Type a number from 1 to ${ways.length}, then Enter [1]: `)).trim() || '1';
+  const way = /^\d+$/.test(answer) ? ways[Number(answer) - 1]?.does : undefined;
+  if (way === 'other') return io.other!;
+  if (way === 'key') { io.out(`Using the key: ${billed}. Set ${ALLOW_KEY_ENV}=1 to skip this question.`); return c; }
+  if (way === 'sign in') {
+    const now = await (io.signIn ?? signIn)(c);
+    if (onPlan(now)) { io.out(`Signed in to ${name}.`); return now; }
+    io.out('The sign-in did not finish.');
+    return settleAgent({ ...now, exe: now.exe ?? c.exe }, io);
   }
-  io.out(`Stopped. Nothing was run, so nothing was billed. To use your plan, ${signIn}.${io.other ? ` ${io.other}` : ''}`);
-  return false;
+  io.out(`Stopped. Nothing was run${key ? ', so nothing was billed' : ''}. Choose the agent and model with \`clawdcursor doctor\`.`);
+  return null;
+}
+
+/** A model to choose from: what the CLI's --model takes, how it is named to the person, and a word on it. */
+export interface ModelChoice { alias: string; label: string; hint?: string }
+
+/** The models in `codex debug models`, in Codex's own order (most capable first); the ones it hides are left out. [] when it is not that. */
+export function parseCodexModels(json: string): ModelChoice[] {
+  try {
+    const { models } = JSON.parse(json) as { models?: { slug?: unknown; display_name?: unknown; description?: unknown; visibility?: unknown; priority?: unknown }[] };
+    return (models ?? [])
+      .filter(m => m.visibility === 'list' && typeof m.slug === 'string' && /^[a-z0-9][a-z0-9._-]{0,60}$/.test(m.slug))
+      .sort((a, b) => Number(a.priority ?? 99) - Number(b.priority ?? 99))
+      .slice(0, 8)   // the rest are older generations; any name can still be typed in doctor
+      .map(m => ({ alias: m.slug as string, label: typeof m.display_name === 'string' && m.display_name ? m.display_name : m.slug as string,
+        ...(typeof m.description === 'string' && m.description ? { hint: m.description } : {}) }));
+  } catch { return []; }
+}
+
+/** What Codex offers this person now (it refreshes its list, which takes some seconds), else the list built into it. */
+export async function codexModels(c: CliStatus): Promise<ModelChoice[]> {
+  if (!c.exe) return [];
+  const now = parseCodexModels((await capture(c.exe, ['debug', 'models']))?.stdout ?? '');
+  return now.length ? now : parseCodexModels((await capture(c.exe, ['debug', 'models', '--bundled']))?.stdout ?? '');
 }
 
 export async function detectClaude(): Promise<CliStatus> {

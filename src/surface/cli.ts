@@ -110,7 +110,7 @@ program
   .addHelpText('before', [
     'Start here:',
     '  clawdcursor                 talk to your computer: hold a key, speak, release (realtime)',
-    '  clawdcursor doctor          check and set up (also: the realtime agent and model)',
+    '  clawdcursor doctor          check, connect the realtime agent (sign in) and change its model',
     '  clawdcursor hotkey          choose the keys you hold to talk',
     '  clawdcursor agent           run, with a live log of every action',
     '  clawdcursor task "<task>"   test an agent',
@@ -186,7 +186,7 @@ program
 
 program
   .command('doctor')
-  .description('🩺 Diagnose setup: version, consent, screen capture, accessibility, permissions. Driving clawdcursor over MCP needs no doctor: consent + (macOS) `grant` is the whole setup.')
+  .description('🩺 Diagnose setup (version, consent, screen capture, accessibility, permissions), then connect the realtime agent and choose its model. Driving clawdcursor over MCP needs no doctor: consent + (macOS) `grant` is the whole setup.')
   .option('--setup', 'Go straight to setting up the test agent behind `clawdcursor task` (an add-on: downloaded after asking)')
   .action(async (opts: { setup?: boolean }) => {
     if (!opts.setup) {
@@ -219,7 +219,7 @@ program
   .command('realtime')
   .description('🎙️  Realtime mode, push-to-talk: hold a hotkey, speak, release. Transcribed offline on this computer (no cloud, no key) and handed to your Claude Code or Codex, which does it with clawdcursor; the on-screen pill shows the work. Add-on: installed on first use in a terminal, with its speech model (a download of about 488 MB)')
   .option('--agent <agent>', 'claude | codex (default: Claude Code when installed, else Codex)')
-  .option('--model <model>', 'Model for this run (Claude: sonnet, opus, haiku or a full name; Codex: its model name). The saved choice is set in `clawdcursor doctor --setup`')
+  .option('--model <model>', 'Model for this run (Claude: sonnet, opus, haiku or a full name; Codex: its model name). The saved choice is set in `clawdcursor doctor`')
   .option('--hotkey <keys>', 'Hold-to-talk keys, modifiers held together or with a key, e.g. Ctrl+Win (default; macOS: Ctrl+Cmd, Linux: Ctrl+Super), Ctrl+Alt+Space or Ctrl+Shift+F9')
   .option('--save-audio <dir>', 'Debugging only: also write each recording to this folder as a WAV (by default no audio is saved)')
   .option('--no-instant', 'Send every request to the agent: no instant commands (open, close, scroll, back, type ... run directly with no model)')

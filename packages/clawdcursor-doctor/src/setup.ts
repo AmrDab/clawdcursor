@@ -8,16 +8,13 @@
 import * as path from 'path';
 import { ask, askSecret, yesNo } from './prompt';
 import { writePrivateJson } from './store';
-import { realtimeStep, type RealtimeApi } from './realtime';
+import { realtimeStep, type CliStatus, type RealtimeApi } from './realtime';
 
 /** The parts of clawdcursor-agent (same version) that setup uses. Core loads it and passes it in. */
-export interface CliStatus { id: 'claude' | 'codex'; exe: string | null; version: string | null; signedIn: boolean | null; detail: string | null; fix: string | null }
 type Runner = 'claude' | 'codex' | 'anthropic' | 'openai-compatible';
 interface ApiKeySource { apiKey?: string; apiKeyEnv?: string }
 export interface AgentConfig { runner?: Runner; model?: string; anthropic?: ApiKeySource & { model?: string }; openaiCompatible?: ApiKeySource & { baseUrl?: string; model?: string } }
 export interface AgentApi extends RealtimeApi {
-  detectClaude(): Promise<CliStatus>;
-  detectCodex(): Promise<CliStatus>;
   readConfig(dataDir: string): AgentConfig;
   configPath(dataDir: string): string;
   ANTHROPIC_DEFAULT_MODEL: string;

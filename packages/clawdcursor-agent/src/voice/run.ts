@@ -5,7 +5,7 @@
  */
 import * as path from 'path';
 import * as readline from 'readline';
-import { askLine, claudeAuthLine, confirmKeyUse, detectClaude, detectCodex, keyAllowed, keyUse, type CliStatus } from '../detect';
+import { agentName, askLine, claudeAuthLine, codexModels, detectClaude, detectCodex, keyAllowed, keyUse, onPlan, settleAgent, signIn, type CliStatus, type ModelChoice } from '../detect';
 import { mcpEntry } from '../runners';
 import type { CoreContext } from '../task';
 import { createAgent, pickAgent, type VoiceAgent } from './agent';
@@ -74,8 +74,11 @@ export interface VoiceDeps {
   watchFeed?(file: string, onLine: (line: string) => void): () => void;
   /** Lines typed in realtime's terminal (readTyped). */
   typedInput?(onLine: (line: string) => void): (() => void) | null;
-  /** Test hooks: the answer to the question before running on an API key (detect.ts confirmKeyUse), and the environment it reads. */
+  /** The models Codex offers (detect.ts), for the pill's menu. */
+  codexModels(c: CliStatus): Promise<ModelChoice[]>;
+  /** Test hooks: the answer to the question when the agent is not ready (detect.ts settleAgent), the sign-in it starts, and the environment it reads. */
   askLine?(question: string): Promise<string>;
+  signIn?(c: CliStatus, signal?: AbortSignal): Promise<CliStatus>;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -99,6 +102,7 @@ export function realtimeEntry(ctx: CoreContext, runId: string, rtToken?: string)
 
 const REAL: Omit<VoiceDeps, 'setup'> = {
   detect: { claude: detectClaude, codex: detectCodex },
+  codexModels,
   load(dataDir, hotkey, models, ctx) {
     const req = depsRequire(dataDir);
     return { hook: createHook(req, hotkey, process.platform, { watcher: ctx?.macKeyWatcher }), newMic: createMicFactory(req), mics: createMicList(req), recognizer: createRecognizer(req, models), loadRecognizer: p => createRecognizer(req, p) };
@@ -158,13 +162,22 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   if (unsupported) return fail(unsupported);
 
   const [claude, codex] = await Promise.all([d.detect.claude(), d.detect.codex()]);
-  const picked = pickAgent(opts.agent ?? saved.agent, claude, codex);
-  if ('error' in picked) return fail(picked.error);
+  const want = opts.agent ?? saved.agent;
+  const found = pickAgent(want, claude, codex);
+  // Installed but signed out is not the end in a terminal: the person can sign in from here.
+  const signedOut = 'error' in found && setup.isTTY ? [claude, codex].find(c => c.exe && c.signedIn === false && (want === undefined || want === c.id)) : undefined;
+  if ('error' in found && !signedOut) return fail(found.error);
   // An agent on an API key, not a plan, is billed per request: asked before anything runs, never billed unnoticed.
-  const usable = (c: CliStatus) => !!c.exe && c.signedIn !== false && !keyUse(c);
-  const otherCli = picked.agent === 'claude' ? codex : claude;
-  const other = usable(otherCli) ? `Or use ${otherCli.id === 'codex' ? 'Codex' : 'Claude Code'}, which is signed in: \`clawdcursor realtime --agent ${otherCli.id}\`.` : undefined;
-  if (!(await confirmKeyUse(picked.cli, { isTTY: setup.isTTY, ask: d.askLine ?? askLine, out, env: d.env, other }))) return { exitCode: 1 };
+  const first = 'error' in found ? signedOut! : found.cli;
+  const otherCli = first.id === 'claude' ? codex : claude;
+  const cli = await settleAgent(first, { isTTY: setup.isTTY, ask: d.askLine ?? askLine, out, env: d.env, signIn: d.signIn,
+    ...(onPlan(otherCli) ? { other: otherCli, otherCommand: `clawdcursor realtime --agent ${otherCli.id}` } : {}) });
+  if (!cli) return { exitCode: 1 };
+  const picked = { agent: cli.id, cli: cli as CliStatus & { exe: string } };
+  if (cli.id !== first.id && !opts.agent) {   // the other one was chosen: kept, so the question is not asked at every start
+    saved.agent = cli.id; delete saved.model;
+    try { writeRealtimeConfig(ctx.dataDir, saved); out(`Realtime uses ${agentName(cli)} from now on.`); } catch (e) { out(`Could not save the choice: ${(e as Error).message}`); }
+  }
   /** The agents the person agreed to run on a key: the pill menu offers no other one that is on a key (there is no terminal question there). */
   const keyOk = new Set<string>(keyUse(picked.cli) ? [picked.agent] : []);
   const mayRun = (c: CliStatus) => !keyUse(c) || keyOk.has(c.id) || keyAllowed(d.env);
@@ -366,15 +379,32 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
   });
   wakeCheck?.catch(() => undefined);
   // The pill's right-click menu: what it may change, and what it reads (menu.ts). The CLIs are asked again, in the background, now and then.
-  let statuses = { claude, codex };
+  let statuses = { claude, codex, [cli.id]: cli };
   const availOf = (c: CliStatus): AgentAvail => (!c.exe ? 'missing' : c.signedIn === false || !mayRun(c) ? 'signin' : 'ok');
   const wakeWanted = saved.wake !== false;
+  /** Codex's models for the menu, asked once it can be used: at the start, or after the person signs in to it. */
+  let codexAsked = false;
+  const listCodex = (): void => {
+    if (codexAsked || availOf(statuses.codex) !== 'ok') return;
+    codexAsked = true;
+    void d.codexModels(statuses.codex).then(list => { menu.codexModels!.list = list; menu.codexModels!.changed?.(); }, () => { codexAsked = false; });
+  };
   const menu: MenuDeps = {
-    agent: picked.agent, model, avail: { claude: availOf(claude), codex: availOf(codex) }, wake: wakeWanted, mic: saved.mic,
+    agent: picked.agent, model, avail: { claude: availOf(statuses.claude), codex: availOf(statuses.codex) }, wake: wakeWanted, mic: saved.mic,
+    codexModels: { list: [] },
     detect: async () => {
+      const before = statuses;
       const [c, x] = await Promise.all([d.detect.claude(), d.detect.codex()]);
-      statuses = { claude: c, codex: x };
-      return { claude: availOf(c), codex: availOf(x) };
+      if (statuses === before) statuses = { claude: c, codex: x };   // else a sign-in finished meanwhile, and knows better
+      listCodex();
+      return { claude: availOf(statuses.claude), codex: availOf(statuses.codex) };
+    },
+    async signIn(which, signal) {
+      const now = await (d.signIn ?? signIn)(statuses[which], signal);
+      statuses = { ...statuses, [which]: now };
+      if (availOf(now) === 'ok' && which === wanted.agent) current = { ...current, key: '' };   // its conversation is on the old sign-in: useWanted starts a fresh one
+      listCodex();
+      return availOf(now);
     },
     switchAgent(which, m) {
       const cli = statuses[which];
@@ -432,6 +462,8 @@ async function runVoiceLocked(opts: VoiceOptions, ctx: CoreContext, deps: Partia
 
   const label = describeHotkey(hotkey, setup.platform);
   out(`Ready (${picked.agent}${model ? `, ${modelLabel(model)}` : ''}${lazyAgent.followUps ? '' : ', one run per request'}): tap ${label} to talk hands-free, or hold it to talk and release to send${wakeCheck && wakeWanted ? ", or say 'hey realtime'" : ''}${stopTyping ? ', or type here' : ''}. "stop" cancels. Ctrl+C to quit.`);
+  out(`Change the agent or model: ${setup.platform === 'linux' ? '' : 'right-click the pill, or '}run \`clawdcursor doctor\`.`);
+  listCodex();
   const sess = session;
   // The pill's Stop only stops the work (realtime stays, dormant, control stays stopped until the next request); any other stop ends realtime.
   const cancelWatch = d.watchStop(ctx.dataDir, by => {

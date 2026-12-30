@@ -11,7 +11,7 @@ import * as path from 'path';
 import { SERVER_NAME, killTree, start, type CliCommand } from '../hosts';
 import { claudeMcpConfig, claudeTaskCommand, codexTaskCommand, mcpEntry, streamJsonUser, type McpEntry, type McpHttp } from '../runners';
 import { claudeEvents, codexEvents, type TraceEvent } from '../trace';
-import type { CliStatus } from '../detect';
+import { onPlan, type CliStatus } from '../detect';
 import type { AgentTrace } from './agent-trace';
 import { CallRecorder, notesBlock, type CallRec } from './learn';
 
@@ -348,13 +348,14 @@ export function createAgent(which: 'claude' | 'codex', o: AgentOptions): VoiceAg
   return which === 'claude' ? new ClaudeVoiceAgent(o) : new CodexVoiceAgent(o);
 }
 
-/** Prefer Claude Code when both are installed; `want` (--agent) overrides. A CLI that is installed but signed out is not usable. */
+/** Prefer Claude Code when both are ready; `want` (--agent) overrides. A CLI that is installed but signed out is not usable. */
 export function pickAgent(want: string | undefined, claude: CliStatus, codex: CliStatus): { agent: 'claude' | 'codex'; cli: CliStatus & { exe: string } } | { error: string } {
   const usable = (c: CliStatus): c is CliStatus & { exe: string } => !!c.exe && c.signedIn !== false;
   if (want !== undefined && want !== 'claude' && want !== 'codex') return { error: `Unknown agent "${want}": use claude or codex.` };
   if (want === 'claude') return usable(claude) ? { agent: 'claude', cli: claude } : { error: claude.fix ?? 'Claude Code cannot run.' };
   if (want === 'codex') return usable(codex) ? { agent: 'codex', cli: codex } : { error: codex.fix ?? 'Codex cannot run.' };
-  if (usable(claude)) return { agent: 'claude', cli: claude };
+  // One that runs on the person's plan comes before one that would be billed to an API key.
+  if (usable(claude) && (onPlan(claude) || !onPlan(codex))) return { agent: 'claude', cli: claude };
   if (usable(codex)) return { agent: 'codex', cli: codex };
   return { error: `\`clawdcursor realtime\` hands what you say to your own Claude Code or Codex, and neither is ready. ${claude.fix ?? ''} ${codex.fix ?? ''}`.replace(/\s+/g, ' ').trim() };
 }

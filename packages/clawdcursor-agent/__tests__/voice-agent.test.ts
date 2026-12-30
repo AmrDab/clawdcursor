@@ -38,6 +38,10 @@ describe('which agent', () => {
   });
   it('a signed-out Claude Code is skipped for Codex', () => {
     expect(pickAgent(undefined, status('claude', { signedIn: false, fix: 'sign in' }), status('codex'))).toMatchObject({ agent: 'codex' });
+    // nothing chosen: a plan before an API key; with no plan to run on, Claude Code as before
+    expect(pickAgent(undefined, status('claude', { keyEnv: ['ANTHROPIC_API_KEY'] }), status('codex'))).toMatchObject({ agent: 'codex' });
+    expect(pickAgent(undefined, status('claude', { keyEnv: ['ANTHROPIC_API_KEY'] }), status('codex', { keyLogin: true }))).toMatchObject({ agent: 'claude' });
+    expect(pickAgent('claude', status('claude', { keyEnv: ['ANTHROPIC_API_KEY'] }), status('codex'))).toMatchObject({ agent: 'claude' });
   });
   it('neither: says what to install; --agent names the one that cannot run', () => {
     const r = pickAgent(undefined, missing('claude'), missing('codex'));

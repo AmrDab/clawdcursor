@@ -11,7 +11,8 @@ import * as path from 'path';
 import { ROTATE_AFTER_MS, type VoiceAgent } from './agent';
 import { SAMPLE_RATE, type Hook, type Mic, type MicDevice, type Recognizer } from './engine';
 import { checkHotkey } from './hotkey-cmd';
-import { buildMenu, CLAUDE_ALIASES, modelText, type AgentAvail, type SpeechOption } from './menu';
+import type { ModelChoice } from '../detect';
+import { AGENT_NAMES, buildMenu, CLAUDE_ALIASES, modelText, type AgentAvail, type SpeechOption } from './menu';
 import type { RealtimeConfig } from './config';
 import type { HotkeyEvent } from './hotkey';
 import { describeAnswer, goesAhead, isInstruction, isLoneWord, isYesNo, leadOpen, matchCard, matchWake, maybeYes, onlyFiller, plainYes, seemsIncomplete, startsMedia, stripWake, whileRunning } from './gate';
@@ -105,6 +106,7 @@ export function isStopWord(text: string, working = false): boolean {
 interface Said { opened?: EarlyOpen; stopped?: boolean; barged?: boolean; sure?: boolean; /** Loud enough, for long enough, to answer a card's text box (ANSWER_MIN_SECONDS). */ near?: boolean; /** When the person began to say it. */ startedAt?: number }
 /** An open, switch-to or go-to command run from the start of a sentence while the rest was still being said. */
 interface EarlyOpen { call: string; ok: Promise<boolean> }
+interface SigningIn { agent: 'claude' | 'codex'; stop: AbortController; cancelled?: boolean }
 interface Queued { text: string; hf: boolean; opened?: EarlyOpen }
 type HeardCtx = { woke: boolean; addressed: boolean; said?: Said };
 
@@ -113,10 +115,14 @@ export interface MenuDeps {
   agent: 'claude' | 'codex';
   model?: string;
   avail: { claude: AgentAvail; codex: AgentAvail };
+  /** The models Codex offers, filled in once it has said; `changed` is set by the session. */
+  codexModels?: { list: ModelChoice[]; changed?: () => void };
   /** Ask the CLIs again; never waited for by a request. */
   detect?(): Promise<{ claude: AgentAvail; codex: AgentAvail }>;
   /** Use this agent and model from the next request, in a fresh conversation. False when it cannot be. */
   switchAgent(agent: 'claude' | 'codex', model?: string): boolean;
+  /** Sign in to that agent with its own sign-in, in the person's browser; whether it can be used afterwards. An abort ends it. */
+  signIn?(agent: 'claude' | 'codex', signal: AbortSignal): Promise<AgentAvail>;
   /** Merge into realtime.json. */
   save(patch: Partial<RealtimeConfig>): void;
   /** The person quits realtime (as Ctrl+C does). */
@@ -145,6 +151,8 @@ export interface MenuDeps {
 /** The menu's lists are looked up again after this long (a device plugged in, a CLI installed). */
 export const MENU_REFRESH_MS = 5 * 60_000;
 export const MICS_REFRESH_MS = 30_000;
+/** A sign-in nobody finishes in the browser is ended after this long. */
+export const SIGN_IN_MS = 5 * 60_000;
 /** Pressing the new hotkey: given up after this long. */
 export const HOTKEY_CAPTURE_MS = 15_000;
 
@@ -296,6 +304,7 @@ export class VoiceSession {
     this.agentKind = d.menu?.agent ?? 'claude'; this.modelName = d.menu?.model; this.avail = d.menu?.avail ?? { claude: 'ok', codex: 'ok' };
     this.wakeCheckP = d.wakeCheck;
     if (d.menu?.speech) d.menu.speech.changed = () => this.refreshMenu();
+    if (d.menu?.codexModels) d.menu.codexModels.changed = () => this.refreshMenu();
     this.wakeWanted = d.menu?.wake ?? true; this.micName = d.menu?.mic; this.hotkeyLabel = d.hotkeyLabel;
     this.detectedAt = (d.clock ?? Date.now)();
     const link = d.link;
@@ -1472,7 +1481,7 @@ export class VoiceSession {
       keyCapture: this.keyCapture !== null,
       ...(this.d.learn ? { lessons: this.d.learn.count() } : {}),
       ...(this.d.report ? { report: true } : {}),
-      agent: this.agentKind, model: this.modelName, avail: this.avail,
+      agent: this.agentKind, model: this.modelName, avail: this.avail, codexModels: m.codexModels?.list, signingIn: this.signingIn?.agent,
       wakeOn: this.wakes(), wakeCan: !!this.wakeCheckP && !this.wakeOff, wakeTooSlow: this.wakeOff,
       speech, speechCurrent: (this.d.menu?.speech?.current ?? ''), speechBusy: this.speechBusy ?? sp?.busy?.() ?? null,
       hotkey: this.hotkeyLabel ?? 'the hotkey', mics: this.micList, mic: this.micName,
@@ -1491,6 +1500,8 @@ export class VoiceSession {
     if (this.closed || !m) return;
     const [kind, a, b] = id.split(':');
     if (kind === 'model' && (a === 'claude' || a === 'codex') && b) this.chooseModel(a, b);
+    else if (kind === 'signin' && (a === 'claude' || a === 'codex')) void this.signIn(a);
+    else if (id === 'signin-cancel') { if (this.signingIn) { this.signingIn.cancelled = true; this.signingIn.stop.abort(); } }
     else if (id === 'wake:toggle') this.toggleWake();
     else if (kind === 'mic' && a) this.chooseMic(Number(a));
     else if (id === 'hotkey:change') this.changeHotkey();
@@ -1523,13 +1534,37 @@ export class VoiceSession {
   private chooseModel(agent: 'claude' | 'codex', alias: string): void {
     const m = this.d.menu!;
     const model = alias === 'default' ? undefined : alias;
-    if (agent === 'claude' ? (model !== undefined && !CLAUDE_ALIASES.includes(model)) : model !== undefined) return;
-    if (this.avail[agent] !== 'ok') { this.say(`${agent === 'claude' ? 'Claude Code' : 'Codex'} is ${this.avail[agent] === 'signin' ? 'not signed in' : 'not installed'}.`); return; }
+    const offered = agent === 'claude' ? CLAUDE_ALIASES : (m.codexModels?.list ?? []).map(x => x.alias);
+    if (model !== undefined && !offered.includes(model)) return;
+    if (this.avail[agent] !== 'ok') { this.say(`${AGENT_NAMES[agent]} is ${this.avail[agent] === 'signin' ? 'not signed in' : 'not installed'}.`); return; }
     if (agent === this.agentKind && model === this.modelName) return;
     if (!m.switchAgent(agent, model)) return;
     this.agentKind = agent; this.modelName = model;
     m.save({ agent, model });
     this.say(`Model: ${modelText(agent, model)}${this.running ? ' (from the next request).' : '.'}`);
+  }
+
+  private signingIn: SigningIn | null = null;
+  /** The menu's Sign in: the agent's own sign-in in the browser, then that agent is used, unless the person chose another model meanwhile. */
+  private async signIn(agent: 'claude' | 'codex'): Promise<void> {
+    const m = this.d.menu!;
+    if (!m.signIn || this.signingIn || this.avail[agent] !== 'signin') return;
+    const name = AGENT_NAMES[agent], stop = new AbortController(), now: SigningIn = { agent, stop };
+    const before = `${this.agentKind}:${this.modelName ?? ''}`;
+    this.signingIn = now;
+    this.say(`Sign in to ${name} in your browser.`);
+    const timer = setTimeout(() => stop.abort(), SIGN_IN_MS);
+    let got: AgentAvail = 'signin';
+    try { got = await m.signIn(agent, stop.signal); } catch { /* said below */ } finally { clearTimeout(timer); this.signingIn = null; }
+    if (this.closed) return;
+    this.avail = { ...this.avail, [agent]: got };
+    if (got !== 'ok') this.say(now.cancelled ? 'Sign-in cancelled.' : `The ${name} sign-in did not finish. Try again from the menu, or run \`clawdcursor doctor\`.`);
+    else {
+      this.say(`Signed in to ${name}.`);
+      if (agent === this.agentKind) m.switchAgent(agent, this.modelName);   // it was in use: a fresh conversation on the new sign-in
+      else if (before === `${this.agentKind}:${this.modelName ?? ''}`) this.chooseModel(agent, 'default');
+    }
+    this.refreshMenu();
   }
 
   private toggleWake(): void {
@@ -1668,6 +1703,7 @@ export class VoiceSession {
     if (this.postTimer) { clearTimeout(this.postTimer); this.postTimer = null; }
     if (this.micRetry) { clearTimeout(this.micRetry); this.micRetry = null; }
     this.endKeyCapture();
+    safely(() => this.signingIn?.stop.abort());
     safely(() => this.mic?.stop()); this.mic = null;
     safely(() => this.d.hook.stop());
     this.dropReview();
