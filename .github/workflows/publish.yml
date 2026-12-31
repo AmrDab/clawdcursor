@@ -94,15 +94,15 @@ jobs:
           done
       # Core installs clawdcursor-agent@<core version>: do not let `publish` run
       # unless both add-ons are on npm at that version (a package that is not on
-      # npm yet is only a warning above). Registry reads can lag a publish by a
-      # minute or two, hence the retries.
+      # npm yet is only a warning above). A new version can take npm 10 minutes or
+      # more to show ("Your package is being processed"), hence up to 15 minutes of retries.
       - name: Both add-ons are on npm at the core version
         run: |
           VER="$(node -p "require('./package.json').version")"
           for p in clawdcursor-agent clawdcursor-doctor; do
             ok=0
-            for i in 1 2 3 4 5 6 7 8; do
-              if npm view "$p@$VER" version >/dev/null 2>&1; then ok=1; break; fi
+            for i in $(seq 1 60); do
+              if npm view "$p@$VER" version --prefer-online >/dev/null 2>&1; then ok=1; break; fi
               sleep 15
             done
             if [ "$ok" != 1 ]; then
