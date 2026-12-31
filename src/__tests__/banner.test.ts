@@ -610,7 +610,7 @@ describe('the indicator has two modes', () => {
     const lines: string[] = JSON.parse(out);
     const b64 = (t: string) => 'BANNER_REPLY ' + Buffer.from(t, 'utf8').toString('base64');
     expect(lines).toEqual([b64('café ✓'), b64('Home: café ✓'), 'BANNER_END', 'BANNER_RESUME', 'BANNER_CHOICE 0']);
-  });
+  }, 70_000);   // longer than PowerShell's own 60 s above: a busy machine starts it slowly
 
   it('no pill appears with an amber ring (it read as the agent outlining its own pill)', () => {
     for (const f of [['banner.ps1'], ['mac', 'overlay.swift']]) {
